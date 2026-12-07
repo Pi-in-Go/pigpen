@@ -1,12 +1,14 @@
 package frontend
 
 import (
-	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
-	"github.com/stencil-hq/tern-sdk/go/tern"
-	"github.com/stencil-hq/tern-sdk/go/tern/ui"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
+
+	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
+	"github.com/stencil-hq/tern-sdk/go/tern"
+	"github.com/stencil-hq/tern-sdk/go/tern/ui"
 )
 
 // Brand customises a derived Piglet's product name, version text, welcome card,
@@ -108,6 +110,74 @@ type ViewNodeContext struct {
 // Returning a zero tern.Node with ok=true omits the node.
 type ViewMapper func(ctx ViewNodeContext) (tern.Node, bool)
 
+// ToolGroupEntry is one ToolCard in a consecutive run offered to Options.ToolGrouper.
+type ToolGroupEntry struct {
+	// ID is the TSP node id of this transcript entry (e.g. "n.t1").
+	ID   string
+	Tool fe.ToolCard
+}
+
+// ToolGrouper folds consecutive fe.ToolCard runs in RegionMain into a single
+// summary node hosted at the run's first entry while trailing entries stay as
+// hidden placeholders (preserving stable TSP IDs).
+//
+// The omp layer's read grouping follows the same contract (Match filters
+// compact filesystem reads, MinRun is 3, Build emits the grouped tool node).
+type ToolGrouper struct {
+	// Match reports whether tool can join a group and returns its group key.
+	// Consecutive entries with ok == true and the same non-empty key form a run.
+	// If Match is nil, all ToolCards match under the single key "tool".
+	Match func(tool fe.ToolCard) (key string, ok bool)
+	// MinRun is the minimum run length to fold (defaults to 2 when <= 1).
+	MinRun int
+	// Build builds the summary WireNode hosted at leaderID for the matched run.
+	// Return ok == false to leave the run ungrouped.
+	Build func(leaderID string, key string, entries []ToolGroupEntry) (tern.WireNode, bool)
+}
+
+// WorkingContext carries the inputs available when building a custom working
+// indicator via Options.WorkingRenderer.
+type WorkingContext struct {
+	// ID is the dock key for the working node (e.g. "working").
+	ID string
+	// Working is PiG's fe.Working snapshot.
+	Working fe.Working
+	// StartedAt is when work started (Working.StartedAt if set, else when the
+	// working node was first mounted).
+	StartedAt time.Time
+	// Interrupt aborts the active operation when non-nil (only when
+	// Working.Interruptible && Env.Interrupt != nil).
+	Interrupt func()
+}
+
+// WorkingRenderer builds a custom Tern element for fe.Working. Return ok == false
+// to use pig-tern's built-in working indicator.
+type WorkingRenderer func(ctx WorkingContext) (tern.Element, bool)
+
+// TurnReceiptContext carries the SDK-provided facts for Options.TurnReceipt
+// when a turn finishes (Working removed and Footer reports LastTurnEndedAt or
+// a non-zero duration since Working started).
+type TurnReceiptContext struct {
+	// ID is the TSP node id assigned to the receipt in the dock.
+	ID string
+	// Footer is the latest fe.Footer snapshot (including LastTurnEndedAt,
+	// LastTurnFirstOutput, LastTurnTokensPerSec, UsageTotals, Model).
+	Footer    fe.Footer
+	HasFooter bool
+	// StartedAt is when the turn's Working indicator started (zero if unknown).
+	StartedAt time.Time
+	// EndedAt is Footer.LastTurnEndedAt if non-zero, else when Working ended.
+	EndedAt time.Time
+	// Duration is EndedAt.Sub(StartedAt) when both are non-zero and positive.
+	Duration time.Duration
+	// TurnCount is the number of completed turns observed in this session.
+	TurnCount int
+}
+
+// TurnReceipt builds a custom Tern element shown in the dock after a turn ends
+// while idle (hidden while working). Return ok == false to show no receipt.
+type TurnReceipt func(ctx TurnReceiptContext) (tern.Element, bool)
+
 // SideRegion configures an optional docked side region (e.g. a right-hand
 // sidebar or status rail) drawn in Tern's layer using an overlay docked to an
 // edge (ui.SideRight by default).
@@ -128,17 +198,32 @@ type SideRegion struct {
 	// Nodes returns the elements to draw inside the docked region on each render.
 	// Returning an empty slice hides/omits the side region.
 	Nodes func(ctx SideRegionContext) []tern.Element
+	// SetRefresh, when non-nil, is called on Open with a thread-safe refresh
+	// trigger that marks the side region dirty and flushes a render, and called
+	// with nil on Close/fallback.
+	SetRefresh func(refresh func())
 }
 
-// SideRegionContext carries live session state for SideRegion.Nodes.
+// SideRegionContext carries live SDK-provided session state for SideRegion.Nodes.
 type SideRegionContext struct {
-	// Cols and Rows are the pane's current cell dimensions.
+	// Cols and Rows are the pane's current cell dimensions (Rows is 0 when unknown).
 	Cols, Rows int
 	// Footer is the latest PiG footer snapshot, when HasFooter is true.
 	Footer    fe.Footer
 	HasFooter bool
+	// SessionID is Footer.SessionID (empty when none).
+	SessionID string
+	// SessionFile is the latest Frame.SessionFile (empty when not persisted).
+	SessionFile string
 	// Working reports whether a working indicator is currently active.
 	Working bool
+	// WorkingSince is when the current working indicator started (zero when idle).
+	WorkingSince time.Time
+	// TurnCount is the number of completed turns observed in this session.
+	TurnCount int
+	// LastTurnDuration is the wall-clock duration of the most recent completed
+	// turn (zero before any turn has completed).
+	LastTurnDuration time.Duration
 }
 
 // resolvedBrandName returns the effective product name.
@@ -275,11 +360,16 @@ func (s *session) sideRegionNode() (tern.Node, bool) {
 		return tern.Node{}, false
 	}
 	children := s.sideRegion.Nodes(SideRegionContext{
-		Cols:      s.cols,
-		Rows:      s.rows,
-		Footer:    s.footer,
-		HasFooter: s.hasFooter,
-		Working:   s.progress,
+		Cols:             s.cols,
+		Rows:             s.rows,
+		Footer:           s.footer,
+		HasFooter:        s.hasFooter,
+		SessionID:        s.footer.SessionID,
+		SessionFile:      s.sessionFile,
+		Working:          s.progress,
+		WorkingSince:     s.workingSince,
+		TurnCount:        s.turnCount,
+		LastTurnDuration: s.lastTurnDuration,
 	})
 	if len(children) == 0 {
 		return tern.Node{}, false
@@ -360,4 +450,217 @@ func childRegion(n *fe.ViewNode, r region, idx int) region {
 		}
 		return region{row, r.col, n.Children[idx].Rows, r.width}
 	}
+}
+
+// refreshSideRegion marks the view dirty and flushes a render if the session is
+// live. Safe to call from any goroutine.
+func (s *session) refreshSideRegion() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.fellBack || s.sideRegion == nil {
+		return
+	}
+	s.dirty = true
+	_ = s.flushLocked()
+}
+
+// syncToolGroups reconciles consecutive fe.ToolCard runs in s.order when
+// Options.ToolGrouper is configured (non-omp mode). Mirrors syncOmpReadGroups:
+// the leader entry hosts the grouped summary WireNode and trailing entries
+// collapse to hidden spacers, keeping every PiG entry's TSP ID stable.
+func (s *session) syncToolGroups() {
+	if s.ompRoles || s.toolGrouper == nil || s.toolGrouper.Build == nil || len(s.order) == 0 {
+		return
+	}
+	minRun := s.toolGrouper.MinRun
+	if minRun <= 1 {
+		minRun = 2
+	}
+	match := s.toolGrouper.Match
+	if match == nil {
+		match = func(fe.ToolCard) (string, bool) { return "tool", true }
+	}
+
+	type toolRun struct {
+		leaderIdx int
+		key       string
+		indices   []int
+		entries   []*mainEntry
+		items     []ToolGroupEntry
+	}
+	var runs []toolRun
+	for i := 0; i < len(s.order); {
+		pigID := strings.TrimPrefix(s.order[i], "n.")
+		e := s.sent[pigID]
+		if e == nil || e.gone {
+			i++
+			continue
+		}
+		tool, isTool := e.node.(fe.ToolCard)
+		if !isTool {
+			i++
+			continue
+		}
+		key, ok := match(tool)
+		if !ok || key == "" {
+			i++
+			continue
+		}
+		run := toolRun{
+			leaderIdx: i,
+			key:       key,
+			indices:   []int{i},
+			entries:   []*mainEntry{e},
+			items:     []ToolGroupEntry{{ID: e.id, Tool: tool}},
+		}
+		j := i + 1
+		for j < len(s.order) {
+			npig := strings.TrimPrefix(s.order[j], "n.")
+			ne := s.sent[npig]
+			if ne == nil || ne.gone {
+				break
+			}
+			ntool, nisTool := ne.node.(fe.ToolCard)
+			if !nisTool {
+				break
+			}
+			nkey, nok := match(ntool)
+			if !nok || nkey != key {
+				break
+			}
+			run.indices = append(run.indices, j)
+			run.entries = append(run.entries, ne)
+			run.items = append(run.items, ToolGroupEntry{ID: ne.id, Tool: ntool})
+			j++
+		}
+		if len(run.entries) >= minRun {
+			runs = append(runs, run)
+		}
+		i = j
+	}
+
+	// Build each candidate run first so Build returning ok=false leaves it ungrouped.
+	type builtRun struct {
+		run  toolRun
+		wire tern.WireNode
+	}
+	var active []builtRun
+	desiredHost := make(map[string]string, len(runs)*2)
+	for _, run := range runs {
+		leader := run.entries[0]
+		wire, ok := s.toolGrouper.Build(leader.id, run.key, run.items)
+		if !ok {
+			continue
+		}
+		if wire.ID == "" {
+			wire.ID = leader.id
+		}
+		active = append(active, builtRun{run: run, wire: wire})
+		for _, member := range run.entries {
+			desiredHost[member.id] = leader.id
+		}
+	}
+
+	// 1. Restore any entry that was previously grouped but is no longer in an active group.
+	for idx, tspID := range s.order {
+		e := s.sent[strings.TrimPrefix(tspID, "n.")]
+		if e == nil || e.gone || e.readGroupHostID == "" {
+			continue
+		}
+		if desiredHost[e.id] == "" {
+			e.readGroupHostID = ""
+			e.readGroupMembers = nil
+			e.readGroupLastWire = nil
+			e.settled = false
+			before := s.liveFrom(idx + 1)
+			s.queue(tern.OpDel(e.id), tern.OpAdd("main", before, s.mainNodeFor(e, e.node)))
+			s.settle(e, idx)
+		}
+	}
+
+	// 2. Apply each active group run.
+	for _, br := range active {
+		run := br.run
+		leader := run.entries[0]
+		wire := br.wire
+		memberIDs := make([]string, len(run.entries))
+		for k, m := range run.entries {
+			memberIDs[k] = m.id
+		}
+		if leader.readGroupHostID == leader.id && leader.readGroupLastWire != nil {
+			if ops, ok := patchNode(*leader.readGroupLastWire, wire); ok {
+				if len(ops) > 0 {
+					s.queue(ops...)
+					leader.settled = false
+				}
+			} else {
+				before := s.liveFrom(run.leaderIdx + 1)
+				s.queue(tern.OpDel(leader.id), tern.OpAdd("main", before, wire))
+				leader.settled = false
+			}
+		} else {
+			before := s.liveFrom(run.leaderIdx + 1)
+			s.queue(tern.OpDel(leader.id), tern.OpAdd("main", before, wire))
+			leader.settled = false
+		}
+		wireCopy := wire
+		leader.readGroupHostID = leader.id
+		leader.readGroupMembers = memberIDs
+		leader.readGroupLastWire = &wireCopy
+		allFinal := true
+		for _, m := range run.entries {
+			if !final(m.node, false) {
+				allFinal = false
+				break
+			}
+		}
+		if allFinal && !leader.settled {
+			leader.settled = true
+			s.queue(tern.OpSettle(leader.id))
+		}
+
+		for k := 1; k < len(run.entries); k++ {
+			follower := run.entries[k]
+			fIdx := run.indices[k]
+			if follower.readGroupHostID == leader.id {
+				continue
+			}
+			follower.readGroupHostID = leader.id
+			follower.readGroupMembers = nil
+			follower.readGroupLastWire = nil
+			follower.settled = false
+			before := s.liveFrom(fIdx + 1)
+			hidden := tern.WireNode{ID: follower.id, K: tern.KindSpacer, P: map[string]any{"hidden": true}}
+			s.queue(tern.OpDel(follower.id), tern.OpAdd("main", before, hidden), tern.OpSettle(follower.id))
+			follower.settled = true
+		}
+	}
+}
+
+// turnReceiptNode builds the dock turn-receipt element when Options.TurnReceipt
+// is configured, a turn has ended, and the session is currently idle.
+func (s *session) turnReceiptNode() (tern.Node, bool) {
+	if s.turnReceipt == nil || s.progress || s.turnCount == 0 {
+		return tern.Node{}, false
+	}
+	el, ok := s.turnReceipt(TurnReceiptContext{
+		ID:        "dock.receipt",
+		Footer:    s.footer,
+		HasFooter: s.hasFooter,
+		StartedAt: s.lastTurnStartedAt,
+		EndedAt:   s.lastTurnEndedAt,
+		Duration:  s.lastTurnDuration,
+		TurnCount: s.turnCount,
+	})
+	if !ok || el == nil {
+		return tern.Node{}, false
+	}
+	n := buildNode(el)
+	if n.Props == nil {
+		n.Props = map[string]any{}
+	}
+	if _, hasKey := n.Props["key"]; !hasKey {
+		n.Props["key"] = "receipt"
+	}
+	return n, true
 }

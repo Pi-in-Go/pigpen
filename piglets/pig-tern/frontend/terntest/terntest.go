@@ -311,10 +311,13 @@ func (h *Host) AckAll(sf string) {
 	h.Ack(sf, seq)
 }
 
-// Sync injects a resize barrier event so the session processes all prior
-// injected events in order. When a session exposes Columns(), Sync waits until
-// the new column width is observed (then restores the previous width if one
-// was set); otherwise it yields briefly for the SDK's input goroutine.
+// Sync injects a resize barrier event and waits until the session's event
+// handler goroutine has processed it in order — ensuring all earlier injected
+// events and their node handlers (such as Env.Edit, Env.Click, Env.Interrupt,
+// Env.SubmitForm) have run before Sync returns. When a session does not expose
+// LastHandledResizeCols(), Sync falls back to waiting on Columns() (or a brief
+// yield), in which case callers should use [Host.Eventually] to assert async
+// callback side effects.
 func (h *Host) Sync() {
 	h.tb.Helper()
 	s := h.requireSession("Sync")
@@ -323,32 +326,52 @@ func (h *Host) Sync() {
 	cols := 1000 + h.syncs
 	h.mu.Unlock()
 
+	type resizeDrain interface{ LastHandledResizeCols() int }
+	drainer, hasDrain := s.(resizeDrain)
+
 	if colSession, ok := s.(interface{ Columns() (int, int) }); ok {
 		_, beforeDock := colSession.Columns()
 		if !h.Event(`{"ev":"resize","cols":` + strconv.Itoa(cols) + `}`) {
 			h.tb.Fatal("terntest.Host.Sync: resize barrier not accepted")
 		}
-		wantDock := max(1, cols-1)
-		h.Eventually("the session input loop (resize sync)", func() bool {
-			_, dock := colSession.Columns()
-			return dock == wantDock
-		})
+		if hasDrain {
+			h.Eventually("the session event handlers to drain (resize sync)", func() bool {
+				return drainer.LastHandledResizeCols() == cols
+			})
+		} else {
+			wantDock := max(1, cols-1)
+			h.Eventually("the session input loop (resize sync)", func() bool {
+				_, dock := colSession.Columns()
+				return dock == wantDock
+			})
+		}
 		if beforeDock > 0 {
 			restore := beforeDock + 1
 			_ = h.Event(`{"ev":"resize","cols":` + strconv.Itoa(restore) + `}`)
-			h.Eventually("the session input loop (resize restore)", func() bool {
-				_, dock := colSession.Columns()
-				return dock == beforeDock
-			})
+			if hasDrain {
+				h.Eventually("the session event handlers to drain (resize restore)", func() bool {
+					return drainer.LastHandledResizeCols() == restore
+				})
+			} else {
+				h.Eventually("the session input loop (resize restore)", func() bool {
+					_, dock := colSession.Columns()
+					return dock == beforeDock
+				})
+			}
 		}
 		return
 	}
 	if !h.Event(`{"ev":"resize","cols":` + strconv.Itoa(cols) + `}`) {
 		h.tb.Fatal("terntest.Host.Sync: resize barrier not accepted")
 	}
+	if hasDrain {
+		h.Eventually("the session event handlers to drain", func() bool {
+			return drainer.LastHandledResizeCols() == cols
+		})
+		return
+	}
 	time.Sleep(10 * time.Millisecond)
 }
-
 func (h *Host) requireSession(caller string) fe.Session {
 	h.tb.Helper()
 	s := h.Session()

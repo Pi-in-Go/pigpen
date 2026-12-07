@@ -1,14 +1,14 @@
 package frontend
 
 import (
+	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
+	"github.com/stencil-hq/tern-sdk/go/tern"
+	"github.com/stencil-hq/tern-sdk/go/tern/ui"
 	"math"
 	"math/bits"
 	"strconv"
 	"strings"
-
-	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
-	"github.com/stencil-hq/tern-sdk/go/tern"
-	"github.com/stencil-hq/tern-sdk/go/tern/ui"
+	"time"
 )
 
 // workingElement draws PiG's working indicator as a Tern spinner labeled with
@@ -18,7 +18,21 @@ import (
 // spinner (no frames) leaves its message as text. The retry countdown takes
 // the warning tone that PiG draws it in. Later changes of the label (or
 // text) and tone are raw props (see queueWorking).
-func (s *session) workingElement(id string, working fe.Working) tern.Element {
+func (s *session) workingElement(id string, working fe.Working, startedAt time.Time) tern.Element {
+	if s.workingRenderer != nil {
+		var interruptFn func()
+		if working.Interruptible && s.env.Interrupt != nil {
+			interruptFn = s.interrupt
+		}
+		if el, ok := s.workingRenderer(WorkingContext{
+			ID:        id,
+			Working:   working,
+			StartedAt: startedAt,
+			Interrupt: interruptFn,
+		}); ok && el != nil {
+			return el
+		}
+	}
 	h := workingHot(working)
 	if working.Interruptible && s.env.Interrupt != nil {
 		var indicator tern.Element
@@ -88,6 +102,10 @@ func workingHot(working fe.Working) hot {
 func (s *session) queueWorking(e *entry, working fe.Working, fresh bool) {
 	if s.ompRoles {
 		s.queueOmpWorking(e, working, fresh)
+		return
+	}
+	if s.workingRenderer != nil {
+		// Custom working renderer rebuilds its view on change (see restructured).
 		return
 	}
 	h := workingHot(working)

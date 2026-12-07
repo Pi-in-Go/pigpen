@@ -363,6 +363,9 @@ type Options struct {
 	// title, target, badges, body). Returning ok=false falls back to the
 	// built-in tool mapping.
 	ToolMapper ToolMapper
+	// ToolGrouper folds consecutive fe.ToolCard runs in RegionMain into a
+	// single summary node hosted at the run's leader entry (non-omp mode).
+	ToolGrouper *ToolGrouper
 	// ViewMappers maps D103 fe.ViewNode ID prefixes (e.g. "hermes.") to custom
 	// Tern node builders. Longest matching prefix wins; returning ok=false
 	// falls back to the built-in D103 viewer.
@@ -370,6 +373,12 @@ type Options struct {
 	// SideRegion configures an optional docked side region (e.g. right-hand
 	// sidebar or status rail) drawn in Tern's layer.
 	SideRegion *SideRegion
+	// WorkingRenderer customises how fe.Working draws in the dock (non-omp mode).
+	// Returning ok=false falls back to pig-tern's built-in working indicator.
+	WorkingRenderer WorkingRenderer
+	// TurnReceipt builds an optional dock node shown after a turn ends while
+	// idle (non-omp mode). Returning ok=false shows no receipt.
+	TurnReceipt TurnReceipt
 	// StructuredTranscript opts into PiG's additive D91 structured transcript
 	// nodes (Toast, AssistantTurn, FormCard). Zero value keeps the default flat
 	// node stream unchanged.
@@ -386,7 +395,7 @@ type member struct{ opts Options }
 // SDK's TERN_TSP=0) opts out. The hello goes out from a goroutine, so Open
 // never waits for Tern.
 func (m member) Open(env fe.Env) (fe.Session, error) {
-	if env.Getenv("PIG_TUI_NATIVE") == "0" || env.Getenv("TERN_TSP") == "0" || env.Getenv("TERM_PROGRAM") != "tern" {
+	if env.Getenv == nil || env.Getenv("PIG_TUI_NATIVE") == "0" || env.Getenv("TERN_TSP") == "0" || env.Getenv("TERM_PROGRAM") != "tern" {
 		if m.opts.OnSurface != nil {
 			m.opts.OnSurface(false)
 		}
@@ -429,9 +438,15 @@ func (m member) Open(env fe.Env) (fe.Session, error) {
 	s.setPanelRunnerFn = m.opts.SetPanelRunner
 	s.brand = m.opts.Brand
 	s.toolMapper = m.opts.ToolMapper
+	s.toolGrouper = m.opts.ToolGrouper
 	s.viewMappers = m.opts.ViewMappers
 	s.sideRegion = m.opts.SideRegion
+	s.workingRenderer = m.opts.WorkingRenderer
+	s.turnReceipt = m.opts.TurnReceipt
 	s.structuredTranscript = m.opts.StructuredTranscript
+	if s.sideRegion != nil && s.sideRegion.SetRefresh != nil {
+		s.sideRegion.SetRefresh(s.refreshSideRegion)
+	}
 	s.initOmpBridge()
 	s.start()
 	return s, nil
@@ -647,13 +662,22 @@ type session struct {
 	surfaceState int // 0 unreported, 1 false, 2 true
 
 	// Harness-agnostic hooks and additive D91 state.
-	brand                *Brand
-	toolMapper           ToolMapper
-	viewMappers          map[string]ViewMapper
-	sideRegion           *SideRegion
-	structuredTranscript fe.StructuredTranscriptOptions
-	nativeAutocomplete   *fe.Autocomplete
-	forms                map[string]*formCardState
+	brand                 *Brand
+	toolMapper            ToolMapper
+	toolGrouper           *ToolGrouper
+	viewMappers           map[string]ViewMapper
+	sideRegion            *SideRegion
+	workingRenderer       WorkingRenderer
+	turnReceipt           TurnReceipt
+	structuredTranscript  fe.StructuredTranscriptOptions
+	nativeAutocomplete    *fe.Autocomplete
+	forms                 map[string]*formCardState
+	workingSince          time.Time
+	lastTurnStartedAt     time.Time
+	lastTurnEndedAt       time.Time
+	lastTurnDuration      time.Duration
+	turnCount             int
+	lastHandledResizeCols int
 }
 
 func newSession(env fe.Env) *session {
@@ -798,6 +822,11 @@ func (s *session) run(tsp *tern.Session) {
 				s.transcriptClick(action)
 			}
 		}
+		if r, ok := in.(*tern.Resize); ok {
+			s.mu.Lock()
+			s.lastHandledResizeCols = r.Cols
+			s.mu.Unlock()
+		}
 		if s.unhandled != nil {
 			s.unhandled(in)
 		}
@@ -806,6 +835,15 @@ func (s *session) run(tsp *tern.Session) {
 	if err != nil && !errors.Is(err, tern.ErrClosed) && !errors.Is(err, io.EOF) {
 		s.fallback("the surface protocol session failed: " + err.Error())
 	}
+}
+
+// LastHandledResizeCols reports the column count of the most recent resize
+// event processed on the SDK's event-handler goroutine (after all earlier
+// injected events and their handlers have run). Used by terntest.Host.Sync.
+func (s *session) LastHandledResizeCols() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastHandledResizeCols
 }
 
 // notifySurface serializes OnSurface callbacks and never reports native=true
@@ -845,12 +883,19 @@ func (s *session) fallback(reason string) {
 	s.cancelActivePanelLocked(false)
 	setDialogRunner := s.setTextDialogRunnerFn
 	setPanelRunner := s.setPanelRunnerFn
+	var setSideRefresh func(func())
+	if s.sideRegion != nil {
+		setSideRefresh = s.sideRegion.SetRefresh
+	}
 	s.mu.Unlock()
 	if setDialogRunner != nil {
 		setDialogRunner(nil)
 	}
 	if setPanelRunner != nil {
 		setPanelRunner(nil)
+	}
+	if setSideRefresh != nil {
+		setSideRefresh(nil)
 	}
 	s.notifySurface(false)
 	if first && s.env.Fallback != nil {
@@ -879,7 +924,12 @@ func (s *session) Apply(frame fe.Frame) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if frame.SessionFile != nil {
-		s.sessionFile = *frame.SessionFile
+		if *frame.SessionFile != s.sessionFile {
+			s.sessionFile = *frame.SessionFile
+			if s.sideRegion != nil {
+				s.dirty = true
+			}
+		}
 		s.publishSessionFile(s.sessionFile)
 	}
 	if frame.Theme != nil {
@@ -1137,9 +1187,10 @@ func (s *session) HandleInput(data string) bool {
 	return true
 }
 
-// terminalRowsFn queries the live PTY row count when the TSP hello/resize
-// payload does not carry an explicit "rows" field. Overridden in tests.
-var terminalRowsFn = detectTerminalRows
+// terminalRowsFn provides a fallback row count when a TSP hello/resize payload
+// does not carry an explicit "rows" field. Production leaves it nil (rows stay
+// 0 until Tern reports them or the SDK adds Env.Rows); tests may override it.
+var terminalRowsFn func() int
 
 func resolveTerminalRows(input []byte) int {
 	if r := extractTSPRows(input); r > 0 {
@@ -1252,6 +1303,10 @@ func (s *session) Close() error {
 	setOpener := s.setAgentHubOpenerFn
 	setDialogRunner := s.setTextDialogRunnerFn
 	setPanelRunner := s.setPanelRunnerFn
+	var setSideRefresh func(func())
+	if s.sideRegion != nil {
+		setSideRefresh = s.sideRegion.SetRefresh
+	}
 	s.mu.Unlock()
 	if unsub != nil {
 		unsub()
@@ -1273,6 +1328,9 @@ func (s *session) Close() error {
 	}
 	if setPanelRunner != nil {
 		setPanelRunner(nil)
+	}
+	if setSideRefresh != nil {
+		setSideRefresh(nil)
 	}
 	s.notifySurface(false)
 	s.setProgress(false)

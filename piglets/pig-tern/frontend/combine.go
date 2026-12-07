@@ -329,3 +329,12 @@ func (w *orSession) HardwareCursor() (row, col int, ok bool) {
 	}
 	return 0, 0, false
 }
+
+// LastHandledResizeCols delegates to the active session when it supports
+// handler-drain synchronization for terntest.Host.Sync.
+func (w *orSession) LastHandledResizeCols() int {
+	if s, ok := w.active.(interface{ LastHandledResizeCols() int }); ok {
+		return s.LastHandledResizeCols()
+	}
+	return 0
+}

@@ -624,3 +624,225 @@ func TestOrCombinatorMidRunFallbackOnHelloTimeout(t *testing.T) {
 		t.Fatalf("fallback closed = %d, want 1", fb.closed)
 	}
 }
+
+func TestOpenWithNilGetenvDeclinesSafely(t *testing.T) {
+	var notified []bool
+	sess, err := FrontendWith(Options{
+		OnSurface: func(native bool) { notified = append(notified, native) },
+	}).Open(fe.Env{Out: &terminal{}, Getenv: nil})
+	if err != nil || sess != nil {
+		t.Fatalf("Open(nil Getenv) = (%v, %v), want (nil, nil)", sess, err)
+	}
+	if !reflect.DeepEqual(notified, []bool{false}) {
+		t.Fatalf("OnSurface = %v, want [false]", notified)
+	}
+}
+
+func TestToolGrouperFoldsUpdatesAndRestoresRuns(t *testing.T) {
+	h, _, _ := readyWithOpts(t, Options{
+		ToolGrouper: &ToolGrouper{
+			Match: func(tool fe.ToolCard) (string, bool) {
+				if tool.Name == "read" || tool.Name == "grep" {
+					return "context", true
+				}
+				return "", false
+			},
+			MinRun: 2,
+			Build: func(leaderID, key string, entries []ToolGroupEntry) (tern.WireNode, bool) {
+				return tern.WireNode{
+					ID: leaderID,
+					K:  tern.KindTool,
+					P: map[string]any{
+						"role":   "slate.tool.group",
+						"title":  key,
+						"target": entries[0].Tool.Name + "+" + entries[len(entries)-1].Tool.Name,
+						"meta":   []any{len(entries)},
+					},
+				}, true
+			},
+		},
+	})
+
+	// Single tool stays ungrouped.
+	ops := h.applyOps(
+		fe.Op{Kind: fe.Insert, Region: fe.RegionMain, ID: "t1", Index: 0, Node: fe.ToolCard{Name: "read", Arguments: map[string]any{"path": "a.go"}, Status: fe.ToolDone}},
+	)
+	if n := node(ops, "n.t1"); n == nil || props(n)["role"] == "slate.tool.group" {
+		t.Fatalf("single tool should not group: %#v", n)
+	}
+
+	// Second consecutive matching tool folds the run at leader n.t1 and hides follower n.t2.
+	ops = h.applyOps(
+		fe.Op{Kind: fe.Insert, Region: fe.RegionMain, ID: "t2", Index: 1, Node: fe.ToolCard{Name: "grep", Arguments: map[string]any{"pattern": "foo"}, Status: fe.ToolDone}},
+	)
+	doc := shownBy(ops)
+	if grp := node(ops, "n.t1"); grp == nil || grp["k"] != tern.KindTool || props(grp)["role"] != "slate.tool.group" || props(grp)["target"] != "read+grep" {
+		t.Fatalf("grouped leader = %#v", grp)
+	}
+	if doc["n.t2"]["hidden"] != true {
+		t.Fatalf("grouped follower should be hidden: %#v", doc["n.t2"])
+	}
+
+	// Removing t2 shrinks the run below MinRun and restores t1 to standalone.
+	ops = h.applyOps(
+		fe.Op{Kind: fe.Remove, Region: fe.RegionMain, ID: "t2", Index: 1},
+	)
+	restored := node(ops, "n.t1")
+	if restored == nil || restored["k"] != tern.KindTool || props(restored)["role"] == "slate.tool.group" || props(restored)["title"] != "Read" {
+		t.Fatalf("restored leader = %#v", restored)
+	}
+}
+
+func TestSideRegionContextAndRefreshTrigger(t *testing.T) {
+	var mu sync.Mutex
+	var refreshFn func()
+	var label = "v1"
+	var lastCtx SideRegionContext
+
+	h, _, _ := readyWithOpts(t, Options{
+		SideRegion: &SideRegion{
+			Role: "hermes.side",
+			SetRefresh: func(fn func()) {
+				mu.Lock()
+				refreshFn = fn
+				mu.Unlock()
+			},
+			Nodes: func(ctx SideRegionContext) []tern.Element {
+				mu.Lock()
+				lastCtx = ctx
+				cur := label
+				mu.Unlock()
+				return []tern.Element{
+					ui.Text{Common: ui.Common{Key: "lbl"}, Text: cur},
+				}
+			},
+		},
+	})
+
+	sf := "/tmp/session.jsonl"
+	start := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
+	end := start.Add(3 * time.Second)
+	if err := h.session.Apply(fe.Frame{
+		SessionFile: &sf,
+		Ops: []fe.Op{
+			{Kind: fe.Insert, Region: fe.RegionDock, ID: "footer", Index: 0, Node: fe.Footer{SessionID: "sess-42", Model: "m1"}},
+			{Kind: fe.Insert, Region: fe.RegionDock, ID: "working", Index: 1, Node: fe.Working{Kind: fe.WorkingAgent, Message: "Go", StartedAt: start}},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = h.frames()
+
+	mu.Lock()
+	ctx1 := lastCtx
+	mu.Unlock()
+	if ctx1.SessionID != "sess-42" || ctx1.SessionFile != sf || !ctx1.Working || !ctx1.WorkingSince.Equal(start) {
+		t.Fatalf("working SideRegionContext = %+v", ctx1)
+	}
+
+	// End working + update footer with LastTurnEndedAt -> TurnCount=1, LastTurnDuration=3s.
+	h.applyOps(
+		fe.Op{Kind: fe.Update, Region: fe.RegionDock, ID: "footer", Index: 0, Node: fe.Footer{SessionID: "sess-42", Model: "m1", LastTurnEndedAt: end}},
+		fe.Op{Kind: fe.Remove, Region: fe.RegionDock, ID: "working", Index: 1},
+	)
+	mu.Lock()
+	ctx2 := lastCtx
+	fn := refreshFn
+	label = "v2"
+	mu.Unlock()
+	if ctx2.TurnCount != 1 || ctx2.LastTurnDuration != 3*time.Second || ctx2.Working {
+		t.Fatalf("post-turn SideRegionContext = %+v", ctx2)
+	}
+	if fn == nil {
+		t.Fatal("expected SetRefresh to be wired")
+	}
+
+	// Trigger async refresh and assert the updated side-region text is sent.
+	fn()
+	ops := h.applyOps() // drain any queued ops; refresh flushed directly
+	_ = ops
+	// refreshSideRegion flushed directly; check messages from refresh via a second trigger:
+	mu.Lock()
+	label = "v3"
+	mu.Unlock()
+	fn()
+	var refreshOps []any
+	for _, f := range h.frames() {
+		refreshOps = append(refreshOps, f.body["ops"].([]any)...)
+	}
+	if len(refreshOps) == 0 {
+		t.Fatal("expected refreshSideRegion to emit frame ops")
+	}
+	doc := shownBy(refreshOps)
+	if doc["layer.side.lbl"]["text"] != "v3" {
+		t.Fatalf("refreshed side label = %#v, want v3", doc["layer.side.lbl"])
+	}
+}
+
+func TestWorkingRendererAndTurnReceiptHooks(t *testing.T) {
+	start := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	end := start.Add(1500 * time.Millisecond)
+
+	h, interrupts, _ := readyWithOpts(t, Options{
+		WorkingRenderer: func(ctx WorkingContext) (tern.Element, bool) {
+			return ui.Row{
+				Common: ui.Common{Key: ctx.ID, Role: "custom.working"},
+				Children: []tern.Element{
+					ui.Text{Common: ui.Common{Key: "msg"}, Text: "busy:" + ctx.Working.Message},
+					ui.Button{
+						Common: ui.Common{
+							Key:     "abort",
+							OnClick: func(*tern.Action) { ctx.Interrupt() },
+						},
+						Text: "Abort",
+					},
+				},
+			}, true
+		},
+		TurnReceipt: func(ctx TurnReceiptContext) (tern.Element, bool) {
+			return ui.Text{
+				Common: ui.Common{Key: "receipt", Role: "custom.receipt"},
+				Text:   ctx.Duration.String(),
+			}, true
+		},
+	})
+
+	ops := h.applyOps(
+		fe.Op{Kind: fe.Insert, Region: fe.RegionDock, ID: "working", Index: 0, Node: fe.Working{
+			Kind:          fe.WorkingAgent,
+			Message:       "Running",
+			StartedAt:     start,
+			Interruptible: true,
+		}},
+	)
+	w := node(ops, "dock.working")
+	if w == nil || w["k"] != tern.KindRow || props(w)["role"] != "custom.working" {
+		t.Fatalf("custom working = %#v", w)
+	}
+	if msg := node(ops, "dock.working.msg"); msg == nil || props(msg)["text"] != "busy:Running" {
+		t.Fatalf("custom working msg = %#v", msg)
+	}
+	if rcpt := node(ops, "dock.receipt"); rcpt != nil {
+		t.Fatalf("turn receipt should not show while working: %#v", rcpt)
+	}
+
+	// Click custom abort button -> Env.Interrupt called.
+	h.event(`{"ev":"action","sf":"pig","id":"dock.working.abort","act":"click"}`)
+	h.synced()
+	h.mu.Lock()
+	gotInt := *interrupts
+	h.mu.Unlock()
+	if gotInt != 1 {
+		t.Fatalf("interrupts = %d, want 1", gotInt)
+	}
+
+	// End working -> TurnReceipt appears in dock with computed duration.
+	ops = h.applyOps(
+		fe.Op{Kind: fe.Insert, Region: fe.RegionDock, ID: "footer", Index: 0, Node: fe.Footer{LastTurnEndedAt: end}},
+		fe.Op{Kind: fe.Remove, Region: fe.RegionDock, ID: "working", Index: 1},
+	)
+	rcpt := node(ops, "dock.receipt")
+	if rcpt == nil || rcpt["k"] != tern.KindText || props(rcpt)["role"] != "custom.receipt" || props(rcpt)["text"] != "1.5s" {
+		t.Fatalf("turn receipt = %#v", rcpt)
+	}
+}

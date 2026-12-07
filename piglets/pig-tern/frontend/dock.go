@@ -236,27 +236,53 @@ func (s *session) dockNodeChanged(e *entry, prev, next fe.Node) {
 	_, wasFooter := prev.(fe.Footer)
 	footerChanged := false
 	if footer, ok := next.(fe.Footer); ok {
-		if !s.hasFooter || !sameFooterComposerData(s.footer, footer) {
+		if !s.hasFooter || !sameFooterComposerData(s.footer, footer) ||
+			s.footer.SessionID != footer.SessionID ||
+			!s.footer.LastTurnEndedAt.Equal(footer.LastTurnEndedAt) ||
+			s.footer.LastTurnFirstOutput != footer.LastTurnFirstOutput ||
+			s.footer.LastTurnTokensPerSec != footer.LastTurnTokensPerSec {
 			footerChanged = true
 		}
 		s.footer, s.hasFooter = footer, true
+		if !footer.LastTurnEndedAt.IsZero() && !footer.LastTurnEndedAt.Equal(s.lastTurnEndedAt) {
+			s.lastTurnEndedAt = footer.LastTurnEndedAt
+			if !s.lastTurnStartedAt.IsZero() && footer.LastTurnEndedAt.After(s.lastTurnStartedAt) {
+				s.lastTurnDuration = footer.LastTurnEndedAt.Sub(s.lastTurnStartedAt)
+			}
+		}
 	} else if wasFooter {
 		s.footer, s.hasFooter = fe.Footer{}, false
 		footerChanged = true
 	}
 	_, wasWorking := prev.(fe.Working)
-	_, isWorking := next.(fe.Working)
+	nextWorking, isWorking := next.(fe.Working)
 	if isWorking != wasWorking {
 		s.setProgress(isWorking)
 		if isWorking {
-			e.startedAt = s.now()
+			started := nextWorking.StartedAt
+			if started.IsZero() {
+				started = s.now()
+			}
+			e.startedAt = started
+			s.workingSince = started
+			s.lastTurnStartedAt = started
 		} else {
+			ended := s.footer.LastTurnEndedAt
+			if ended.IsZero() {
+				ended = s.now()
+			}
+			if !s.workingSince.IsZero() && ended.After(s.workingSince) {
+				s.lastTurnDuration = ended.Sub(s.workingSince)
+			}
+			s.lastTurnEndedAt = ended
+			s.turnCount++
+			s.workingSince = time.Time{}
 			e.startedAt = time.Time{}
 		}
 		if s.ompRoles {
 			s.rebuildOmpEditor()
 		}
-		if s.sideRegion != nil {
+		if s.sideRegion != nil || s.turnReceipt != nil {
 			s.dirty = true
 		}
 	}
@@ -264,7 +290,7 @@ func (s *session) dockNodeChanged(e *entry, prev, next fe.Node) {
 		if s.ompRoles {
 			s.rebuildOmpEditor()
 		}
-		if s.sideRegion != nil {
+		if s.sideRegion != nil || s.turnReceipt != nil {
 			s.dirty = true
 		}
 	}
@@ -322,6 +348,9 @@ func (s *session) restructured(e *entry, prev, next fe.Node, rows pickerRows) bo
 	case fe.Working:
 		p, ok := prev.(fe.Working)
 		if !ok || spinnerless(p) != spinnerless(n) || p.Interruptible != n.Interruptible {
+			return true
+		}
+		if !s.ompRoles && s.workingRenderer != nil && (p.Message != n.Message || p.Kind != n.Kind || !p.StartedAt.Equal(n.StartedAt)) {
 			return true
 		}
 		return s.ompRoles && (p.Kind == fe.WorkingCompaction) != (n.Kind == fe.WorkingCompaction)
@@ -604,6 +633,9 @@ func (s *session) view() tern.View {
 		}
 		dock = append(dock, e.view)
 	}
+	if receipt, ok := s.turnReceiptNode(); ok {
+		dock = append(dock, receipt)
+	}
 	return tern.View{Main: tern.Nodes{}, Dock: dock, Layer: layer}
 }
 
@@ -823,7 +855,7 @@ func (s *session) element(e *entry, clicks bool) tern.Element {
 		if s.ompRoles {
 			return s.ompWorkingElement(e.id, n, e.startedAt)
 		}
-		return s.workingElement(e.id, n)
+		return s.workingElement(e.id, n, e.startedAt)
 	case fe.Footer:
 		if s.ompRoles {
 			return ompFooterElement(e.id, n, s.runCommand)

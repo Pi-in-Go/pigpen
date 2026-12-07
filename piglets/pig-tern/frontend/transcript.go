@@ -96,6 +96,8 @@ func (s *session) convertMain(op fe.Op) {
 			}
 			if s.ompRoles {
 				s.syncOmpReadGroups()
+			} else if s.toolGrouper != nil {
+				s.syncToolGroups()
 			}
 		}
 	case fe.Insert:
@@ -137,6 +139,8 @@ func (s *session) convertMain(op fe.Op) {
 		}
 		if s.ompRoles {
 			s.syncOmpReadGroups()
+		} else if s.toolGrouper != nil {
+			s.syncToolGroups()
 		}
 	default:
 		e := s.sent[op.ID]
@@ -151,8 +155,12 @@ func (s *session) convertMain(op fe.Op) {
 		if e.gone {
 			return
 		}
-		if s.ompRoles && e.readGroupHostID != "" {
-			s.syncOmpReadGroups()
+		if (s.ompRoles || s.toolGrouper != nil) && e.readGroupHostID != "" {
+			if s.ompRoles {
+				s.syncOmpReadGroups()
+			} else {
+				s.syncToolGroups()
+			}
 			return
 		}
 		if s.ompRoles && s.pendingTurnUsage != nil {
@@ -177,11 +185,15 @@ func (s *session) convertMain(op fe.Op) {
 			e.settled = false
 		}
 		s.settle(e, op.Index)
-		if s.ompRoles {
+		if s.ompRoles || s.toolGrouper != nil {
 			_, nextTool := op.Node.(fe.ToolCard)
 			_, prevTool := prev.(fe.ToolCard)
 			if nextTool || prevTool {
-				s.syncOmpReadGroups()
+				if s.ompRoles {
+					s.syncOmpReadGroups()
+				} else {
+					s.syncToolGroups()
+				}
 			}
 		}
 	}

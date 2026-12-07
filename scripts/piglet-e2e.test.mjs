@@ -71,7 +71,8 @@ describe('Piglet Binaries in a real terminal', { skip }, () => {
         assert.doesNotMatch(t.screen(), /Failed to load extension/, 'an extension did not load');
 
         await t.say(FAUX_TURN);
-        await t.until('the answer `ok`', (screen) => answerLines(screen).length >= 1);
+        const answer = spec.answer ?? 'ok';
+        await t.until(`the answer \`${answer}\``, (screen) => answerLines(screen, answer).length >= 1);
 
         for (const step of spec.steps ?? []) {
           if (step.run) await step.run(t);

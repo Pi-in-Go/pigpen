@@ -507,3 +507,172 @@ func TestToastMapperAndAssistantTurnFooterFallbackMatchesDefault(t *testing.T) {
 		t.Fatalf("ToastMapper/AssistantTurnFooter ok=false differed from baseline:\ngot:  %#v\nwant: %#v", fallback, baseline)
 	}
 }
+
+func TestFooterFilterStripsStripSegmentsAndKeepsRawInHooks(t *testing.T) {
+	var sideRawStatuses []string
+	var dockRawStatuses []string
+	front := ternfe.FrontendWith(ternfe.Options{
+		FooterFilter: func(f fe.Footer) fe.Footer {
+			kept := make([]string, 0, len(f.ExtensionStatuses))
+			for _, st := range f.ExtensionStatuses {
+				if strings.HasPrefix(st, "codex-state:") {
+					continue
+				}
+				kept = append(kept, st)
+			}
+			f.ExtensionStatuses = kept
+			return f
+		},
+		SideRegion: &ternfe.SideRegion{
+			Role: "codex.side",
+			Nodes: func(ctx ternfe.SideRegionContext) []tern.Element {
+				if !ctx.HasFooter {
+					return nil
+				}
+				sideRawStatuses = append([]string(nil), ctx.Footer.ExtensionStatuses...)
+				return []tern.Element{ui.Text{Common: ui.Common{Key: "st"}, Text: "ok"}}
+			},
+		},
+		DockHeader: &ternfe.DockHeader{
+			Role: "codex.header",
+			Nodes: func(ctx ternfe.DockHeaderContext) []tern.Element {
+				if !ctx.HasFooter {
+					return nil
+				}
+				dockRawStatuses = append([]string(nil), ctx.Footer.ExtensionStatuses...)
+				return []tern.Element{ui.Text{Common: ui.Common{Key: "hdr"}, Text: "ok"}}
+			},
+		},
+	})
+
+	host := terntest.NewHost(t)
+	host.OpenReady(front, nil)
+
+	rawStatuses := []string{`codex-state:{"mode":"plan"}`, "sandbox:on"}
+	ops := host.ApplyOps(
+		fe.Op{Kind: fe.Insert, Region: fe.RegionDock, ID: "footer", Index: 0, Node: fe.Footer{
+			Cwd:               "~/work",
+			Model:             "gpt-5",
+			ExtensionStatuses: rawStatuses,
+		}},
+	)
+
+	// Filtered status strip only draws "sandbox:on" at dock.footer.status.0; no status.1.
+	st0 := terntest.NodeByID(ops, "dock.footer.status.0")
+	if st0 == nil || terntest.StringProp(st0, "text") != "sandbox:on" {
+		t.Fatalf("dock.footer.status.0 = %#v, want sandbox:on", st0)
+	}
+	if st1 := terntest.NodeByID(ops, "dock.footer.status.1"); st1 != nil {
+		t.Fatalf("unexpected dock.footer.status.1 = %#v", st1)
+	}
+	// Hook contexts still receive the raw, unfiltered ExtensionStatuses.
+	if !reflect.DeepEqual(sideRawStatuses, rawStatuses) {
+		t.Fatalf("SideRegion raw statuses = %v, want %v", sideRawStatuses, rawStatuses)
+	}
+	if !reflect.DeepEqual(dockRawStatuses, rawStatuses) {
+		t.Fatalf("DockHeader raw statuses = %v, want %v", dockRawStatuses, rawStatuses)
+	}
+
+	// Updating to remove the visible status restructures cleanly (0 visible statuses).
+	ops = host.ApplyOps(
+		fe.Op{Kind: fe.Update, Region: fe.RegionDock, ID: "footer", Index: 0, Node: fe.Footer{
+			Cwd:               "~/work",
+			Model:             "gpt-5",
+			ExtensionStatuses: []string{`codex-state:{"mode":"build"}`},
+		}},
+	)
+	deleted := false
+	for _, raw := range ops {
+		arr, ok := raw.([]any)
+		if ok && len(arr) >= 2 && arr[0] == "del" && arr[1] == "dock.footer.status.0" {
+			deleted = true
+		}
+	}
+	if !deleted {
+		t.Fatalf("expected dock.footer.status.0 deleted when all statuses filtered out, ops = %#v", ops)
+	}
+}
+
+func TestFooterFilterUnsetMatchesDefault(t *testing.T) {
+	footerOp := fe.Op{
+		Kind:   fe.Insert,
+		Region: fe.RegionDock,
+		ID:     "footer",
+		Index:  0,
+		Node:   fe.Footer{Cwd: "~/work", Model: "m1", ExtensionStatuses: []string{"alpha", "beta"}},
+	}
+	run := func(opts ternfe.Options) []any {
+		host := terntest.NewHost(t)
+		host.OpenReady(ternfe.FrontendWith(opts), nil)
+		return host.ApplyOps(footerOp)
+	}
+	baseline := run(ternfe.Options{})
+	identity := run(ternfe.Options{FooterFilter: func(f fe.Footer) fe.Footer { return f }})
+	if !reflect.DeepEqual(baseline, identity) {
+		t.Fatalf("identity FooterFilter differed from unset:\ngot:  %#v\nwant: %#v", identity, baseline)
+	}
+}
+
+func TestOnKeyHookConsumesChordsAndPassesThroughUnhandled(t *testing.T) {
+	var seen []string
+	var sawEditor, sawWorking bool
+
+	front := ternfe.FrontendWith(ternfe.Options{
+		OnKey: func(ev ternfe.KeyEvent) bool {
+			seen = append(seen, ev.Key.String())
+			sawEditor = ev.HasEditor
+			sawWorking = ev.Working
+			switch {
+			case ev.Key.Is("shift+tab"):
+				ev.Send("/plan")
+				return true
+			case ev.Key.Is("ctrl+p"):
+				ev.Send("/commands")
+				return true
+			case ev.Key.Is("f2"):
+				return true
+			}
+			return false
+		},
+	})
+
+	host := terntest.NewHost(t)
+	sess := host.OpenReady(front, nil)
+	_ = host.ApplyOps(
+		fe.Op{Kind: fe.Insert, Region: fe.RegionDock, ID: "editor", Index: 0, Node: fe.Editor{Sendable: true}},
+	)
+
+	// Shift+Tab (CSI Z), Ctrl+P (0x10), F2 (SS3 Q) are consumed by OnKey.
+	if !sess.HandleInput("\x1b[Z") {
+		t.Fatal("expected Shift+Tab to be consumed by OnKey")
+	}
+	if !sess.HandleInput("\x10") {
+		t.Fatal("expected Ctrl+P to be consumed by OnKey")
+	}
+	if !sess.HandleInput("\x1bOQ") {
+		t.Fatal("expected F2 to be consumed by OnKey")
+	}
+	// Unhandled key ('a') passes through (HandleInput returns false).
+	if sess.HandleInput("a") {
+		t.Fatal("expected unhandled 'a' to pass through")
+	}
+
+	if !sawEditor || sawWorking {
+		t.Fatalf("KeyEvent flags: HasEditor=%v Working=%v, want true false", sawEditor, sawWorking)
+	}
+	if !reflect.DeepEqual(seen, []string{"shift+tab", "ctrl+p", "f2", "a"}) {
+		t.Fatalf("seen chords = %v", seen)
+	}
+	if sends := host.Sends(); !reflect.DeepEqual(sends, []string{"/plan", "/commands"}) {
+		t.Fatalf("Sends = %v, want [/plan /commands]", sends)
+	}
+
+	// With OnKey unset, the same keys pass through to PiG untouched.
+	hostDefault := terntest.NewHost(t)
+	sessDefault := hostDefault.OpenReady(ternfe.FrontendWith(ternfe.Options{}), nil)
+	for _, seq := range []string{"\x1b[Z", "\x10", "\x1bOQ"} {
+		if sessDefault.HandleInput(seq) {
+			t.Fatalf("unset OnKey should not consume %q", seq)
+		}
+	}
+}

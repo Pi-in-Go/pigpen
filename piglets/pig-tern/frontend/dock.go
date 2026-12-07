@@ -290,7 +290,7 @@ func (s *session) dockNodeChanged(e *entry, prev, next fe.Node) {
 		if s.ompRoles {
 			s.rebuildOmpEditor()
 		}
-		if s.sideRegion != nil || s.turnReceipt != nil {
+		if s.sideRegion != nil || s.turnReceipt != nil || s.dockHeader != nil {
 			s.dirty = true
 		}
 	}
@@ -356,7 +356,10 @@ func (s *session) restructured(e *entry, prev, next fe.Node, rows pickerRows) bo
 		return s.ompRoles && (p.Kind == fe.WorkingCompaction) != (n.Kind == fe.WorkingCompaction)
 	case fe.Footer:
 		p, ok := prev.(fe.Footer)
-		return !ok || len(p.ExtensionStatuses) != len(n.ExtensionStatuses)
+		if !ok {
+			return true
+		}
+		return len(s.filterFooter(p).ExtensionStatuses) != len(s.filterFooter(n).ExtensionStatuses)
 	case fe.Lines:
 		p, ok := prev.(fe.Lines)
 		if !ok {
@@ -496,7 +499,7 @@ func (s *session) rebuild(e *entry, prev fe.Node, restructure bool) {
 		s.queueWorking(e, n, fresh)
 	case fe.Footer:
 		p, _ := prev.(fe.Footer)
-		s.queueFooter(e, p, n, fresh)
+		s.queueFooter(e, s.filterFooter(p), s.filterFooter(n), fresh)
 	case fe.Lines:
 		if s.ompRoles && e.id == "dock.below" && !validView(n.View, n.Lines) {
 			ac := parseOmpAutocomplete(s.editor, n.Lines)
@@ -876,10 +879,11 @@ func (s *session) element(e *entry, clicks bool) tern.Element {
 		}
 		return s.workingElement(e.id, n, e.startedAt)
 	case fe.Footer:
+		filtered := s.filterFooter(n)
 		if s.ompRoles {
-			return ompFooterElement(e.id, n, s.runCommand)
+			return ompFooterElement(e.id, filtered, s.runCommand)
 		}
-		return footerElement(e.id, n, false, s.runCommand)
+		return footerElement(e.id, filtered, false, s.runCommand)
 	case fe.Selector:
 		if s.ompRoles {
 			return s.ompPickerElement(e.id, n, e.tree)

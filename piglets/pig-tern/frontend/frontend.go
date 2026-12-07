@@ -392,6 +392,17 @@ type Options struct {
 	// AssistantTurnFooter builds an optional custom TSP node appended as a child
 	// of fe.AssistantTurn nodes in RegionMain. Returning ok=false appends none.
 	AssistantTurnFooter AssistantTurnFooter
+	// FooterFilter transforms each fe.Footer before pig-tern draws its bottom
+	// status strip (for example stripping machine-state entries from
+	// Footer.ExtensionStatuses). Hook contexts (SideRegionContext,
+	// DockHeaderContext, TurnReceiptContext, AssistantTurnContext) continue to
+	// receive the raw, unfiltered fe.Footer.
+	FooterFilter FooterFilter
+	// OnKey handles raw key presses passed through to HandleInput (keys Tern's
+	// native editor did not consume as text editing, such as shift+tab, ctrl+p,
+	// or f2) before pig-tern's own bindings and before PiG's key loop. Return
+	// true to consume the key.
+	OnKey KeyHandler
 	// StructuredTranscript opts into PiG's additive D91 structured transcript
 	// nodes (Toast, AssistantTurn, FormCard). Zero value keeps the default flat
 	// node stream unchanged.
@@ -464,6 +475,8 @@ func (m member) Open(env fe.Env) (fe.Session, error) {
 	s.formCardRenderer = m.opts.FormCardRenderer
 	s.toastMapper = m.opts.ToastMapper
 	s.assistantTurnFooter = m.opts.AssistantTurnFooter
+	s.footerFilter = m.opts.FooterFilter
+	s.onKey = m.opts.OnKey
 	if s.dockHeader != nil && s.dockHeader.SetRefresh != nil {
 		s.dockHeader.SetRefresh(s.refreshDockHeader)
 	}
@@ -693,6 +706,8 @@ type session struct {
 	formCardRenderer      *FormCardRenderer
 	toastMapper           ToastMapper
 	assistantTurnFooter   AssistantTurnFooter
+	footerFilter          FooterFilter
+	onKey                 KeyHandler
 	structuredTranscript  fe.StructuredTranscriptOptions
 	nativeAutocomplete    *fe.Autocomplete
 	forms                 map[string]*formCardState
@@ -1130,6 +1145,10 @@ func (s *session) HandleInput(data string) bool {
 	for _, item := range items {
 		switch {
 		case item.Keys != nil:
+			if len(items) == 1 && s.handleCustomKey(item.Keys) {
+				s.mu.Unlock()
+				return true
+			}
 			if s.ompRoles && len(items) == 1 && s.handlePanelKeyLocked(string(item.Keys)) {
 				s.mu.Unlock()
 				return true

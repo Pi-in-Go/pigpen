@@ -330,6 +330,43 @@ type AssistantTurnContext struct {
 // and duration). Return ok == false to append no custom footer.
 type AssistantTurnFooter func(ctx AssistantTurnContext) (tern.WireNode, bool)
 
+// FooterFilter transforms a PiG fe.Footer before pig-tern draws its bottom
+// status strip (for example stripping machine-readable entries from
+// Footer.ExtensionStatuses). Hook contexts (SideRegionContext,
+// DockHeaderContext, TurnReceiptContext, AssistantTurnContext) always receive
+// the raw, unfiltered fe.Footer so they can still read machine-state entries.
+type FooterFilter func(fe.Footer) fe.Footer
+
+// KeyEvent describes a terminal key press delivered to HandleInput as raw
+// pass-through key bytes (keys Tern's native editor did not consume as text
+// editing, such as shift+tab, ctrl+p, or f2).
+//
+// Key is decoded by tern.KeyDecoder from Raw (legacy xterm, kitty CSI u, and
+// bracketed paste); callers may match chords via ev.Key.Is("shift+tab"),
+// ev.Key.Is("ctrl+p"), ev.Key.Is("f2"), or inspect ev.Raw directly.
+type KeyEvent struct {
+	// Key is the decoded key press (Name, Text, Ctrl, Alt, Shift, Meta).
+	Key tern.Key
+	// Raw is the raw byte sequence as received by HandleInput.
+	Raw string
+	// Working reports whether a working indicator is currently active.
+	Working bool
+	// HasEditor reports whether the native input editor is currently mounted.
+	HasEditor bool
+	// Send submits a prompt or slash command through PiG's Env.Send path
+	// (no-op if Env.Send is nil or the session is closed).
+	Send func(text string)
+	// Interrupt aborts the active operation through PiG's Env.Interrupt path
+	// (no-op if Env.Interrupt is nil or the session is closed).
+	Interrupt func()
+}
+
+// KeyHandler handles a non-TSP key press delivered to HandleInput before
+// pig-tern's own bindings and before PiG's terminal key handler. Return true
+// to consume the key (HandleInput returns true); return false to let pig-tern
+// and PiG process it normally.
+type KeyHandler func(ev KeyEvent) bool
+
 // resolvedBrandName returns the effective product name.
 func (s *session) resolvedBrandName() string {
 	if s.brand != nil {
@@ -832,4 +869,59 @@ func (s *session) handleDockHeaderAction(ev *tern.Action) bool {
 	}
 	fn(ev)
 	return true
+}
+
+// filterFooter applies Options.FooterFilter when configured, returning the
+// footer to draw in the bottom status strip. Hook contexts still receive the
+// raw s.footer.
+func (s *session) filterFooter(f fe.Footer) fe.Footer {
+	if s.footerFilter != nil {
+		return s.footerFilter(f)
+	}
+	return f
+}
+
+// handleCustomKey decodes raw key bytes from HandleInput and offers each key
+// to Options.OnKey before pig-tern's own bindings and PiG's key loop.
+// Called with s.mu held; unlocks s.mu before invoking the user callback.
+// Returns (consumed, unlocked).
+func (s *session) handleCustomKey(raw []byte) (consumed bool) {
+	if s.onKey == nil || len(raw) == 0 || s.closed || s.fellBack {
+		return false
+	}
+	var dec tern.KeyDecoder
+	keys := append(dec.Feed(raw), dec.Flush()...)
+	if len(keys) == 0 {
+		return false
+	}
+	fn := s.onKey
+	working := s.progress
+	hasEditor := s.hasEditor
+	rawStr := string(raw)
+	s.mu.Unlock()
+	for _, k := range keys {
+		if fn(KeyEvent{
+			Key:       k,
+			Raw:       rawStr,
+			Working:   working,
+			HasEditor: hasEditor,
+			Send:      s.sendText,
+			Interrupt: s.interrupt,
+		}) {
+			consumed = true
+		}
+	}
+	s.mu.Lock()
+	return consumed
+}
+
+// sendText forwards text to Env.Send if the session is active.
+func (s *session) sendText(text string) {
+	s.mu.Lock()
+	ok := !s.closed && !s.fellBack
+	fn := s.env.Send
+	s.mu.Unlock()
+	if ok && fn != nil {
+		fn(text)
+	}
 }

@@ -42,7 +42,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
   # The PiG release these jobs target is scripts/pig-requirement.json (`release`); a test keeps this commit equal to it.
-  PIG_COMMIT: '3a5a35ae8ae17f89288fbcc2fc5ed3397357e7ee' # PiG v0.9.0
+  PIG_COMMIT: '50547432fcddac13ed8d0c0300007b7d347ec3ba' # PiG feat/piglet-lock
 jobs:
   validate:
     runs-on: ubuntu-24.04
@@ -193,8 +193,13 @@ jobs:
         with:
           go-version-file: .pig-src/.go-version
           cache-dependency-path: '**/go.sum'
-      - name: Download the pinned PiG release for ${{ matrix.target }} and verify its checksum
-        run: node scripts/fetch-pig.mjs --target '${{ matrix.target }}' --out "$RUNNER_TEMP/pig" --github-env
+      - name: Build PiG for ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          mkdir -p .pig-bin
+          exe="$(go env GOEXE)"
+          go -C .pig-src build -trimpath -o "../.pig-bin/pig$exe" ./cmd/pig
+          echo "PIG_BIN=$PWD/.pig-bin/pig$exe" >> "$GITHUB_ENV"
       # The kagent adapter's Windows process-group code (job object, suspended start) runs nowhere else. It comes before the Piglet builds so that a failed build does not skip it.
       - name: Test the kagent adapter's process groups
         if: ${{ runner.os == 'Windows' }}

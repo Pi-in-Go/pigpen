@@ -1,0 +1,272 @@
+# oh-my-pig: an homage to omp, on PiG. It derives from pig-tern (the frontend slot is inherited through extends and
+# then replaced by this Piglet's own member, which is pig-tern's member with omp's look fixed on), keeps none of PiG's
+# built-in tools, and takes omp's tools, prompt and commands from the oh-my-pig extension. PARITY.md lists what is
+# ported. Not affiliated with omp's authors.
+name: oh-my-pig
+description: "An homage to omp (oh-my-pi) on PiG: omp's tools, prompt and commands as a Go extension, drawn natively in Tern with omp's look. Unofficial; parity with omp is a goal, not a promise."
+extends:
+  source: local:../pig-tern/piglet.yaml
+  version: "^0.1.0"
+release:
+  version: 0.1.0
+  changelog: ./CHANGELOG.md
+build:
+  extensionRealization: fused
+  targets: [linux/amd64, linux/arm64, darwin/arm64, darwin/amd64, windows/amd64]
+packages:
+  oh-my-pig: local:../../components/oh-my-pig
+# omp's system prompt. The extension fills the slots each run and names only the tools that are registered.
+systemPrompt:
+  file: ./prompts/system.md
+extensions:
+  - name: oh-my-pig
+    origins: [package:oh-my-pig]
+skills: []
+themes:
+  - name: titanium
+    origins: [package:oh-my-pig]
+  - name: alabaster
+    origins: [package:oh-my-pig]
+  - name: amethyst
+    origins: [package:oh-my-pig]
+  - name: anthracite
+    origins: [package:oh-my-pig]
+  - name: basalt
+    origins: [package:oh-my-pig]
+  - name: birch
+    origins: [package:oh-my-pig]
+  - name: dark-abyss
+    origins: [package:oh-my-pig]
+  - name: dark-arctic
+    origins: [package:oh-my-pig]
+  - name: dark-aurora
+    origins: [package:oh-my-pig]
+  - name: dark-catppuccin
+    origins: [package:oh-my-pig]
+  - name: dark-cavern
+    origins: [package:oh-my-pig]
+  - name: dark-celestial
+    origins: [package:oh-my-pig]
+  - name: dark-copper
+    origins: [package:oh-my-pig]
+  - name: dark-cosmos
+    origins: [package:oh-my-pig]
+  - name: dark-cyberpunk
+    origins: [package:oh-my-pig]
+  - name: dark-dracula
+    origins: [package:oh-my-pig]
+  - name: dark-eclipse
+    origins: [package:oh-my-pig]
+  - name: dark-ember
+    origins: [package:oh-my-pig]
+  - name: dark-equinox
+    origins: [package:oh-my-pig]
+  - name: dark-forest
+    origins: [package:oh-my-pig]
+  - name: dark-github
+    origins: [package:oh-my-pig]
+  - name: dark-gruvbox
+    origins: [package:oh-my-pig]
+  - name: dark-lavender
+    origins: [package:oh-my-pig]
+  - name: dark-lunar
+    origins: [package:oh-my-pig]
+  - name: dark-midnight
+    origins: [package:oh-my-pig]
+  - name: dark-monochrome
+    origins: [package:oh-my-pig]
+  - name: dark-monokai
+    origins: [package:oh-my-pig]
+  - name: dark-nebula
+    origins: [package:oh-my-pig]
+  - name: dark-neon-noir
+    origins: [package:oh-my-pig]
+  - name: dark-nord
+    origins: [package:oh-my-pig]
+  - name: dark-ocean
+    origins: [package:oh-my-pig]
+  - name: dark-one
+    origins: [package:oh-my-pig]
+  - name: dark-poimandres
+    origins: [package:oh-my-pig]
+  - name: dark-rainforest
+    origins: [package:oh-my-pig]
+  - name: dark-reef
+    origins: [package:oh-my-pig]
+  - name: dark-retro
+    origins: [package:oh-my-pig]
+  - name: dark-rose-pine
+    origins: [package:oh-my-pig]
+  - name: dark-sakura
+    origins: [package:oh-my-pig]
+  - name: dark-slate
+    origins: [package:oh-my-pig]
+  - name: dark-solarized
+    origins: [package:oh-my-pig]
+  - name: dark-solstice
+    origins: [package:oh-my-pig]
+  - name: dark-starfall
+    origins: [package:oh-my-pig]
+  - name: dark-sunset
+    origins: [package:oh-my-pig]
+  - name: dark-swamp
+    origins: [package:oh-my-pig]
+  - name: dark-synthwave
+    origins: [package:oh-my-pig]
+  - name: dark-taiga
+    origins: [package:oh-my-pig]
+  - name: dark-terminal
+    origins: [package:oh-my-pig]
+  - name: dark-tokyo-night
+    origins: [package:oh-my-pig]
+  - name: dark-tundra
+    origins: [package:oh-my-pig]
+  - name: dark-twilight
+    origins: [package:oh-my-pig]
+  - name: dark-volcanic
+    origins: [package:oh-my-pig]
+  - name: graphite
+    origins: [package:oh-my-pig]
+  - name: light-arctic
+    origins: [package:oh-my-pig]
+  - name: light-aurora-day
+    origins: [package:oh-my-pig]
+  - name: light-canyon
+    origins: [package:oh-my-pig]
+  - name: light-catppuccin
+    origins: [package:oh-my-pig]
+  - name: light-cirrus
+    origins: [package:oh-my-pig]
+  - name: light-coral
+    origins: [package:oh-my-pig]
+  - name: light-cyberpunk
+    origins: [package:oh-my-pig]
+  - name: light-dawn
+    origins: [package:oh-my-pig]
+  - name: light-dunes
+    origins: [package:oh-my-pig]
+  - name: light-eucalyptus
+    origins: [package:oh-my-pig]
+  - name: light-forest
+    origins: [package:oh-my-pig]
+  - name: light-frost
+    origins: [package:oh-my-pig]
+  - name: light-github
+    origins: [package:oh-my-pig]
+  - name: light-glacier
+    origins: [package:oh-my-pig]
+  - name: light-gruvbox
+    origins: [package:oh-my-pig]
+  - name: light-haze
+    origins: [package:oh-my-pig]
+  - name: light-honeycomb
+    origins: [package:oh-my-pig]
+  - name: light-lagoon
+    origins: [package:oh-my-pig]
+  - name: light-lavender
+    origins: [package:oh-my-pig]
+  - name: light-meadow
+    origins: [package:oh-my-pig]
+  - name: light-mint
+    origins: [package:oh-my-pig]
+  - name: light-monochrome
+    origins: [package:oh-my-pig]
+  - name: light-ocean
+    origins: [package:oh-my-pig]
+  - name: light-one
+    origins: [package:oh-my-pig]
+  - name: light-opal
+    origins: [package:oh-my-pig]
+  - name: light-orchard
+    origins: [package:oh-my-pig]
+  - name: light-paper
+    origins: [package:oh-my-pig]
+  - name: light-poimandres
+    origins: [package:oh-my-pig]
+  - name: light-prism
+    origins: [package:oh-my-pig]
+  - name: light-retro
+    origins: [package:oh-my-pig]
+  - name: light-sand
+    origins: [package:oh-my-pig]
+  - name: light-savanna
+    origins: [package:oh-my-pig]
+  - name: light-solarized
+    origins: [package:oh-my-pig]
+  - name: light-soleil
+    origins: [package:oh-my-pig]
+  - name: light-sunset
+    origins: [package:oh-my-pig]
+  - name: light-synthwave
+    origins: [package:oh-my-pig]
+  - name: light-tokyo-night
+    origins: [package:oh-my-pig]
+  - name: light-wetland
+    origins: [package:oh-my-pig]
+  - name: light-zenith
+    origins: [package:oh-my-pig]
+  - name: limestone
+    origins: [package:oh-my-pig]
+  - name: mahogany
+    origins: [package:oh-my-pig]
+  - name: marble
+    origins: [package:oh-my-pig]
+  - name: obsidian
+    origins: [package:oh-my-pig]
+  - name: onyx
+    origins: [package:oh-my-pig]
+  - name: pearl
+    origins: [package:oh-my-pig]
+  - name: porcelain
+    origins: [package:oh-my-pig]
+  - name: quartz
+    origins: [package:oh-my-pig]
+  - name: sandstone
+    origins: [package:oh-my-pig]
+# None of PiG's built-in tools: the model sees omp's read, write, edit, bash, grep, glob and find from the extension.
+tools: []
+strip:
+  extensions: [tool-search, codemode]
+  commands: [/piglet, /hotkeys, /model, /settings, /resume, /session, /changelog, /tree, /debug]
+slots:
+  frontend:
+    member: ./frontend
+# A user's own extensions and skills stay available, as in pig-tern.
+discovery:
+  extensions: [user, workspace]
+  skills: [user, workspace]
+contextFiles: trusted-only
+projectTrust:
+  paths:
+    - .omp
+    - .mcp.json
+    - ssh.json
+    - .ssh.json
+    - lsp.json
+    - .lsp.json
+    - lsp.yaml
+    - .lsp.yaml
+    - lsp.yml
+    - .lsp.yml
+    - dap.json
+    - .dap.json
+    - dap.yaml
+    - .dap.yaml
+    - dap.yml
+    - .dap.yml
+    - WATCHDOG.yml
+    - WATCHDOG.yaml
+    - WATCHDOG.md
+# Match omp's inline flow (composer sits directly below the welcome banner, not pinned
+# to the bottom of an alt-screen void) and suppress verbose [Context]/[Skills]/[Extensions]
+# resource dumps while keeping the welcome header visible.
+settings:
+  tuiMode: regular
+  quietStartup: header
+  startupNoticeStyle: framed
+  autocompleteStyle: modern
+  autocompleteMaxVisible: 10
+  clearOnStart: true
+  startupChangelogMode: summary
+  showHardwareCursor: true
+  theme: titanium

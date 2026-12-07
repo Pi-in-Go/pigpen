@@ -1,0 +1,40 @@
+
+                                             █▀▀█  █▀▀█
+                                           ▄▀██▀████▀██▀▄
+                                           ████▀████▀████
+                                           ██▀▀▀▀██▀▀▀▀██         ▄▀▀▄ █▀▄▀▄ █▀▀▄
+                                      ▄▄▄▄▄█████▀▀▀▀█████▄▄▄▄▄    ▀▄▄▀ █ █ █ █▄▄▀
+                                      ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀               █
+                                      ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀    v0.1.0
+                                            ▀▀▀▀    ▀▀▀▀
+                                            ▀▀▀▀    ▀▀▀▀
+                                            ▀▄▀▄    ▀▀▀▀
+                                            ▀ ▀     ▀▀▀▀
+
+                        Tip: /copy code grabs the last code block to your clipboard — /copy cmd
+                                          grabs the last shell/python command
+
+
+ Use the edit tool to change the word beta to BETA in notes.txt. Then reply with just: done
+
+
+ ✓ Read notes.txt
+
+╭─── ✎ Edit: 🗒️ /tmp/omp-parity/cap-OmpIntegrate2/work/notes.txt ⟦+1/-1⟧ ──────────────────────────────────────────────╮
+│   1│alpha                                                                                                            │
+│  -2│beta                                                                                                             │
+│   +│BETA                                                                                                             │
+│   3│gamma                                                                                                            │
+│   4│delta                                                                                                            │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+ done
+
+                                                                                   📝 BETA: Capitalize beta in notes.txt
+ π > ◑ GPT-6.1 Sol > 🗑️ omp-parity/cap-OmpIntegrate2/work > S0.00 ▶─0.7%───────────────────────────┃───────────────1.1M─
+╰─
+
+
+
+
+

@@ -1,0 +1,40 @@
+
+                                             █▀▀█  █▀▀█
+                                           ▄▀██▀████▀██▀▄
+                                           ████▀████▀████
+                                           ██▀▀▀▀██▀▀▀▀██         ▄▀▀▄ █▀▄▀▄ █▀▀▄
+                                      ▄▄▄▄▄█████▀▀▀▀█████▄▄▄▄▄    ▀▄▄▀ █ █ █ █▄▄▀
+                                      ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀               █
+                                      ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀    v0.1.0
+                                            ▀▀▀▀    ▀▀▀▀
+                                            ▀▀▀▀    ▀▀▀▀
+                                            ▀▄▀▄    ▀▀▀▀
+                                            ▀ ▀     ▀▀▀▀
+
+                                 Tip: Press ⇧⇥ to cycle through reasoning effort levels
+
+
+ Use the read tool on notes.txt. Then reply with just: done
+
+
+ ✓ Read notes.txt
+
+ done
+
+                                                                                       📝 NOTES: Read the notes.txt file
+ π > ◑ GPT-6.1 Sol > 🗑️ omp-parity/cap-OmpIntegrate2/work > S0.00 ▶─0.7%───────────────────────────┃───────────────1.1M─
+╰─
+
+
+
+
+
+
+
+
+
+
+
+
+
+

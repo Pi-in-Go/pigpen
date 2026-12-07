@@ -65,6 +65,73 @@ Frames respect Tern's credits. Tern acknowledges no frame while a pane is hidden
 
 Tern's built-in styles and its chat styles (Reader, Spine and Console) target omp's roles and node shapes. Set `PIG_TERN_ROLES=omp` to try them: the user card, assistant text, thinking, the working row (with Stencil's Spindle) and the footer then use omp's roles. The surface role, the hello's `app` and the editor keep PiG's names, so Tern does not take the pane for omp. The trial is off by default.
 
+## Using `pig-tern/frontend` as a library
+
+Other harness Piglets can draw natively in Tern without forking `pig-tern` or turning on `Options.Omp` by importing `github.com/MichaelKinsy/pigpen/piglets/pig-tern/frontend` and passing `Options` to `FrontendWith`:
+
+```go
+import (
+	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
+	ternfe "github.com/MichaelKinsy/pigpen/piglets/pig-tern/frontend"
+)
+
+func Frontend() fe.Frontend {
+	native := ternfe.FrontendWith(ternfe.Options{
+		Brand: &ternfe.Brand{
+			Name:    "my-harness",
+			Version: "1.0.0",
+			Welcome: myWelcomeNode, // (WelcomeContext) (tern.WireNode, bool)
+			Mark:    myMarkSheet,   // (fe.Mark) (string, bool)
+		},
+		ToolMapper:  myToolMapper, // (id string, tool fe.ToolCard) (ToolPresentation, bool)
+		ViewMappers: map[string]ternfe.ViewMapper{"my.": myViewMapper},
+		SideRegion: &ternfe.SideRegion{
+			Role:  "my.sidebar",
+			Nodes: mySidebarNodes, // (SideRegionContext) []tern.Element
+		},
+		DockHeader: &ternfe.DockHeader{
+			Role:     "my.composer.tabs",
+			Nodes:    myDockHeaderNodes, // (DockHeaderContext) []tern.Element
+			OnAction: myDockHeaderClick, // (*tern.Action)
+		},
+		FormCardRenderer: &ternfe.FormCardRenderer{
+			Build:    myFormCard,        // (FormCardContext) (tern.WireNode, bool)
+			OnAction: myFormCardAction,  // (FormCardContext, *tern.Action)
+		},
+		ToastMapper:         myToastMapper,         // (id string, toast fe.Toast) (tern.WireNode, bool)
+		AssistantTurnFooter: myAssistantTurnFooter, // (AssistantTurnContext) (tern.WireNode, bool)
+		FooterFilter:        myFooterFilter,        // (fe.Footer) fe.Footer
+		OnKey:               myKeyHandler,          // (KeyEvent) bool
+		OverlayMapper:       myOverlayMapper,       // (OverlayContext) (tern.Element, bool)
+		DockLinesMapper:     myDockLinesMapper,     // (DockLinesContext) ([]tern.Element, bool)
+		StructuredTranscript: fe.StructuredTranscriptOptions{
+			Toasts:         true,
+			AssistantTurns: true,
+			FormCards:      true,
+		},
+	})
+	return ternfe.Or(native, myANSIFallbackFrontend())
+}
+```
+
+- **Hooks (`Options`)**:
+  - `Brand`: product name (used for surface title and welcome context), version text, optional `Welcome` node builder for PiG's startup header, and optional `Mark` CSS builder.
+  - `ToolMapper`: maps any `fe.ToolCard` to a `ToolPresentation` (TSP kind such as `tool`, `shell`, `diff`, `checklist`, `agent`, plus title, target, target kind, badges, props, and body); returning `ok == false` falls back to `pig-tern`'s built-in mapping.
+  - `ToolGrouper`: folds consecutive matching `fe.ToolCard` runs in `RegionMain` into one summary node hosted at the run's leader entry while hiding trailing members (keeping stable TSP IDs).
+  - `ViewMappers`: maps D103 `fe.ViewNode` ID prefixes to custom `tern.Node` builders (longest matching prefix wins; `ok == false` falls back to the built-in D103 viewer).
+  - `SideRegion`: docks a callback-driven overlay (`ui.SideRight` by default) in Tern's `layer` region; `SideRegionContext` carries `Cols`, `Rows`, `Footer`, `SessionID`, `SessionFile`, `Working`, `WorkingSince`, `TurnCount`, and `LastTurnDuration`, and `SetRefresh` registers a thread-safe refresh trigger. Returning no elements hides it.
+  - `WorkingRenderer` and `TurnReceipt`: customise the `fe.Working` indicator (with `StartedAt` and `Interrupt`) and render an optional post-turn receipt in the dock once idle.
+  - `DockHeader`: adds an optional container slot (`dock.header`) directly above the native editor in `RegionDock`; `DockHeaderContext` carries `Cols`, `Rows`, `Working`, `WorkingSince`, `Footer`, `HasFooter`, `QueuedMessages`, and `Refresh`, with `SetRefresh` mirroring `SideRegion` and `OnAction` receiving unhandled clicks in the slot. Returning no elements omits it. Independently, when `Frame.QueuedMessages` is non-empty, `pig-tern`'s default dock renders pending steering/follow-up messages natively (`col[pig.queued]`) above the editor (requires PiG SDK >= commit `50547432fc`).
+  - `FormCardRenderer`: replaces inline `fe.FormCard` rendering with a custom `tern.WireNode` tree (`Build` returning `ok == false` falls back to the built-in form card); `FormCardContext.Submit` and `Refresh` keep submit/cancel wired to `Env.SubmitForm` and support multi-stage prompts, while `OnAction`/`OnChange`/`OnEdit` receive custom control events.
+  - `ToastMapper` and `AssistantTurnFooter`: `ToastMapper` remaps selected `fe.Toast` entries (e.g. a compaction notice as `tern.KindRule`; `ok == false` keeps the default toast) and `AssistantTurnFooter` appends an optional custom child node to `fe.AssistantTurn` (e.g. an agent-coloured model/duration footer; `ok == false` appends none).
+  - `FooterFilter`: transforms each `fe.Footer` before `pig-tern` draws its bottom status strip (for example stripping machine-state entries from `Footer.ExtensionStatuses`). Hook contexts (`SideRegionContext`, `DockHeaderContext`, `TurnReceiptContext`, `AssistantTurnContext`) still receive the raw, unfiltered `fe.Footer`.
+  - `OnKey`: handles raw non-TSP key presses passed through to `HandleInput` (keys Tern's native editor did not consume as text editing, decoded via `tern.KeyDecoder` — e.g. `ev.Key.Is("shift+tab")`, `ev.Key.Is("ctrl+p")`, `ev.Key.Is("f2")`) before `pig-tern`'s own bindings and PiG's key loop. Returning `true` consumes the key.
+  - `OverlayMapper`: maps a non-View `fe.Overlay` in `RegionOverlay` to a custom `tern.Element` (e.g. a native pager or multi-step picker); `OverlayContext` carries `ID`, `Overlay`, `Cols`, `Rows`, `Refresh`, `Dismiss`, `Confirm`, `Click`, and `Wheel`. Capturing overlays (`!Overlay.NonCapturing`) release Tern editor focus (`OpFocus("")`) so terminal keys (Esc, Enter, arrows, letters) pass through to PiG's key loop and drive the real overlay; `Dismiss` and `Confirm` send `Env.Act` (`fe.Dismiss` / empty-item `fe.Choose`) to press Escape/Enter on the live capturing overlay (requires PiG core >= commit `50547432fc`; the SDK exposes no runtime capability probe, so older hosts silently ignore them; selection inside a non-View overlay remains keyboard-only). `Click`/`Wheel` reach the extension's overlay component only when PiG runs in fullscreen mode (`TuiMode == "fullscreen"`) and within bounds. Returning `ok == false` keeps the built-in ANSI overlay card.
+  - `DockLinesMapper`: maps a non-View `fe.Lines` widget in `RegionDock` to custom `tern.Element` nodes, or hides/omits it by returning `ok == true` with an empty slice (e.g. machine-readable dock lines). Returning `ok == false` keeps the built-in ANSI lines rendering.
+  - `StructuredTranscript`: opts into PiG's additive `fe.Toast`, `fe.AssistantTurn`, and inline `fe.FormCard` (resolved via `Env.SubmitForm`) nodes. `Editor.Autocomplete` renders as a native caret-anchored overlay list, and interruptible `fe.Working` rows show a Stop button wired to `Env.Interrupt`.
+- **Dual-mode combinator (`Or`)**: `ternfe.Or(native, fallback)` tries `native` first and switches to `fallback` both when `native.Open` declines (outside Tern or opted out) and when `native` triggers `Env.Fallback` mid-run (for example on hello timeout), replaying the retained tree state to `fallback`.
+- **Testing your frontend (`terntest`)**: import `github.com/MichaelKinsy/pigpen/piglets/pig-tern/frontend/terntest` to drive your `FrontendWith(Options{...})` or `Or(native, fallback)` frontend against an in-process fake Tern host without a live Tern process. `terntest.NewHost(t)` builds Tern (`Env`) and non-Tern (`NonTernEnv`) `fe.Env` values, parses and reassembles `\x1b_tsp;...\x1b\\` wire messages (`Messages`, `Frames`, `Parse`), injects Tern replies/events/acks (`ReplyHello`, `Reply`, `Event`, `Ack`, `AckAll`, `Sync`), records every `fe.Env` callback (`Edits`, `Undos`, `Sends`, `Actions`, `Clicks`, `Wheels`, `Interrupts`, `FormSubmits`, `Fallbacks`), and inspects wire ops by id, kind, or role (`NodeByID`, `NodesByKind`, `NodesByRole`, `Props`, `StringProp`, `ShownBy`). See `terntest/example_test.go` for a complete end-to-end example.
+
 ## Credits
 
 The composition and the frontend member are MIT, Michael Kinsy. The member is built on **tern-sdk**, Stencil's official Go SDK for Tern (`github.com/stencil-hq/tern-sdk/go/tern` at commit `25444b122bfb` of 2026-11-23, the newest of its `main`, 16 commits after its last tag v0.2.0; MIT, © Stencil Labs, Inc., <https://github.com/stencil-hq/tern-sdk>). A Binary that fuses the member redistributes it; see [CREDITS.md](CREDITS.md) and [licenses/tern-sdk-LICENSE](licenses/tern-sdk-LICENSE).

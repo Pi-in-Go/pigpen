@@ -23,10 +23,12 @@ package frontend
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"math"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -102,22 +104,393 @@ const (
 // Frontend is the member's factory, the symbol the Piglet build registers.
 func Frontend() fe.Frontend { return member{} }
 
-type member struct{}
+// ModelMeta carries per-model catalog metadata supplied by a derived Piglet's
+// extension for omp's model picker (`Ctx`, `$/M`, `free` / `ctx>...` badges,
+// and supported thinking effort slider steps).
+type ModelMeta struct {
+	ID              string
+	Provider        string
+	Name            string
+	ContextWindow   int
+	InputCostPer1M  float64
+	OutputCostPer1M float64
+	Reasoning       bool
+	ThinkingLevels  []string
+}
+
+// AgentHubItem is one subagent row published by an extension for omp's native
+// HUD counter, composer subagent spend (+X.XX), and Agent Hub overlay.
+type AgentHubItem struct {
+	ID            string
+	DisplayName   string
+	AgentType     string
+	ParentID      string
+	Status        string // "running" | "idle" | "parked" | "aborted"
+	Task          string
+	Activity      string
+	Model         string
+	ModelRole     string
+	ThinkingLevel string
+	Cost          float64
+	DurationMs    int64
+	StartedAtMs   int64
+	Requests      int
+	Tools         int
+	Tokens        int
+	ContextTokens int
+	ContextWindow int
+	CreatedAtMs   int64
+	LastActiveMs  int64
+	SessionFile   string
+	CanRevive     bool
+}
+
+// AgentHubActivity is one activity timeline event for the Agent Hub Activity tab.
+type AgentHubActivity struct {
+	ID          string
+	AgentID     string
+	Kind        string // "tool" | "response" | "irc" | "status"
+	Title       string
+	Detail      string
+	Status      string // "ok" | "pending" | "error" | "aborted"
+	TimestampMs int64
+}
+
+// AgentHubTranscriptEntry is one rendered message entry for an agent's transcript
+// viewer overlay.
+type AgentHubTranscriptEntry struct {
+	Role        string // "user" | "assistant" | "tool" | "system"
+	Text        string
+	Thinking    string
+	ToolName    string
+	ToolArgs    string
+	ToolOutput  string
+	IsError     bool
+	TimestampMs int64
+}
+
+// AgentHubSnapshot is the immutable subagent state snapshot for the current session.
+type AgentHubSnapshot struct {
+	RunningCount     int
+	InspectableCount int
+	SubagentCost     float64
+	TotalDurationMs  int64
+	TotalRequests    int
+	TotalTokens      int
+	TotalTools       int
+	Agents           []AgentHubItem
+	Activity         []AgentHubActivity
+}
+
+// CompactionMeta holds display metadata for one compaction entry supplied by a
+// derived Piglet's extension so Tern renders omp's native
+// `section[omp.compaction]` divider with exact method label, before → after
+// tokens, frame count, and expandable summary.
+type CompactionMeta struct {
+	Method       string // "snapcompact" | "soft" | "remote" | "handoff" | "shake" | ""
+	TokensBefore int
+	TokensAfter  int
+	FrameCount   int
+	Summary      string
+	Warning      string
+}
+
+// TurnUsageRecord holds per-turn token, cost, and wall-clock metrics published
+// by an extension so Tern renders omp's `row[omp.turn.usage]` footer on
+// settled assistant replies.
+type TurnUsageRecord struct {
+	TurnSeq     int
+	Input       int
+	Output      int
+	CacheRead   int
+	CacheWrite  int
+	Cost        float64
+	ElapsedMs   int64
+	TimestampMs int64
+}
+
+// ComposerMeta carries live composer facts not present on PiG's frontend.Footer:
+// auto-compact threshold/speculation mark percentages, live generation tok/s,
+// GitHub Copilot premium request counts, and advisor spend.
+type ComposerMeta struct {
+	HasBoundaries      bool
+	AutoCompactEnabled bool
+	ThresholdPercent   float64
+	SpeculationPercent float64
+	SpeculationState   string
+	PremiumRequests    float64
+	AdvisorCost        float64
+	AdvisorSub         bool
+	TokensPerSec       float64
+}
+
+// JudgeBatchHudItem describes one active eval judge_batch progress row for
+// Tern's `col[omp.hud.judge]`.
+type JudgeBatchHudItem struct {
+	ID     string
+	Intent string
+	Done   int
+	Total  int
+	Failed int
+	Cost   float64
+}
+
+// DownloadHudItem describes one active download/install activity row for
+// Tern's `col[omp.hud.downloads]`.
+type DownloadHudItem struct {
+	ID     string
+	Label  string
+	Detail string
+	State  string
+	Loaded int64
+	Total  int64
+	Unit   string
+	Error  string
+}
+
+// CompactionHudItem describes an active background compaction row for Tern's
+// `col[omp.hud.compaction]`.
+type CompactionHudItem struct {
+	Active      bool
+	Label       string
+	StartedAtMs int64
+}
+
+// JobHudItem describes one running non-agent background job (bash/service/eval)
+// for Tern's `omp.hud.seg` ("jobs") pill beside the agents pill.
+type JobHudItem struct {
+	ID         string
+	Kind       string
+	Label      string
+	Status     string
+	StartedMs  int64
+	Summary    string
+	GlanceText string
+	SparkVals  []float64
+}
+
+// ProgressHudSnapshot aggregates background job pills and dock progress rows
+// (`omp.hud.judge`, `omp.hud.downloads`, `omp.hud.compaction`).
+type ProgressHudSnapshot struct {
+	JudgeBatches []JudgeBatchHudItem
+	Downloads    []DownloadHudItem
+	Compaction   CompactionHudItem
+	RunningJobs  int
+	Jobs         []JobHudItem
+}
+
+// Options are what a Piglet that derives from pig-tern fixes for its member.
+type Options struct {
+	// Omp draws the transcript and the dock with omp's roles and node
+	// shapes (roles.go), as PIG_TERN_ROLES=omp does for a run.
+	Omp bool
+	// OnSurface, when non-nil, is called with true once the native surface is
+	// open and drawing, and with false when the member declines, falls back to
+	// PiG's terminal renderer, or closes.
+	OnSurface func(native bool)
+	// Name and Version are what omp's welcome card prints as the wordmark and
+	// the version. Empty means the derived Piglet did not say: the card then
+	// falls back to the host's own name and version.
+	Name    string
+	Version string
+	// ModelDisplayName, when non-nil, resolves a PiG Footer.Model ID (e.g.
+	// "proof-1") to the model's human display name (e.g. "Proof 1") published
+	// by the extension over the shared `surface` channel (Finding 20).
+	// Returning "" falls back to Footer.Model.
+	ModelDisplayName func(modelID string) string
+	// ModelMeta, when non-nil, resolves per-model catalog metadata (context
+	// window, token costs, reasoning, thinking levels) for omp's model picker.
+	ModelMeta func(provider, id string) (ModelMeta, bool)
+	// OnThinkingLevel, when non-nil, is called when the user moves the
+	// thinking slider inside omp's model picker.
+	OnThinkingLevel func(level string)
+	// DisplayPath, when non-nil, normalizes the session working directory when
+	// the frontend resolves a cwd-relative path for display or `file://` hrefs
+	// (e.g. stripping macOS `/private` on project cwd). Absolute paths already
+	// supplied by tool details/args are preserved verbatim. Nil means identity.
+	DisplayPath func(path string) string
+	// AgentHubSnapshot returns the current subagent roster/metrics snapshot.
+	AgentHubSnapshot func() AgentHubSnapshot
+	// OnAgentHubChange subscribes to live subagent snapshot updates and returns
+	// an unsubscribe function.
+	OnAgentHubChange func(func(AgentHubSnapshot)) func()
+	// SetAgentHubOpener registers the frontend's native Agent Hub opener
+	// (invoked by `/agents` in Tern).
+	SetAgentHubOpener func(func())
+	// LoadAgentTranscript loads the transcript entries for an agent ID.
+	LoadAgentTranscript func(agentID string) []AgentHubTranscriptEntry
+	// KillAgent terminates a running or idle subagent by ID.
+	KillAgent func(agentID string) (string, error)
+	// ReviveAgent revives a parked or aborted subagent by ID.
+	ReviveAgent func(agentID string) (string, error)
+	// SendAgentMessage sends a steering/follow-up message to a subagent.
+	SendAgentMessage func(agentID, body string) error
+	// LookupCompaction resolves compaction metadata by tokensBefore for omp's
+	// native `section[omp.compaction]` divider.
+	LookupCompaction func(tokensBefore int) (CompactionMeta, bool)
+	// OnTurnUsage subscribes to completed turn usage records and returns an
+	// unsubscribe function.
+	OnTurnUsage func(func(TurnUsageRecord)) func()
+	// LatestTurnUsage returns the most recently recorded TurnUsageRecord, if any.
+	LatestTurnUsage func() (TurnUsageRecord, bool)
+	// ComposerMeta returns the current ComposerMeta snapshot.
+	ComposerMeta func() ComposerMeta
+	// OnComposerMetaChange subscribes to live ComposerMeta updates and returns
+	// an unsubscribe function.
+	OnComposerMetaChange func(func(ComposerMeta)) func()
+	// ProgressHudSnapshot returns the current ProgressHudSnapshot.
+	ProgressHudSnapshot func() ProgressHudSnapshot
+	// OnProgressHudChange subscribes to live ProgressHudSnapshot updates and
+	// returns an unsubscribe function.
+	OnProgressHudChange func(func(ProgressHudSnapshot)) func()
+	// BuildShellPresentation builds omp's canonical ShellVizPresentation map
+	// for Tern's native `shell` node, or returns nil to fall back to `code`.
+	BuildShellPresentation func(command string, running bool, exitCode *int, output string) map[string]any
+	// SetTextDialogRunner registers the frontend's native Tern text dialog
+	// runner (`omp.overlay.hook-editor` / `omp.overlay.hook-input` dock sheets).
+	SetTextDialogRunner func(func(TextDialogRequest) (value string, ok bool, handled bool))
+	// SetPanelRunner registers the frontend's native Tern panel sheet runner
+	// (`/context`, `/usage`, `/jobs`, `/pause`, `/btw` history, `/plan-review`).
+	SetPanelRunner func(func(PanelRequest) (PanelResult, bool))
+
+	// Harness-agnostic customisation hooks (available without Omp: true).
+
+	// Brand customises the product name, version text, welcome node, and mark
+	// stylesheet. Non-empty Brand.Name / Brand.Version take precedence over
+	// Options.Name / Options.Version.
+	Brand *Brand
+	// ToolMapper customises how fe.ToolCard nodes render in Tern (node kind,
+	// title, target, badges, body). Returning ok=false falls back to the
+	// built-in tool mapping.
+	ToolMapper ToolMapper
+	// ToolGrouper folds consecutive fe.ToolCard runs in RegionMain into a
+	// single summary node hosted at the run's leader entry (non-omp mode).
+	ToolGrouper *ToolGrouper
+	// ViewMappers maps D103 fe.ViewNode ID prefixes (e.g. "hermes.") to custom
+	// Tern node builders. Longest matching prefix wins; returning ok=false
+	// falls back to the built-in D103 viewer.
+	ViewMappers map[string]ViewMapper
+	// SideRegion configures an optional docked side region (e.g. right-hand
+	// sidebar or status rail) drawn in Tern's layer.
+	SideRegion *SideRegion
+	// WorkingRenderer customises how fe.Working draws in the dock (non-omp mode).
+	// Returning ok=false falls back to pig-tern's built-in working indicator.
+	WorkingRenderer WorkingRenderer
+	// TurnReceipt builds an optional dock node shown after a turn ends while
+	// idle (non-omp mode). Returning ok=false shows no receipt.
+	TurnReceipt TurnReceipt
+	// DockHeader configures an optional slot drawn directly above the native
+	// editor in RegionDock (non-omp mode), with live dock context and click
+	// handling.
+	DockHeader *DockHeader
+	// FormCardRenderer customises how inline fe.FormCard nodes render and handle
+	// events in RegionMain while keeping submit/cancel on Env.SubmitForm.
+	FormCardRenderer *FormCardRenderer
+	// ToastMapper customises how fe.Toast nodes render in RegionMain. Returning
+	// ok=false falls back to pig-tern's built-in toast node.
+	ToastMapper ToastMapper
+	// AssistantTurnFooter builds an optional custom TSP node appended as a child
+	// of fe.AssistantTurn nodes in RegionMain. Returning ok=false appends none.
+	AssistantTurnFooter AssistantTurnFooter
+	// FooterFilter transforms each fe.Footer before pig-tern draws its bottom
+	// status strip (for example stripping machine-state entries from
+	// Footer.ExtensionStatuses). Hook contexts (SideRegionContext,
+	// DockHeaderContext, TurnReceiptContext, AssistantTurnContext) continue to
+	// receive the raw, unfiltered fe.Footer.
+	FooterFilter FooterFilter
+	// OnKey handles raw key presses passed through to HandleInput (keys Tern's
+	// native editor did not consume as text editing, such as shift+tab, ctrl+p,
+	// or f2) before pig-tern's own bindings and before PiG's key loop. Return
+	// true to consume the key.
+	OnKey KeyHandler
+	// OverlayMapper maps a non-View fe.Overlay in RegionOverlay to a custom
+	// Tern element (e.g. a native pager or multi-step picker). Returning
+	// ok=false keeps pig-tern's built-in ANSI overlay card.
+	OverlayMapper OverlayMapper
+	// DockLinesMapper maps a non-View fe.Lines widget in RegionDock to custom
+	// Tern elements, or hides it when returning ok=true with an empty slice.
+	// Returning ok=false keeps pig-tern's built-in ANSI lines rendering.
+	DockLinesMapper DockLinesMapper
+	// StructuredTranscript opts into PiG's additive D91 structured transcript
+	// nodes (Toast, AssistantTurn, FormCard). Zero value keeps the default flat
+	// node stream unchanged.
+	StructuredTranscript fe.StructuredTranscriptOptions
+}
+
+// own member returns.
+func FrontendWith(opts Options) fe.Frontend { return member{opts: opts} }
+
+type member struct{ opts Options }
 
 // Open starts a session only when the process runs directly in a Tern pane:
 // a multiplexer between them swallows TSP, and PIG_TUI_NATIVE=0 (or the
 // SDK's TERN_TSP=0) opts out. The hello goes out from a goroutine, so Open
 // never waits for Tern.
-func (member) Open(env fe.Env) (fe.Session, error) {
-	if env.Getenv("PIG_TUI_NATIVE") == "0" || env.Getenv("TERN_TSP") == "0" || env.Getenv("TERM_PROGRAM") != "tern" {
+func (m member) Open(env fe.Env) (fe.Session, error) {
+	if env.Getenv == nil || env.Getenv("PIG_TUI_NATIVE") == "0" || env.Getenv("TERN_TSP") == "0" || env.Getenv("TERM_PROGRAM") != "tern" {
+		if m.opts.OnSurface != nil {
+			m.opts.OnSurface(false)
+		}
 		return nil, nil
 	}
 	for _, key := range []string{"TMUX", "STY", "ZELLIJ", "HERDR_ENV"} {
 		if env.Getenv(key) != "" {
+			if m.opts.OnSurface != nil {
+				m.opts.OnSurface(false)
+			}
 			return nil, nil
 		}
 	}
 	s := newSession(env)
+	s.ompRoles = s.ompRoles || m.opts.Omp
+	s.ompDerived = m.opts.Omp
+	s.onSurface = m.opts.OnSurface
+	s.pigletName = m.opts.Name
+	s.pigletVersion = m.opts.Version
+	s.modelDisplayName = m.opts.ModelDisplayName
+	s.modelMeta = m.opts.ModelMeta
+	s.onThinkingLevel = m.opts.OnThinkingLevel
+	s.displayPath = m.opts.DisplayPath
+	s.agentHubSnapshotFn = m.opts.AgentHubSnapshot
+	s.onAgentHubChangeFn = m.opts.OnAgentHubChange
+	s.setAgentHubOpenerFn = m.opts.SetAgentHubOpener
+	s.loadAgentTranscriptFn = m.opts.LoadAgentTranscript
+	s.killAgentFn = m.opts.KillAgent
+	s.reviveAgentFn = m.opts.ReviveAgent
+	s.sendAgentMessageFn = m.opts.SendAgentMessage
+	s.lookupCompaction = m.opts.LookupCompaction
+	s.onTurnUsageFn = m.opts.OnTurnUsage
+	s.latestTurnUsageFn = m.opts.LatestTurnUsage
+	s.composerMetaFn = m.opts.ComposerMeta
+	s.onComposerMetaChangeFn = m.opts.OnComposerMetaChange
+	s.progressHudSnapshotFn = m.opts.ProgressHudSnapshot
+	s.onProgressHudChangeFn = m.opts.OnProgressHudChange
+	s.buildShellPresentationFn = m.opts.BuildShellPresentation
+	s.setTextDialogRunnerFn = m.opts.SetTextDialogRunner
+	s.setPanelRunnerFn = m.opts.SetPanelRunner
+	s.brand = m.opts.Brand
+	s.toolMapper = m.opts.ToolMapper
+	s.toolGrouper = m.opts.ToolGrouper
+	s.viewMappers = m.opts.ViewMappers
+	s.sideRegion = m.opts.SideRegion
+	s.workingRenderer = m.opts.WorkingRenderer
+	s.turnReceipt = m.opts.TurnReceipt
+	s.structuredTranscript = m.opts.StructuredTranscript
+	if s.sideRegion != nil && s.sideRegion.SetRefresh != nil {
+		s.sideRegion.SetRefresh(s.refreshSideRegion)
+	}
+	s.dockHeader = m.opts.DockHeader
+	s.formCardRenderer = m.opts.FormCardRenderer
+	s.toastMapper = m.opts.ToastMapper
+	s.assistantTurnFooter = m.opts.AssistantTurnFooter
+	s.footerFilter = m.opts.FooterFilter
+	s.onKey = m.opts.OnKey
+	s.overlayMapper = m.opts.OverlayMapper
+	s.dockLinesMapper = m.opts.DockLinesMapper
+	if s.dockHeader != nil && s.dockHeader.SetRefresh != nil {
+		s.dockHeader.SetRefresh(s.refreshDockHeader)
+	}
+	s.initOmpBridge()
 	s.start()
 	return s, nil
 }
@@ -176,6 +549,15 @@ type session struct {
 	mark                     fe.Mark
 	markDirty, markInstalled bool
 	overlaySheetSent         bool
+	// omp_brand.go: omp-brand stylesheet (welcome logo sizing/theming +
+	// animated pig working spinner) and the live welcome logo node for
+	// /sprite updates. Only used when ompRoles is on.
+	ompBrandDirty     bool
+	ompBrandSheetSent bool
+	ompBrandSheetText string
+	welcomeEntryID    string
+	welcomeLogoNodeID string
+	welcomeLogoBlob   string
 	// The views (view.go): themeTokens maps the theme's colors to their
 	// tokens; viewRules are the themed views' rules by their root's TSP id,
 	// viewsShown reports that a view was drawn, viewSheetSent that the
@@ -202,17 +584,19 @@ type session struct {
 	dirty            bool
 	renders          int
 	renderedSendable bool
-	// editor is the editor node shown, if hasEditor.
-	editor    fe.Editor
-	hasEditor bool
-
-	// What HandleInput read from Tern: the pane's width in cells and a
-	// cell's height in CSS pixels, the credits, the highest acknowledged
+	// editor is the editor node shown, if hasEditor; footer is the footer node
+	// shown, if hasFooter (used by ompRoles to feed the composer bar).
+	editor        fe.Editor
+	hasEditor     bool
+	footer        fe.Footer
+	hasFooter     bool
+	toolsExpanded bool
 	// frame, whether the DA1 answer the hello asked for is still owed, and
 	// whether the pane is hidden (another tab shows). Frames are counted
 	// from the session's first; frameBase is the count before the surface's
 	// first frame, whose acks count from 1.
 	cols         int
+	rows         int
 	cellHeightPx float64
 	credits      int64
 	acked        int64
@@ -242,30 +626,134 @@ type session struct {
 	blobCache  bool
 	blobInline map[string]bool
 
-	// ompRoles is the omp role trial (roles.go).
-	ompRoles bool
+	// ompRoles is the omp role mode (roles.go, omp_*.go). now is the clock for
+	// omp's elapsed timers (time.Now by default; overridden in tests).
+	ompRoles      bool
+	ompDerived    bool
+	now           func() time.Time
+	welcomeTipIdx int
+	// pigletName and pigletVersion are Options.Name and Options.Version.
+	pigletName           string
+	pigletVersion        string
+	modelDisplayName     func(modelID string) string
+	modelMeta            func(provider, id string) (ModelMeta, bool)
+	onThinkingLevel      func(level string)
+	displayPath          func(path string) string
+	errorBannerMsg       string
+	errorBannerExpanded  bool
+	errorBannerDismissed bool
+	recentModels         []string
+	// lastEditorView retains the last rendered omp composer node so that while
+	// PiG temporarily replaces the editor slot with a composer-anchored picker
+	// (such as /model), Tern still has `[data-role='omp.editor']` in the dock
+	// to anchor `.sf-picker.at-composer` above it.
+	lastEditorView *tern.Node
+	// tabTitleSent tracks the last OSC 2 tab title written under ompRoles so
+	// PiG's startup `pig - <dir>` title is replaced with pigletName or SessionName.
+	tabTitleSent string
+	autocomplete *ompAutocompleteState
+	// Composer prompt predictions extracted from hidden omp.composer.prediction dock widget.
+	predictions        []string
+	predictionIdx      int
+	insertedPrediction string
+	predictionListOpen bool
+	predictionListIdx  int
+	predBarMode        int // 0=none, 1=accept, 2=alternatives
+	predBarMoreCount   int
+	// Native omp Agent Hub state & callbacks (omp_agents_hub.go).
+	agentHubSnapshotFn    func() AgentHubSnapshot
+	onAgentHubChangeFn    func(func(AgentHubSnapshot)) func()
+	setAgentHubOpenerFn   func(func())
+	loadAgentTranscriptFn func(agentID string) []AgentHubTranscriptEntry
+	killAgentFn           func(agentID string) (string, error)
+	reviveAgentFn         func(agentID string) (string, error)
+	sendAgentMessageFn    func(agentID, body string) error
+	lookupCompaction      func(tokensBefore int) (CompactionMeta, bool)
+	agentHubUnsub         func()
+	agentHub              AgentHubSnapshot
+	agentHubUI            *ompAgentHubState
+	// Tern 0.9.37 native agents/jobs tray (`tray` surface feature).
+	hasTray bool
+	trayUI  *ompTrayState
+	// Wave 7 omp bridge callbacks & live state (turn usage, composer meta, progress HUD, shell viz).
+	onTurnUsageFn            func(func(TurnUsageRecord)) func()
+	latestTurnUsageFn        func() (TurnUsageRecord, bool)
+	composerMetaFn           func() ComposerMeta
+	onComposerMetaChangeFn   func(func(ComposerMeta)) func()
+	progressHudSnapshotFn    func() ProgressHudSnapshot
+	onProgressHudChangeFn    func(func(ProgressHudSnapshot)) func()
+	buildShellPresentationFn func(command string, running bool, exitCode *int, output string) map[string]any
+	setTextDialogRunnerFn    func(func(TextDialogRequest) (value string, ok bool, handled bool))
+	setPanelRunnerFn         func(func(PanelRequest) (PanelResult, bool))
+	textDialog               *ompTextDialogState
+	panel                    *ompPanelState
+	lastProgramStatus        string
+	turnUsageUnsub           func()
+	composerMetaUnsub        func()
+	progressHudUnsub         func()
+	composerMeta             ComposerMeta
+	progressHud              ProgressHudSnapshot
+	pendingTurnUsage         *TurnUsageRecord
+	compactionHudCached      bool
+	compactionHudStartedAtMs int64
+	compactionHudLabel       string
+	compactionHudNode        tern.Node
+	// surfaceMu serializes callbacks and re-checks closed/fellBack so a late
+	// open notification can never overwrite a Close or fallback(false) (fixes N6).
+	onSurface    func(native bool)
+	surfaceMu    sync.Mutex
+	surfaceState int // 0 unreported, 1 false, 2 true
+
+	// Harness-agnostic hooks and additive D91 state.
+	brand                 *Brand
+	toolMapper            ToolMapper
+	toolGrouper           *ToolGrouper
+	viewMappers           map[string]ViewMapper
+	sideRegion            *SideRegion
+	workingRenderer       WorkingRenderer
+	turnReceipt           TurnReceipt
+	dockHeader            *DockHeader
+	formCardRenderer      *FormCardRenderer
+	toastMapper           ToastMapper
+	assistantTurnFooter   AssistantTurnFooter
+	footerFilter          FooterFilter
+	onKey                 KeyHandler
+	overlayMapper         OverlayMapper
+	dockLinesMapper       DockLinesMapper
+	structuredTranscript  fe.StructuredTranscriptOptions
+	nativeAutocomplete    *fe.Autocomplete
+	queuedMessages        fe.QueuedMessages
+	forms                 map[string]*formCardState
+	workingSince          time.Time
+	lastTurnStartedAt     time.Time
+	lastTurnEndedAt       time.Time
+	lastTurnDuration      time.Duration
+	turnCount             int
+	lastHandledResizeCols int
 }
 
 func newSession(env fe.Env) *session {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &session{
-		env:          env,
-		out:          &termWriter{w: env.Out},
-		in:           newInputPipe(),
-		ctx:          ctx,
-		cancel:       cancel,
-		connectDone:  make(chan struct{}),
-		afterFunc:    time.AfterFunc,
-		keepalive:    progressKeepalive,
-		sent:         map[string]*mainEntry{},
-		dirty:        true,
-		cols:         env.Columns,
-		cellHeightPx: defaultCellHeightPx,
-		credits:      tern.DefaultCredits,
-		hasJSON:      true,
-		hostname:     hostname(),
-		blobDir:      env.Getenv("TERN_BLOB_DIR"),
-		ompRoles:     ompRolesOn(env.Getenv),
+		env:           env,
+		out:           &termWriter{w: env.Out},
+		in:            newInputPipe(),
+		ctx:           ctx,
+		cancel:        cancel,
+		connectDone:   make(chan struct{}),
+		afterFunc:     time.AfterFunc,
+		keepalive:     progressKeepalive,
+		sent:          map[string]*mainEntry{},
+		dirty:         true,
+		cols:          env.Columns,
+		cellHeightPx:  defaultCellHeightPx,
+		credits:       tern.DefaultCredits,
+		hasJSON:       true,
+		hostname:      hostname(),
+		blobDir:       env.Getenv("TERN_BLOB_DIR"),
+		ompRoles:      ompRolesOn(env.Getenv),
+		now:           time.Now,
+		welcomeTipIdx: int((uint64(time.Now().UnixNano())) % uint64(len(ompWelcomeTips))),
 	}
 }
 
@@ -314,13 +802,18 @@ func (s *session) connect(opts tern.Options) {
 	// A surface opened while PiG lends the terminal out would cover the
 	// other program; Resume opens it instead.
 	var openErr error
+	var opened bool
 	if !s.suspended {
 		openErr = s.openLocked()
+		opened = openErr == nil
 	}
 	if errors.Is(openErr, errRefused) {
 		s.tsp = nil
 	}
 	s.mu.Unlock()
+	if opened {
+		s.notifySurface(true)
+	}
 	if errors.Is(openErr, errRefused) {
 		_ = tsp.Close()
 		s.fallback(openErr.Error())
@@ -339,8 +832,22 @@ var (
 )
 
 // openLocked opens the surface and sends what is pending.
+// surfaceTitle returns the Tern surface title: pigletName when set (e.g.
+// "oh-my-pig"), otherwise "pig".
+func (s *session) surfaceTitle() string {
+	if s.brand != nil {
+		if name := strings.TrimSpace(s.brand.Name); name != "" {
+			return name
+		}
+	}
+	if s.pigletName != "" {
+		return s.pigletName
+	}
+	return "pig"
+}
+
 func (s *session) openLocked() error {
-	sf, err := s.tsp.Open(tern.SurfaceOptions{ID: surfaceID, Mode: tern.Inline, Title: "pig", Role: "pig.session", Chat: true})
+	sf, err := s.tsp.Open(tern.SurfaceOptions{ID: surfaceID, Mode: tern.Inline, Title: s.surfaceTitle(), Role: "pig.session", Chat: true})
 	if err != nil {
 		return errRefused
 	}
@@ -359,8 +866,18 @@ func (s *session) run(tsp *tern.Session) {
 		if gone, ok := in.(*tern.Gone); ok && slices.Contains(gone.IDs, surfaceID) && !s.reopen() {
 			s.fallback("Tern closed the surface")
 		}
+		if s.handleFormEvent(in) {
+			return nil
+		}
 		if action, ok := in.(*tern.Action); ok {
-			s.transcriptClick(action)
+			if !s.handleDockHeaderAction(action) && !s.handleOmpTrayAction(action) {
+				s.transcriptClick(action)
+			}
+		}
+		if r, ok := in.(*tern.Resize); ok {
+			s.mu.Lock()
+			s.lastHandledResizeCols = r.Cols
+			s.mu.Unlock()
 		}
 		if s.unhandled != nil {
 			s.unhandled(in)
@@ -372,12 +889,74 @@ func (s *session) run(tsp *tern.Session) {
 	}
 }
 
+// LastHandledResizeCols reports the column count of the most recent resize
+// event processed on the SDK's event-handler goroutine (after all earlier
+// injected events and their handlers have run). Used by terntest.Host.Sync.
+func (s *session) LastHandledResizeCols() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastHandledResizeCols
+}
+
+// notifySurface serializes OnSurface callbacks and never reports native=true
+// after Close or fallback has already ended the session (fixes N6).
+func (s *session) notifySurface(native bool) {
+	s.surfaceMu.Lock()
+	defer s.surfaceMu.Unlock()
+	s.mu.Lock()
+	onSurface := s.onSurface
+	if onSurface == nil {
+		s.mu.Unlock()
+		return
+	}
+	if native && (s.closed || s.fellBack) {
+		s.mu.Unlock()
+		return
+	}
+	next := 1
+	if native {
+		next = 2
+	}
+	if s.surfaceState == next {
+		s.mu.Unlock()
+		return
+	}
+	s.surfaceState = next
+	s.mu.Unlock()
+	onSurface(native)
+}
+
 // fallback asks PiG, once, to continue with its ANSI renderer.
 func (s *session) fallback(reason string) {
 	s.mu.Lock()
 	first := !s.fellBack && !s.closed
 	s.fellBack = true
+	s.cancelActiveTextDialogLocked(false)
+	s.cancelActivePanelLocked(false)
+	setDialogRunner := s.setTextDialogRunnerFn
+	setPanelRunner := s.setPanelRunnerFn
+	var setSideRefresh func(func())
+	if s.sideRegion != nil {
+		setSideRefresh = s.sideRegion.SetRefresh
+	}
+	var setDockHeaderRefresh func(func())
+	if s.dockHeader != nil {
+		setDockHeaderRefresh = s.dockHeader.SetRefresh
+	}
 	s.mu.Unlock()
+	if setDialogRunner != nil {
+		setDialogRunner(nil)
+	}
+	if setPanelRunner != nil {
+		setPanelRunner(nil)
+	}
+	if setSideRefresh != nil {
+		setSideRefresh(nil)
+	}
+	if setDockHeaderRefresh != nil {
+		setDockHeaderRefresh(nil)
+	}
+	s.notifySurface(false)
 	if first && s.env.Fallback != nil {
 		s.env.Fallback(reason)
 	}
@@ -404,7 +983,12 @@ func (s *session) Apply(frame fe.Frame) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if frame.SessionFile != nil {
-		s.sessionFile = *frame.SessionFile
+		if *frame.SessionFile != s.sessionFile {
+			s.sessionFile = *frame.SessionFile
+			if s.sideRegion != nil {
+				s.dirty = true
+			}
+		}
 		s.publishSessionFile(s.sessionFile)
 	}
 	if frame.Theme != nil {
@@ -421,6 +1005,17 @@ func (s *session) Apply(frame fe.Frame) error {
 	}
 	if frame.Mark != nil && !sameMark(*frame.Mark, s.mark) {
 		s.mark, s.markDirty = *frame.Mark, true
+		if s.ompRoles {
+			s.ompBrandDirty = true
+			s.refreshOmpWelcomeLogo()
+		}
+	}
+	if frame.QueuedMessages != nil {
+		next := cloneQueuedMessages(*frame.QueuedMessages)
+		if !sameQueuedMessages(s.queuedMessages, next) {
+			s.queuedMessages = next
+			s.dirty = true
+		}
 	}
 	for _, op := range frame.Ops {
 		switch op.Region {
@@ -463,14 +1058,30 @@ func (s *session) flushLocked() error {
 	if s.sf == nil || !s.live || s.fellBack || s.closed || s.suspended {
 		return nil
 	}
+	if s.ompRoles && s.pigletName != "" && s.tabTitleSent == "" {
+		s.reportOmpTabTitle(s.footer.SessionName)
+	}
 	if s.markDirty {
-		if css := markSheet(s.mark); css != "" || s.markInstalled {
+		var css string
+		if s.brand != nil && s.brand.Mark != nil {
+			if customCSS, ok := s.brand.Mark(s.mark); ok {
+				css = customCSS
+			} else {
+				css = markSheet(s.mark)
+			}
+		} else {
+			css = markSheet(s.mark)
+		}
+		if css != "" || s.markInstalled {
 			if err := s.sendErr(s.sf.Stylesheet(markSheetName, css)); err != nil {
 				return err
 			}
 			s.markInstalled = css != ""
 		}
 		s.markDirty = false
+	}
+	if err := s.sendErr(s.flushOmpBrandSheet()); err != nil {
+		return err
 	}
 	if err := s.sendErr(s.flushBlobs()); err != nil {
 		return err
@@ -554,6 +1165,26 @@ func (s *session) HandleInput(data string) bool {
 	for _, item := range items {
 		switch {
 		case item.Keys != nil:
+			if len(items) == 1 && s.handleCustomKey(item.Keys) {
+				s.mu.Unlock()
+				return true
+			}
+			if s.ompRoles && len(items) == 1 && s.handlePanelKeyLocked(string(item.Keys)) {
+				s.mu.Unlock()
+				return true
+			}
+			if s.ompRoles && len(items) == 1 && s.handleTextDialogKeyLocked(string(item.Keys)) {
+				s.mu.Unlock()
+				return true
+			}
+			if s.ompRoles && len(items) == 1 && s.handleAgentHubKeyLocked(string(item.Keys)) {
+				s.mu.Unlock()
+				return true
+			}
+			if s.ompRoles && len(items) == 1 && s.handlePredictionKeyLocked(string(item.Keys)) {
+				s.mu.Unlock()
+				return true
+			}
 			s.mu.Unlock()
 			return false
 		case item.DA1 && !s.owedDA1:
@@ -566,17 +1197,24 @@ func (s *session) HandleInput(data string) bool {
 		case item.Reply != nil && item.Reply.Hello != nil:
 			hello := item.Reply.Hello
 			s.owedDA1 = true
-			s.setCell(hello.Cols, hello.Cell)
+			s.setCell(hello.Cols, resolveTerminalRows(input), hello.Cell)
 			s.reduceMotion = hello.ReduceMotion
 			s.hasJSON = len(hello.Kinds) == 0 || slices.Contains(hello.Kinds, tern.KindJSON)
 			s.blobCache = slices.Contains(hello.Features, tern.TermFeatureBlobs)
+			if hasTray := slices.Contains(hello.Features, termFeatureTray); hasTray != s.hasTray {
+				s.hasTray = hasTray
+				s.dirty = true
+				flush = true
+			}
 			if hello.Credits > 0 {
 				s.credits = int64(hello.Credits)
 			}
 		case item.Event != nil:
 			switch ev := item.Event.(type) {
 			case *tern.Resize:
-				s.setCell(ev.Cols, ev.Cell)
+				if s.setCell(ev.Cols, resolveTerminalRows(input), ev.Cell) {
+					flush = true
+				}
 			case *tern.Ack:
 				if ev.SF == surfaceID && s.frameBase+ev.S > s.acked {
 					s.acked = s.frameBase + ev.S
@@ -592,6 +1230,13 @@ func (s *session) HandleInput(data string) bool {
 				}
 			case *tern.Motion:
 				s.reduceMotion = ev.Reduce
+			case *tern.Features:
+				s.blobCache = slices.Contains(ev.Features, tern.TermFeatureBlobs)
+				if hasTray := slices.Contains(ev.Features, termFeatureTray); hasTray != s.hasTray {
+					s.hasTray = hasTray
+					s.dirty = true
+					flush = true
+				}
 			case *tern.Visible:
 				// The screen surface takes the view events while it covers
 				// the pane.
@@ -612,14 +1257,56 @@ func (s *session) HandleInput(data string) bool {
 	return true
 }
 
-// setCell keeps the pane's width in cells and a cell's height.
-func (s *session) setCell(cols int, cell tern.Cell) {
+// terminalRowsFn provides a fallback row count when a TSP hello/resize payload
+// does not carry an explicit "rows" field. Production leaves it nil (rows stay
+// 0 until Tern reports them or the SDK adds Env.Rows); tests may override it.
+var terminalRowsFn func() int
+
+func resolveTerminalRows(input []byte) int {
+	if r := extractTSPRows(input); r > 0 {
+		return r
+	}
+	if terminalRowsFn != nil {
+		return terminalRowsFn()
+	}
+	return 0
+}
+
+// extractTSPRows reads an optional positive "rows" field from a hello reply or
+// resize event TSP payload (the Go tern-sdk structs only decode "cols").
+func extractTSPRows(input []byte) int {
+	start := bytes.IndexByte(input, '{')
+	end := bytes.LastIndexByte(input, '}')
+	if start < 0 || end <= start {
+		return 0
+	}
+	var msg struct {
+		Rows int `json:"rows"`
+	}
+	if err := json.Unmarshal(input[start:end+1], &msg); err != nil || msg.Rows <= 0 {
+		return 0
+	}
+	return msg.Rows
+}
+
+// setCell keeps the pane's width/height in cells and a cell's height.
+// Reports whether the active view needs flushing (e.g. overlays or Agent Hub rebuilt).
+func (s *session) setCell(cols, rows int, cell tern.Cell) bool {
+	changed := false
 	if cols > 0 {
-		s.setCols(cols)
+		if s.setCols(cols) {
+			changed = true
+		}
+	}
+	if rows > 0 {
+		if s.setRows(rows) {
+			changed = true
+		}
 	}
 	if cell.H > 0 {
 		s.cellHeightPx = cell.H
 	}
+	return changed
 }
 
 // Columns sizes PiG's lines for Tern's layout: the dock's are Tern's
@@ -673,7 +1360,56 @@ func (s *session) Close() error {
 		s.timer.Stop()
 	}
 	s.closed = true
+	s.cancelActiveTextDialogLocked(true)
+	s.cancelActivePanelLocked(true)
+	unsub := s.agentHubUnsub
+	s.agentHubUnsub = nil
+	turnUnsub := s.turnUsageUnsub
+	s.turnUsageUnsub = nil
+	composerUnsub := s.composerMetaUnsub
+	s.composerMetaUnsub = nil
+	progressUnsub := s.progressHudUnsub
+	s.progressHudUnsub = nil
+	setOpener := s.setAgentHubOpenerFn
+	setDialogRunner := s.setTextDialogRunnerFn
+	setPanelRunner := s.setPanelRunnerFn
+	var setSideRefresh func(func())
+	if s.sideRegion != nil {
+		setSideRefresh = s.sideRegion.SetRefresh
+	}
+	var setDockHeaderRefresh func(func())
+	if s.dockHeader != nil {
+		setDockHeaderRefresh = s.dockHeader.SetRefresh
+	}
 	s.mu.Unlock()
+	if unsub != nil {
+		unsub()
+	}
+	if turnUnsub != nil {
+		turnUnsub()
+	}
+	if composerUnsub != nil {
+		composerUnsub()
+	}
+	if progressUnsub != nil {
+		progressUnsub()
+	}
+	if setOpener != nil {
+		setOpener(nil)
+	}
+	if setDialogRunner != nil {
+		setDialogRunner(nil)
+	}
+	if setPanelRunner != nil {
+		setPanelRunner(nil)
+	}
+	if setSideRefresh != nil {
+		setSideRefresh(nil)
+	}
+	if setDockHeaderRefresh != nil {
+		setDockHeaderRefresh(nil)
+	}
+	s.notifySurface(false)
 	s.setProgress(false)
 	s.cancel()
 	<-s.connectDone

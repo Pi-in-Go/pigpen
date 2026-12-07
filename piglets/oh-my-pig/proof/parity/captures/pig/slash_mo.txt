@@ -1,0 +1,40 @@
+
+                                             █▀▀█  █▀▀█
+                                           ▄▀██▀████▀██▀▄
+                                           ████▀████▀████
+                                           ██▀▀▀▀██▀▀▀▀██         ▄▀▀▄ █▀▄▀▄ █▀▀▄
+                                      ▄▄▄▄▄█████▀▀▀▀█████▄▄▄▄▄    ▀▄▄▀ █ █ █ █▄▄▀
+                                      ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀               █
+                                      ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀    v0.1.0
+                                            ▀▀▀▀    ▀▀▀▀
+                                            ▀▀▀▀    ▀▀▀▀
+                                            ▀▄▀▄    ▀▀▀▀
+                                            ▀ ▀     ▀▀▀▀
+
+                                 Tip: Press ⇧⇥ to cycle through reasoning effort levels
+
+
+ π > ◑ GPT-6.1 Sol > 🗑️ omp-parity/cap-OmpIntegrate2/work > (sub) ▶─0.7%───────────────────────────┃───────────────1.1M─
+╰─ /mo
+❯ ⬢  model             Model: github-copilot/gpt-6.1-sol                                                               █
+  ⬢  modelpreset       Presets: none saved                                                                             │
+  📂 move              Move the current session to a different directory                                               │
+  🧠 memory            Inspect and operate memory maintenance                                                          │
+  📁 remove-dir        Remove a workspace directory from this session                                                  │
+  📂 wt                Move this session into a new worktree, changes included                                         │
+  🎯 goal              Goal: off                                                                                       │
+  🗺  plan              Plan: off                                                                                       │
+  🗺  plan-review       Plan review: plan mode inactive                                                                 │
+  ∿  vibe              Vibe: off                                                                                       │
+
+
+
+
+
+
+
+
+
+
+
+

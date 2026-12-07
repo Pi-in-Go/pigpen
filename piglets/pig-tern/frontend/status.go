@@ -1,14 +1,14 @@
 package frontend
 
 import (
+	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
+	"github.com/stencil-hq/tern-sdk/go/tern"
+	"github.com/stencil-hq/tern-sdk/go/tern/ui"
 	"math"
 	"math/bits"
 	"strconv"
 	"strings"
-
-	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
-	"github.com/stencil-hq/tern-sdk/go/tern"
-	"github.com/stencil-hq/tern-sdk/go/tern/ui"
+	"time"
 )
 
 // workingElement draws PiG's working indicator as a Tern spinner labeled with
@@ -18,14 +18,69 @@ import (
 // spinner (no frames) leaves its message as text. The retry countdown takes
 // the warning tone that PiG draws it in. Later changes of the label (or
 // text) and tone are raw props (see queueWorking).
-func workingElement(id string, working fe.Working) tern.Element {
+func (s *session) workingElement(id string, working fe.Working, startedAt time.Time) tern.Element {
+	if s.workingRenderer != nil {
+		var interruptFn func()
+		if working.Interruptible && s.env.Interrupt != nil {
+			interruptFn = s.interrupt
+		}
+		if el, ok := s.workingRenderer(WorkingContext{
+			ID:        id,
+			Working:   working,
+			StartedAt: startedAt,
+			Interrupt: interruptFn,
+		}); ok && el != nil {
+			return el
+		}
+	}
 	h := workingHot(working)
+	if working.Interruptible && s.env.Interrupt != nil {
+		var indicator tern.Element
+		if spinnerless(working) {
+			indicator = ui.Text{Common: ui.Common{Key: "label"}, Text: h.text}
+		} else {
+			indicator = ui.Spinner{
+				Common: ui.Common{Key: "label", Tone: h.tone},
+				Style:  ui.SpinnerBraille,
+				Label:  ui.T(h.text),
+			}
+		}
+		stop := ui.Button{
+			Common: ui.Common{
+				Key:     "stop",
+				Role:    "pig.working.stop",
+				Title:   "Stop (esc)",
+				OnClick: func(*tern.Action) { s.interrupt() },
+			},
+			Text:    "Stop",
+			Keys:    []string{"escape"},
+			Variant: ui.ButtonQuiet,
+			Size:    ui.SizeSM,
+		}
+		return ui.Row{
+			Common:   ui.Common{Key: id, Role: "pig.working"},
+			Align:    ui.AlignCenter,
+			Gap:      ui.GapSM,
+			Children: []tern.Element{indicator, ui.Row{Common: ui.Common{Key: "fill", Grow: 1}}, stop},
+		}
+	}
 	common := ui.Common{Key: id, Role: "pig.working"}
 	if spinnerless(working) {
 		return ui.Text{Common: common, Text: h.text}
 	}
 	common.Tone = h.tone
 	return ui.Spinner{Common: common, Style: ui.SpinnerBraille, Label: ui.T(h.text)}
+}
+
+// interrupt calls Env.Interrupt if the session is active.
+func (s *session) interrupt() {
+	s.mu.Lock()
+	ok := !s.closed && !s.fellBack
+	fn := s.env.Interrupt
+	s.mu.Unlock()
+	if ok && fn != nil {
+		fn()
+	}
 }
 
 // spinnerless reports an indicator whose extension hid the spinner.
@@ -45,18 +100,27 @@ func workingHot(working fe.Working) hot {
 // queueWorking queues a change of the indicator's message, as the spinner's
 // label or the text, and of its tone. A fresh indicator's view holds them.
 func (s *session) queueWorking(e *entry, working fe.Working, fresh bool) {
+	if s.ompRoles {
+		s.queueOmpWorking(e, working, fresh)
+		return
+	}
+	if s.workingRenderer != nil {
+		// Custom working renderer rebuilds its view on change (see restructured).
+		return
+	}
 	h := workingHot(working)
+	targetID := e.tid
+	if working.Interruptible && s.env.Interrupt != nil {
+		targetID = e.tid + ".label"
+	}
 	switch {
 	case fresh:
 		e.raw.text, e.raw.hot = h.text, h
-	case s.ompRoles:
-		// omp's row keeps the message and tone on its label child.
-		s.setProps(e.tid+".label", "text", &e.raw.hot, h)
 	case spinnerless(working):
-		s.patchText(e.tid, e.raw.text, h.text)
+		s.patchText(targetID, e.raw.text, h.text)
 		e.raw.text = h.text
 	default:
-		s.setProps(e.tid, "label", &e.raw.hot, h)
+		s.setProps(targetID, "label", &e.raw.hot, h)
 	}
 }
 
@@ -171,6 +235,10 @@ func footerElement(id string, footer fe.Footer, ompRoles bool, run func(command 
 // from prev; each segment is derived only when the fields it shows changed.
 // A fresh footer's view, and a new status segment's, holds their props.
 func (s *session) queueFooter(e *entry, prev, next fe.Footer, fresh bool) {
+	if s.ompFooterSuppressed() {
+		s.reportCwd(next.Cwd)
+		return
+	}
 	f := &e.raw.footer
 	if fresh {
 		for i, key := range footerKeys {
@@ -250,7 +318,11 @@ func (s *session) setCwd(f *footerProps, cwd string) {
 	if f.slots[segCwd].text == cwd {
 		return
 	}
-	s.queue(tern.OpSet(f.ids[segCwd], map[string]any{"spans": cwdSpans(cwd), "href": cwdHref(cwd)}))
+	spans := cwdSpans(cwd)
+	if s.ompRoles {
+		spans = ompPathSpans(cwd)
+	}
+	s.queue(tern.OpSet(f.ids[segCwd], map[string]any{"spans": spans, "href": cwdHref(cwd)}))
 	f.slots[segCwd].text = cwd
 }
 

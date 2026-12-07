@@ -4,6 +4,7 @@ go 1.26.0
 
 // Pig resolves this requirement to the version-matched staged SDK at build time.
 // The frontend package (D91) and the component kit (D103) first ship in PiG 0.5.0.
+// Frame.QueuedMessages and capturing-overlay Dismiss/Choose require PiG >= commit 50547432fc.
 require github.com/MichaelKinsy/PiG/extensions/sdk v0.9.0
 
 require (

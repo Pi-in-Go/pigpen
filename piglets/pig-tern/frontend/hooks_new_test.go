@@ -715,6 +715,20 @@ func TestOverlayMapperCustomTreeFocusKeysClickWheelAndRefresh(t *testing.T) {
 								},
 								Text: "Tap",
 							},
+							ui.Button{
+								Common: ui.Common{
+									Key:     "confirm",
+									OnClick: func(*tern.Action) { ctx.Confirm() },
+								},
+								Text: "Confirm",
+							},
+							ui.Button{
+								Common: ui.Common{
+									Key:     "dismiss",
+									OnClick: func(*tern.Action) { ctx.Dismiss() },
+								},
+								Text: "Dismiss",
+							},
 						},
 					},
 				},
@@ -799,12 +813,23 @@ func TestOverlayMapperCustomTreeFocusKeysClickWheelAndRefresh(t *testing.T) {
 		t.Fatalf("expected refreshed title p2, got ops %#v", refreshOps)
 	}
 
-	// Click Tap -> Env.Click forwarded to overlay.1.
+	// Click Tap -> Env.Click forwarded; Click Confirm & Dismiss -> Env.Act Choose("") and Dismiss accepted.
 	host.Event(`{"ev":"action","sf":"pig","id":"layer.overlay.1.body.tap","act":"click"}`)
+	host.Event(`{"ev":"action","sf":"pig","id":"layer.overlay.1.body.confirm","act":"click"}`)
+	host.Event(`{"ev":"action","sf":"pig","id":"layer.overlay.1.body.dismiss","act":"click"}`)
 	host.Sync()
 	clicks := host.Clicks()
 	if len(clicks) != 1 || clicks[0].Node != "overlay.1" || clicks[0].Row != 2 || clicks[0].Column != 4 {
 		t.Fatalf("Clicks = %#v", clicks)
+	}
+	acts := host.Actions()
+	if len(acts) != 2 ||
+		acts[0].Node != "overlay.1" || acts[0].Kind != fe.Choose || acts[0].Item != "" ||
+		acts[1].Node != "overlay.1" || acts[1].Kind != fe.Dismiss {
+		t.Fatalf("Actions = %#v, want overlay.1 Choose(\"\") + Dismiss", acts)
+	}
+	if ign := host.IgnoredActions(); len(ign) != 0 {
+		t.Fatalf("unexpected IgnoredActions = %#v", ign)
 	}
 
 	// Removing the mapped capturing overlay restores editor focus.
@@ -829,18 +854,110 @@ func TestTerntestHonestActTargetValidation(t *testing.T) {
 
 	_ = host.ApplyOps(
 		fe.Op{Kind: fe.Insert, Region: fe.RegionOverlay, ID: "overlay.1", Index: 0, Node: fe.Overlay{Lines: []string{"ansi"}}},
+		fe.Op{Kind: fe.Insert, Region: fe.RegionOverlay, ID: "overlay.2", Index: 1, Node: fe.Overlay{Lines: []string{"passive"}, NonCapturing: true}},
 		fe.Op{Kind: fe.Insert, Region: fe.RegionDock, ID: "selector.1", Index: 0, Node: fe.Selector{Title: "Pick", Items: []fe.SelectorItem{{ID: "a", Label: "A"}}}},
 	)
-	// Env.Act on a non-View fe.Overlay is ignored by PiG's host -> recorded in IgnoredActions, not Actions.
+	// Capturing non-View overlay accepts Dismiss and empty-Item Choose.
 	env.Act(fe.Action{Node: "overlay.1", Kind: fe.Dismiss})
-	// Env.Act on a live fe.Selector is honoured -> recorded in Actions.
+	env.Act(fe.Action{Node: "overlay.1", Kind: fe.Choose})
+	// Non-empty Choose and Highlight on a non-View overlay are ignored, as is Dismiss on a NonCapturing overlay.
+	env.Act(fe.Action{Node: "overlay.1", Kind: fe.Choose, Item: "row-1"})
+	env.Act(fe.Action{Node: "overlay.1", Kind: fe.Highlight, Item: "row-1"})
+	env.Act(fe.Action{Node: "overlay.2", Kind: fe.Dismiss})
+	// Live fe.Selector accepts item Choose.
 	env.Act(fe.Action{Node: "selector.1", Kind: fe.Choose, Item: "a"})
 
-	if got := host.Actions(); len(got) != 1 || got[0].Node != "selector.1" || got[0].Kind != fe.Choose {
-		t.Fatalf("Actions = %#v, want only selector.1", got)
+	got := host.Actions()
+	if len(got) != 3 ||
+		got[0].Node != "overlay.1" || got[0].Kind != fe.Dismiss ||
+		got[1].Node != "overlay.1" || got[1].Kind != fe.Choose || got[1].Item != "" ||
+		got[2].Node != "selector.1" || got[2].Kind != fe.Choose || got[2].Item != "a" {
+		t.Fatalf("Actions = %#v", got)
 	}
-	if ign := host.IgnoredActions(); len(ign) != 1 || ign[0].Node != "overlay.1" || ign[0].Kind != fe.Dismiss {
-		t.Fatalf("IgnoredActions = %#v, want overlay.1 Dismiss", ign)
+	ign := host.IgnoredActions()
+	if len(ign) != 3 ||
+		ign[0].Node != "overlay.1" || ign[0].Kind != fe.Choose || ign[0].Item != "row-1" ||
+		ign[1].Node != "overlay.1" || ign[1].Kind != fe.Highlight ||
+		ign[2].Node != "overlay.2" || ign[2].Kind != fe.Dismiss {
+		t.Fatalf("IgnoredActions = %#v", ign)
+	}
+}
+
+func TestQueuedMessagesDefaultDockAndDockHeaderContext(t *testing.T) {
+	var lastQueued fe.QueuedMessages
+	front := ternfe.FrontendWith(ternfe.Options{
+		DockHeader: &ternfe.DockHeader{
+			Role: "codex.header",
+			Nodes: func(ctx ternfe.DockHeaderContext) []tern.Element {
+				lastQueued = ctx.QueuedMessages
+				if len(ctx.QueuedMessages.Steering) == 0 && len(ctx.QueuedMessages.FollowUps) == 0 {
+					return nil
+				}
+				return []tern.Element{ui.Text{Common: ui.Common{Key: "qcount"}, Text: "queued"}}
+			},
+		},
+	})
+
+	host := terntest.NewHost(t)
+	host.OpenReady(front, nil)
+	_ = host.ApplyOps(fe.Op{Kind: fe.Insert, Region: fe.RegionDock, ID: "editor", Index: 0, Node: fe.Editor{Sendable: true}})
+
+	// Frame with QueuedMessages: Steering first, then Follow-up, then Alt+Up hint above editor.
+	host.ApplyFrame(fe.Frame{
+		QueuedMessages: &fe.QueuedMessages{
+			Steering:  []string{"focus on tests"},
+			FollowUps: []string{"then update docs"},
+		},
+	})
+	var ops []any
+	for _, f := range host.Frames() {
+		if fops, ok := f.Body["ops"].([]any); ok {
+			ops = append(ops, fops...)
+		}
+	}
+	q := terntest.NodeByID(ops, "dock.queued")
+	if q == nil || q["k"] != tern.KindCol || terntest.StringProp(q, "role") != "pig.queued" {
+		t.Fatalf("dock.queued = %#v", q)
+	}
+	s0 := terntest.NodeByID(ops, "dock.queued.s.0")
+	f0 := terntest.NodeByID(ops, "dock.queued.f.0")
+	hint := terntest.NodeByID(ops, "dock.queued.hint")
+	if s0 == nil || f0 == nil || hint == nil {
+		t.Fatalf("missing queued rows: s0=%#v f0=%#v hint=%#v", s0, f0, hint)
+	}
+	spanText := func(n map[string]any) string {
+		spans, _ := terntest.Props(n)["spans"].([]any)
+		if len(spans) == 0 {
+			return ""
+		}
+		m, _ := spans[0].(map[string]any)
+		s, _ := m["t"].(string)
+		return s
+	}
+	if spanText(s0) != "Steering: focus on tests" || spanText(f0) != "Follow-up: then update docs" || !strings.Contains(spanText(hint), "Alt+Up to edit all queued messages") {
+		t.Fatalf("queued row texts = (%q, %q, %q)", spanText(s0), spanText(f0), spanText(hint))
+	}
+	if !reflect.DeepEqual(lastQueued.Steering, []string{"focus on tests"}) || !reflect.DeepEqual(lastQueued.FollowUps, []string{"then update docs"}) {
+		t.Fatalf("DockHeaderContext.QueuedMessages = %+v", lastQueued)
+	}
+
+	// Clearing queue removes dock.queued.
+	host.ApplyFrame(fe.Frame{QueuedMessages: &fe.QueuedMessages{}})
+	var clearOps []any
+	for _, f := range host.Frames() {
+		if fops, ok := f.Body["ops"].([]any); ok {
+			clearOps = append(clearOps, fops...)
+		}
+	}
+	deleted := false
+	for _, raw := range clearOps {
+		arr, ok := raw.([]any)
+		if ok && len(arr) >= 2 && arr[0] == "del" && arr[1] == "dock.queued" {
+			deleted = true
+		}
+	}
+	if !deleted {
+		t.Fatalf("expected dock.queued deleted when queue clears, ops = %#v", clearOps)
 	}
 }
 

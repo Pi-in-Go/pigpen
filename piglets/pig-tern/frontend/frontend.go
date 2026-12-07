@@ -722,6 +722,7 @@ type session struct {
 	dockLinesMapper       DockLinesMapper
 	structuredTranscript  fe.StructuredTranscriptOptions
 	nativeAutocomplete    *fe.Autocomplete
+	queuedMessages        fe.QueuedMessages
 	forms                 map[string]*formCardState
 	workingSince          time.Time
 	lastTurnStartedAt     time.Time
@@ -1007,6 +1008,13 @@ func (s *session) Apply(frame fe.Frame) error {
 		if s.ompRoles {
 			s.ompBrandDirty = true
 			s.refreshOmpWelcomeLogo()
+		}
+	}
+	if frame.QueuedMessages != nil {
+		next := cloneQueuedMessages(*frame.QueuedMessages)
+		if !sameQueuedMessages(s.queuedMessages, next) {
+			s.queuedMessages = next
+			s.dirty = true
 		}
 	}
 	for _, op := range frame.Ops {

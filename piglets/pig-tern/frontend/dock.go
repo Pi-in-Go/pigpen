@@ -628,6 +628,7 @@ func (s *session) view() tern.View {
 		layer = append(layer, side)
 	}
 	headerNode, hasHeader := s.dockHeaderNode()
+	queuedNode, hasQueued := s.queuedMessagesNode()
 	headerInserted := false
 	for _, e := range s.dock {
 		if isLayerNode(e.node) {
@@ -644,16 +645,26 @@ func (s *session) view() tern.View {
 				continue
 			}
 		}
-		if hasHeader && !headerInserted {
+		if !headerInserted {
 			if _, isEditor := e.node.(fe.Editor); isEditor {
-				dock = append(dock, headerNode)
+				if hasQueued {
+					dock = append(dock, queuedNode)
+				}
+				if hasHeader {
+					dock = append(dock, headerNode)
+				}
 				headerInserted = true
 			}
 		}
 		dock = append(dock, e.view)
 	}
-	if hasHeader && !headerInserted {
-		dock = append(dock, headerNode)
+	if !headerInserted {
+		if hasQueued {
+			dock = append(dock, queuedNode)
+		}
+		if hasHeader {
+			dock = append(dock, headerNode)
+		}
 	}
 	if receipt, ok := s.turnReceiptNode(); ok {
 		dock = append(dock, receipt)

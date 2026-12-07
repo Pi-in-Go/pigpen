@@ -504,10 +504,10 @@ func (h *Host) Sends() []string {
 }
 
 // recordAction validates action against live nodes as PiG's TuiSurface.NativeKeys
-// does: Env.Act only acts on a live fe.Selector, fe.Settings, or a node carrying
-// a structured View (when ViewNode != ""). Actions targeting any other node
-// (such as a non-View ANSI fe.Overlay) are recorded in IgnoredActions instead
-// of Actions.
+// does: Env.Act acts on a live fe.Selector, fe.Settings, a node carrying a
+// structured View (when ViewNode != ""), or a live capturing non-View fe.Overlay
+// (id "overlay.<entryID>") for fe.Dismiss and fe.Choose with empty Item.
+// Actions targeting anything else are recorded in IgnoredActions instead of Actions.
 func (h *Host) recordAction(action fe.Action) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -532,9 +532,14 @@ func (h *Host) isActTargetLocked(action fe.Action) bool {
 		}
 		return false
 	}
-	switch node.(type) {
+	switch n := node.(type) {
 	case fe.Selector, fe.Settings:
 		return true
+	case fe.Overlay:
+		if !strings.HasPrefix(action.Node, "overlay.") || n.NonCapturing {
+			return false
+		}
+		return action.Kind == fe.Dismiss || (action.Kind == fe.Choose && action.Item == "")
 	default:
 		return false
 	}

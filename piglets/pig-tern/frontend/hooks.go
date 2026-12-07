@@ -256,6 +256,9 @@ type DockHeaderContext struct {
 	// Footer is the latest PiG footer snapshot, when HasFooter is true.
 	Footer    fe.Footer
 	HasFooter bool
+	// QueuedMessages is the latest pending steering/follow-up queue snapshot
+	// from Frame.QueuedMessages (empty slices when none are queued).
+	QueuedMessages fe.QueuedMessages
 	// Refresh marks the dock dirty and flushes a render. Safe to call from any
 	// goroutine (for example inside an element's OnClick handler).
 	Refresh func()
@@ -383,6 +386,17 @@ type OverlayContext struct {
 	// Refresh rebuilds this overlay in Tern's layer and flushes a render.
 	// Safe to call from any goroutine.
 	Refresh func()
+	// Dismiss sends Env.Act(fe.Action{Node: ID, Kind: fe.Dismiss}) to press the
+	// cancel key (Escape) on this live capturing overlay. Requires PiG core >=
+	// commit 50547432fc (ignored on older hosts or when Overlay.NonCapturing).
+	// Selection inside a non-View overlay remains keyboard-only (no Highlight
+	// or item Choose).
+	Dismiss func()
+	// Confirm sends Env.Act(fe.Action{Node: ID, Kind: fe.Choose}) with an empty
+	// Item to press the confirm key (Enter) on this live capturing overlay.
+	// Requires PiG core >= commit 50547432fc (ignored on older hosts or when
+	// Overlay.NonCapturing).
+	Confirm func()
 	// Click sends a terminal left click at (row, col) of this overlay through
 	// Env.Click. In PiG's host (tui/tui_surface_mouse.go), this reaches the
 	// extension's overlay component only when PiG runs in fullscreen mode
@@ -865,13 +879,14 @@ func (s *session) dockHeaderNode() (tern.Node, bool) {
 		return tern.Node{}, false
 	}
 	children := s.dockHeader.Nodes(DockHeaderContext{
-		Cols:         s.cols,
-		Rows:         s.rows,
-		Working:      s.progress,
-		WorkingSince: s.workingSince,
-		Footer:       s.footer,
-		HasFooter:    s.hasFooter,
-		Refresh:      s.refreshDockHeader,
+		Cols:           s.cols,
+		Rows:           s.rows,
+		Working:        s.progress,
+		WorkingSince:   s.workingSince,
+		Footer:         s.footer,
+		HasFooter:      s.hasFooter,
+		QueuedMessages: cloneQueuedMessages(s.queuedMessages),
+		Refresh:        s.refreshDockHeader,
 	})
 	if len(children) == 0 {
 		return tern.Node{}, false
@@ -985,6 +1000,8 @@ func (s *session) overlayContextLocked(id string, ov fe.Overlay) OverlayContext 
 		Cols:    s.cols,
 		Rows:    s.rows,
 		Refresh: func() { s.refreshOverlay(id) },
+		Dismiss: func() { s.overlayAct(id, fe.Dismiss) },
+		Confirm: func() { s.overlayAct(id, fe.Choose) },
 		Click:   func(row, col int) { s.overlayClick(id, row, col) },
 		Wheel:   func(delta, row, col int) { s.overlayWheel(id, delta, row, col) },
 	}
@@ -1024,4 +1041,56 @@ func (s *session) overlayWheel(id string, delta, row, col int) {
 	if ok && fn != nil {
 		fn(fe.Wheel{Node: id, Row: row, Column: col, Delta: delta})
 	}
+}
+
+func (s *session) overlayAct(id string, kind fe.ActionKind) {
+	s.mu.Lock()
+	ok := !s.closed && !s.fellBack
+	fn := s.env.Act
+	s.mu.Unlock()
+	if ok && fn != nil {
+		fn(fe.Action{Node: id, Kind: kind})
+	}
+}
+
+func cloneQueuedMessages(q fe.QueuedMessages) fe.QueuedMessages {
+	return fe.QueuedMessages{
+		Steering:  slices.Clone(q.Steering),
+		FollowUps: slices.Clone(q.FollowUps),
+	}
+}
+
+func sameQueuedMessages(a, b fe.QueuedMessages) bool {
+	return slices.Equal(a.Steering, b.Steering) && slices.Equal(a.FollowUps, b.FollowUps)
+}
+
+// queuedMessagesNode builds pig-tern's native pending-messages strip in the
+// dock when Frame.QueuedMessages is non-empty, matching PiG's stock TUI
+// wording and order (Steering rows first, then Follow-up rows, then the
+// Alt+Up dequeue hint).
+func (s *session) queuedMessagesNode() (tern.Node, bool) {
+	if len(s.queuedMessages.Steering) == 0 && len(s.queuedMessages.FollowUps) == 0 {
+		return tern.Node{}, false
+	}
+	rows := make([]tern.Element, 0, len(s.queuedMessages.Steering)+len(s.queuedMessages.FollowUps)+1)
+	for i, text := range s.queuedMessages.Steering {
+		rows = append(rows, ui.Text{
+			Common: ui.Common{Key: "s." + strconv.Itoa(i), Role: "pig.queued.steering"},
+			Spans:  []ui.Span{{T: "Steering: " + text, S: "dim"}},
+		})
+	}
+	for i, text := range s.queuedMessages.FollowUps {
+		rows = append(rows, ui.Text{
+			Common: ui.Common{Key: "f." + strconv.Itoa(i), Role: "pig.queued.followup"},
+			Spans:  []ui.Span{{T: "Follow-up: " + text, S: "dim"}},
+		})
+	}
+	rows = append(rows, ui.Text{
+		Common: ui.Common{Key: "hint", Role: "pig.queued.hint"},
+		Spans:  []ui.Span{{T: "↳ Alt+Up to edit all queued messages", S: "dim"}},
+	})
+	return buildNode(ui.Col{
+		Common:   ui.Common{Key: "queued", Role: "pig.queued"},
+		Children: rows,
+	}), true
 }

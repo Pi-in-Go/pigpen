@@ -207,6 +207,13 @@ swallowed.
 - **Event-handler rule:** any new event handler must be followed by a real turn
   with a tool call — one handler replaced every model request with a wrapper
   object and broke all turns while unit tests stayed green.
+- **Reviewer reads upstream too:** for each claimed row the reviewer opens
+  `row.upstream` in the **pinned** checkout and compares arguments, messages,
+  and what happens at limits. In one pass a port agent stopped the run at a step
+  limit and printed a warning where upstream appends a prompt and lets the model
+  answer, and added a command argument upstream rejects; both had green tests
+  written to the invented behaviour. A second, newer upstream checkout on the
+  same machine had different file paths: keep one checkout per port.
 
 **Done when:** every claimed row has a verified production caller and
 real-binary evidence (or is demoted to `partial`).

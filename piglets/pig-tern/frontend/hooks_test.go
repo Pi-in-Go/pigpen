@@ -8,6 +8,7 @@ import (
 	"time"
 
 	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
+	"github.com/MichaelKinsy/pigpen/piglets/pig-tern/frontend/terntest"
 	"github.com/stencil-hq/tern-sdk/go/tern"
 	"github.com/stencil-hq/tern-sdk/go/tern/ui"
 )
@@ -16,7 +17,8 @@ import (
 // answers the hello, marks InputReady, and drains the empty first frame.
 func readyWithOpts(t *testing.T, opts Options) (*harness, *int, *[]fe.FormSubmit) {
 	t.Helper()
-	h := &harness{t: t, out: &terminal{}}
+	host := terntest.NewHost(t)
+	h := &harness{t: t, host: host, out: &terminal{}}
 	var interrupts int
 	var formSubmits []fe.FormSubmit
 	env := fe.Env{
@@ -52,8 +54,8 @@ func readyWithOpts(t *testing.T, opts Options) (*harness, *int, *[]fe.FormSubmit
 		}
 	}
 	h.session = s
+	host.Attach(s)
 	h.eventually("the hello", func() bool { return strings.Contains(h.out.peek(), "\x1b_tsp;q;") })
-	t.Cleanup(func() { _ = h.session.Close() })
 	h.reply(`,"credits":64,"cols":137,"cell":{"w":8,"h":16}`)
 	h.session.InputReady()
 	h.apply()

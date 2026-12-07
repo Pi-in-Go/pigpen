@@ -89,6 +89,17 @@ func Frontend() fe.Frontend {
 			Role:  "my.sidebar",
 			Nodes: mySidebarNodes, // (SideRegionContext) []tern.Element
 		},
+		DockHeader: &ternfe.DockHeader{
+			Role:     "my.composer.tabs",
+			Nodes:    myDockHeaderNodes, // (DockHeaderContext) []tern.Element
+			OnAction: myDockHeaderClick, // (*tern.Action)
+		},
+		FormCardRenderer: &ternfe.FormCardRenderer{
+			Build:    myFormCard,        // (FormCardContext) (tern.WireNode, bool)
+			OnAction: myFormCardAction,  // (FormCardContext, *tern.Action)
+		},
+		ToastMapper:         myToastMapper,         // (id string, toast fe.Toast) (tern.WireNode, bool)
+		AssistantTurnFooter: myAssistantTurnFooter, // (AssistantTurnContext) (tern.WireNode, bool)
 		StructuredTranscript: fe.StructuredTranscriptOptions{
 			Toasts:         true,
 			AssistantTurns: true,
@@ -106,6 +117,9 @@ func Frontend() fe.Frontend {
   - `ViewMappers`: maps D103 `fe.ViewNode` ID prefixes to custom `tern.Node` builders (longest matching prefix wins; `ok == false` falls back to the built-in D103 viewer).
   - `SideRegion`: docks a callback-driven overlay (`ui.SideRight` by default) in Tern's `layer` region; `SideRegionContext` carries `Cols`, `Rows`, `Footer`, `SessionID`, `SessionFile`, `Working`, `WorkingSince`, `TurnCount`, and `LastTurnDuration`, and `SetRefresh` registers a thread-safe refresh trigger. Returning no elements hides it.
   - `WorkingRenderer` and `TurnReceipt`: customise the `fe.Working` indicator (with `StartedAt` and `Interrupt`) and render an optional post-turn receipt in the dock once idle.
+  - `DockHeader`: adds an optional container slot (`dock.header`) directly above the native editor in `RegionDock`; `DockHeaderContext` carries `Cols`, `Rows`, `Working`, `WorkingSince`, `Footer`, `HasFooter`, and `Refresh`, with `SetRefresh` mirroring `SideRegion` and `OnAction` receiving unhandled clicks in the slot. Returning no elements omits it.
+  - `FormCardRenderer`: replaces inline `fe.FormCard` rendering with a custom `tern.WireNode` tree (`Build` returning `ok == false` falls back to the built-in form card); `FormCardContext.Submit` and `Refresh` keep submit/cancel wired to `Env.SubmitForm` and support multi-stage prompts, while `OnAction`/`OnChange`/`OnEdit` receive custom control events.
+  - `ToastMapper` and `AssistantTurnFooter`: `ToastMapper` remaps selected `fe.Toast` entries (e.g. a compaction notice as `tern.KindRule`; `ok == false` keeps the default toast) and `AssistantTurnFooter` appends an optional custom child node to `fe.AssistantTurn` (e.g. an agent-coloured model/duration footer; `ok == false` appends none).
   - `StructuredTranscript`: opts into PiG's additive `fe.Toast`, `fe.AssistantTurn`, and inline `fe.FormCard` (resolved via `Env.SubmitForm`) nodes. `Editor.Autocomplete` renders as a native caret-anchored overlay list, and interruptible `fe.Working` rows show a Stop button wired to `Env.Interrupt`.
 - **Dual-mode combinator (`Or`)**: `ternfe.Or(native, fallback)` tries `native` first and switches to `fallback` both when `native.Open` declines (outside Tern or opted out) and when `native` triggers `Env.Fallback` mid-run (for example on hello timeout), replaying the retained tree state to `fallback`.
 - **Testing your frontend (`terntest`)**: import `github.com/MichaelKinsy/pigpen/piglets/pig-tern/frontend/terntest` to drive your `FrontendWith(Options{...})` or `Or(native, fallback)` frontend against an in-process fake Tern host without a live Tern process. `terntest.NewHost(t)` builds Tern (`Env`) and non-Tern (`NonTernEnv`) `fe.Env` values, parses and reassembles `\x1b_tsp;...\x1b\\` wire messages (`Messages`, `Frames`, `Parse`), injects Tern replies/events/acks (`ReplyHello`, `Reply`, `Event`, `Ack`, `AckAll`, `Sync`), records every `fe.Env` callback (`Edits`, `Undos`, `Sends`, `Actions`, `Clicks`, `Wheels`, `Interrupts`, `FormSubmits`, `Fallbacks`), and inspects wire ops by id, kind, or role (`NodeByID`, `NodesByKind`, `NodesByRole`, `Props`, `StringProp`, `ShownBy`). See `terntest/example_test.go` for a complete end-to-end example.

@@ -226,6 +226,110 @@ type SideRegionContext struct {
 	LastTurnDuration time.Duration
 }
 
+// DockHeader configures an optional slot drawn directly above the native input
+// editor in RegionDock (for example a harness's composer tab strip or a
+// queued-message preview).
+type DockHeader struct {
+	// Role is the container's data-role (default "pig.dock.header").
+	Role string
+	// Nodes returns the elements to draw in the slot above the editor on each
+	// render. Returning an empty slice hides/omits the slot.
+	Nodes func(ctx DockHeaderContext) []tern.Element
+	// OnAction, when non-nil, receives Tern action events (such as button or
+	// tab clicks) targeting nodes inside the dock header slot that were not
+	// already handled by an element's own tern.Handlers.
+	OnAction func(ev *tern.Action)
+	// SetRefresh, when non-nil, is called on Open with a thread-safe refresh
+	// trigger that marks the dock dirty and flushes a render, and called with
+	// nil on Close/fallback.
+	SetRefresh func(refresh func())
+}
+
+// DockHeaderContext carries live dock state for DockHeader.Nodes.
+type DockHeaderContext struct {
+	// Cols and Rows are the pane's current cell dimensions (Rows is 0 when unknown).
+	Cols, Rows int
+	// Working reports whether a working indicator is currently active.
+	Working bool
+	// WorkingSince is when the current working indicator started (zero when idle).
+	WorkingSince time.Time
+	// Footer is the latest PiG footer snapshot, when HasFooter is true.
+	Footer    fe.Footer
+	HasFooter bool
+	// Refresh marks the dock dirty and flushes a render. Safe to call from any
+	// goroutine (for example inside an element's OnClick handler).
+	Refresh func()
+}
+
+// FormCardContext carries the inputs available when building a custom inline
+// fe.FormCard node via Options.FormCardRenderer.
+type FormCardContext struct {
+	// ID is the TSP node id assigned to the card in main (e.g. "n.form1").
+	ID string
+	// Card is PiG's fe.FormCard snapshot.
+	Card fe.FormCard
+	// Values is a shallow snapshot of the card's current field values (seeded
+	// from field defaults and updated by Change/Edit events on default field IDs).
+	Values map[string]any
+	// Notes is a shallow snapshot of the card's current field notes.
+	Notes map[string]string
+	// Submit resolves the form through pig-tern's Env.SubmitForm path.
+	// Pass submitted=true to submit or submitted=false to cancel; values and
+	// notes are forwarded to fe.FormSubmit (nil values/notes are allowed).
+	// Safe to call from any goroutine.
+	Submit func(submitted bool, values map[string]any, notes map[string]string)
+	// Refresh re-renders this form card in place in RegionMain (for example
+	// after advancing a multi-stage prompt such as reject-with-feedback).
+	// Safe to call from any goroutine.
+	Refresh func()
+}
+
+// FormCardRenderer maps an inline fe.FormCard to a custom TSP node tree.
+// Return ok == false to fall back to pig-tern's built-in form card.
+//
+// Elements inside the returned node may use standard "form.submit" /
+// "form.cancel" actions (handled automatically by the library's existing form
+// event path) or custom actions routed to FormCard.OnAction / node handlers
+// that call ctx.Submit and/or ctx.Refresh.
+type FormCardRenderer struct {
+	// Build builds the custom WireNode hosted at ctx.ID. Return ok == false to
+	// use pig-tern's built-in form card.
+	Build func(ctx FormCardContext) (tern.WireNode, bool)
+	// OnAction, when non-nil, receives Tern action events targeting ctx.ID or
+	// any descendant id ("<ctx.ID>.*") when Build handled that card, unless
+	// handled as a standard "form.submit" / "form.cancel" action.
+	OnAction func(ctx FormCardContext, ev *tern.Action)
+	// OnChange, when non-nil, receives Tern change events targeting ctx.ID or
+	// any descendant id ("<ctx.ID>.*") when Build handled that card.
+	OnChange func(ctx FormCardContext, ev *tern.Change)
+	// OnEdit, when non-nil, receives Tern edit events targeting ctx.ID or any
+	// descendant id ("<ctx.ID>.*") when Build handled that card.
+	OnEdit func(ctx FormCardContext, ev *tern.Edit)
+}
+
+// ToastMapper maps a PiG fe.Toast to a custom TSP node (for example rendering a
+// compaction notice as a tern.KindRule divider). Return ok == false to fall
+// back to pig-tern's built-in toast node.
+type ToastMapper func(id string, toast fe.Toast) (tern.WireNode, bool)
+
+// AssistantTurnContext carries the inputs available when building an optional
+// per-turn footer for an fe.AssistantTurn via Options.AssistantTurnFooter.
+type AssistantTurnContext struct {
+	// ID is the TSP node id assigned to the assistant turn in main (e.g. "n.turn1").
+	ID string
+	// Turn is PiG's fe.AssistantTurn snapshot.
+	Turn fe.AssistantTurn
+	// Footer is the latest PiG footer snapshot, when HasFooter is true (carrying
+	// Model, SessionID, UsageTotals, etc.).
+	Footer    fe.Footer
+	HasFooter bool
+}
+
+// AssistantTurnFooter builds an optional custom TSP node appended as a child
+// of an fe.AssistantTurn (for example an agent-coloured footer showing model
+// and duration). Return ok == false to append no custom footer.
+type AssistantTurnFooter func(ctx AssistantTurnContext) (tern.WireNode, bool)
+
 // resolvedBrandName returns the effective product name.
 func (s *session) resolvedBrandName() string {
 	if s.brand != nil {
@@ -663,4 +767,69 @@ func (s *session) turnReceiptNode() (tern.Node, bool) {
 		n.Props["key"] = "receipt"
 	}
 	return n, true
+}
+
+// dockHeaderNode builds the optional composer-header slot shown directly above
+// the native editor in RegionDock when Options.DockHeader is configured and
+// returns at least one element.
+func (s *session) dockHeaderNode() (tern.Node, bool) {
+	if s.dockHeader == nil || s.dockHeader.Nodes == nil {
+		return tern.Node{}, false
+	}
+	children := s.dockHeader.Nodes(DockHeaderContext{
+		Cols:         s.cols,
+		Rows:         s.rows,
+		Working:      s.progress,
+		WorkingSince: s.workingSince,
+		Footer:       s.footer,
+		HasFooter:    s.hasFooter,
+		Refresh:      s.refreshDockHeader,
+	})
+	if len(children) == 0 {
+		return tern.Node{}, false
+	}
+	role := s.dockHeader.Role
+	if role == "" {
+		role = "pig.dock.header"
+	}
+	node := buildNode(ui.Col{
+		Common:   ui.Common{Key: "header", Role: role},
+		Children: children,
+	})
+	return node, true
+}
+
+// refreshDockHeader marks the view dirty and flushes a render if the session is
+// live. Safe to call from any goroutine.
+func (s *session) refreshDockHeader() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.fellBack || s.dockHeader == nil {
+		return
+	}
+	s.dirty = true
+	_ = s.flushLocked()
+}
+
+// handleDockHeaderAction routes unhandled action events targeting the dock
+// header slot ("dock.header" or "dock.header.*") to DockHeader.OnAction.
+func (s *session) handleDockHeaderAction(ev *tern.Action) bool {
+	if ev == nil || ev.SF != surfaceID {
+		return false
+	}
+	if ev.ID != "dock.header" && !strings.HasPrefix(ev.ID, "dock.header.") {
+		return false
+	}
+	s.mu.Lock()
+	var fn func(*tern.Action)
+	if s.dockHeader != nil {
+		fn = s.dockHeader.OnAction
+	}
+	closed := s.closed || s.fellBack
+	s.mu.Unlock()
+	if closed || fn == nil {
+		return false
+	}
+	fn(ev)
+	return true
 }

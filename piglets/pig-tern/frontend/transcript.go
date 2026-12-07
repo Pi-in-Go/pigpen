@@ -567,6 +567,14 @@ func (s *session) mainNodeFor(e *mainEntry, node fe.Node) tern.WireNode {
 		}
 		return markdownNode(id, n, false)
 	case fe.Toast:
+		if s.toastMapper != nil {
+			if mapped, ok := s.toastMapper(id, n); ok && mapped.K != "" {
+				if mapped.ID == "" {
+					mapped.ID = id
+				}
+				return mapped
+			}
+		}
 		return toastNode(id, n)
 	case fe.AssistantTurn:
 		return s.assistantTurnNode(id, n)

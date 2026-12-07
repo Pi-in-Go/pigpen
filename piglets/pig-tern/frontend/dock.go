@@ -619,6 +619,8 @@ func (s *session) view() tern.View {
 	if side, ok := s.sideRegionNode(); ok {
 		layer = append(layer, side)
 	}
+	headerNode, hasHeader := s.dockHeaderNode()
+	headerInserted := false
 	for _, e := range s.dock {
 		if isLayerNode(e.node) {
 			layer = append(layer, e.view)
@@ -631,7 +633,16 @@ func (s *session) view() tern.View {
 				continue
 			}
 		}
+		if hasHeader && !headerInserted {
+			if _, isEditor := e.node.(fe.Editor); isEditor {
+				dock = append(dock, headerNode)
+				headerInserted = true
+			}
+		}
 		dock = append(dock, e.view)
+	}
+	if hasHeader && !headerInserted {
+		dock = append(dock, headerNode)
 	}
 	if receipt, ok := s.turnReceiptNode(); ok {
 		dock = append(dock, receipt)
@@ -820,6 +831,10 @@ func (s *session) setCols(cols int) bool {
 		s.dirty = true
 		changed = true
 	}
+	if !s.ompRoles && s.dockHeader != nil {
+		s.dirty = true
+		changed = true
+	}
 	return changed
 }
 
@@ -832,6 +847,10 @@ func (s *session) setRows(rows int) bool {
 	prevTall := s.ompAgentHubUsesTallCardLocked()
 	s.rows = rows
 	if s.ompRoles && s.agentHubUI != nil && s.agentHubUI.open && prevTall != s.ompAgentHubUsesTallCardLocked() {
+		s.dirty = true
+		return true
+	}
+	if !s.ompRoles && s.dockHeader != nil {
 		s.dirty = true
 		return true
 	}

@@ -379,6 +379,19 @@ type Options struct {
 	// TurnReceipt builds an optional dock node shown after a turn ends while
 	// idle (non-omp mode). Returning ok=false shows no receipt.
 	TurnReceipt TurnReceipt
+	// DockHeader configures an optional slot drawn directly above the native
+	// editor in RegionDock (non-omp mode), with live dock context and click
+	// handling.
+	DockHeader *DockHeader
+	// FormCardRenderer customises how inline fe.FormCard nodes render and handle
+	// events in RegionMain while keeping submit/cancel on Env.SubmitForm.
+	FormCardRenderer *FormCardRenderer
+	// ToastMapper customises how fe.Toast nodes render in RegionMain. Returning
+	// ok=false falls back to pig-tern's built-in toast node.
+	ToastMapper ToastMapper
+	// AssistantTurnFooter builds an optional custom TSP node appended as a child
+	// of fe.AssistantTurn nodes in RegionMain. Returning ok=false appends none.
+	AssistantTurnFooter AssistantTurnFooter
 	// StructuredTranscript opts into PiG's additive D91 structured transcript
 	// nodes (Toast, AssistantTurn, FormCard). Zero value keeps the default flat
 	// node stream unchanged.
@@ -446,6 +459,13 @@ func (m member) Open(env fe.Env) (fe.Session, error) {
 	s.structuredTranscript = m.opts.StructuredTranscript
 	if s.sideRegion != nil && s.sideRegion.SetRefresh != nil {
 		s.sideRegion.SetRefresh(s.refreshSideRegion)
+	}
+	s.dockHeader = m.opts.DockHeader
+	s.formCardRenderer = m.opts.FormCardRenderer
+	s.toastMapper = m.opts.ToastMapper
+	s.assistantTurnFooter = m.opts.AssistantTurnFooter
+	if s.dockHeader != nil && s.dockHeader.SetRefresh != nil {
+		s.dockHeader.SetRefresh(s.refreshDockHeader)
 	}
 	s.initOmpBridge()
 	s.start()
@@ -669,6 +689,10 @@ type session struct {
 	sideRegion            *SideRegion
 	workingRenderer       WorkingRenderer
 	turnReceipt           TurnReceipt
+	dockHeader            *DockHeader
+	formCardRenderer      *FormCardRenderer
+	toastMapper           ToastMapper
+	assistantTurnFooter   AssistantTurnFooter
 	structuredTranscript  fe.StructuredTranscriptOptions
 	nativeAutocomplete    *fe.Autocomplete
 	forms                 map[string]*formCardState
@@ -818,7 +842,7 @@ func (s *session) run(tsp *tern.Session) {
 			return nil
 		}
 		if action, ok := in.(*tern.Action); ok {
-			if !s.handleOmpTrayAction(action) {
+			if !s.handleDockHeaderAction(action) && !s.handleOmpTrayAction(action) {
 				s.transcriptClick(action)
 			}
 		}
@@ -887,6 +911,10 @@ func (s *session) fallback(reason string) {
 	if s.sideRegion != nil {
 		setSideRefresh = s.sideRegion.SetRefresh
 	}
+	var setDockHeaderRefresh func(func())
+	if s.dockHeader != nil {
+		setDockHeaderRefresh = s.dockHeader.SetRefresh
+	}
 	s.mu.Unlock()
 	if setDialogRunner != nil {
 		setDialogRunner(nil)
@@ -896,6 +924,9 @@ func (s *session) fallback(reason string) {
 	}
 	if setSideRefresh != nil {
 		setSideRefresh(nil)
+	}
+	if setDockHeaderRefresh != nil {
+		setDockHeaderRefresh(nil)
 	}
 	s.notifySurface(false)
 	if first && s.env.Fallback != nil {
@@ -1307,6 +1338,10 @@ func (s *session) Close() error {
 	if s.sideRegion != nil {
 		setSideRefresh = s.sideRegion.SetRefresh
 	}
+	var setDockHeaderRefresh func(func())
+	if s.dockHeader != nil {
+		setDockHeaderRefresh = s.dockHeader.SetRefresh
+	}
 	s.mu.Unlock()
 	if unsub != nil {
 		unsub()
@@ -1331,6 +1366,9 @@ func (s *session) Close() error {
 	}
 	if setSideRefresh != nil {
 		setSideRefresh(nil)
+	}
+	if setDockHeaderRefresh != nil {
+		setDockHeaderRefresh(nil)
 	}
 	s.notifySurface(false)
 	s.setProgress(false)

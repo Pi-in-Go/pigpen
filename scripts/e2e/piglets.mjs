@@ -17,8 +17,8 @@ const fakeMpv = fileURLToPath(new URL('./fake-mpv.mjs', import.meta.url));
 
 export const FAUX_TURN = 'reply with exactly: ok';
 
-/** The lines of a pane that are the answer `ok`, and nothing else. */
-export const answerLines = (screen) => screen.split('\n').filter((line) => line.trim() === 'ok');
+/** The lines of a pane that are the answer (default `ok`), and nothing else. */
+export const answerLines = (screen, answer = 'ok') => screen.split('\n').filter((line) => line.trim() === answer);
 
 /**
  * A stand-in for herdr's socket. herdr is told about a pane's agent by newline-delimited JSON requests over
@@ -228,6 +228,19 @@ export const piglets = {
   // The Piglet fuses only the kagent policy extension, which is inert without a policy file: the shared start, faux turn and clean /quit are its scenario.
   // What the policy does with a real policy is the extension's own Go tests, run against a fused Binary.
   kagent: { steps: [] },
+  'oh-my-pig': {
+    // Same Tern-in-tmux fallback as pig-tern: CI has no Tern, so PIG_TUI_NATIVE=0 exercises the ANSI TUI end to end
+    // and checks that no Surface Protocol bytes reach the terminal as text. oh-my-pig wraps user messages with a
+    // <system-reminder> prefix, so test-faux matches `reply with exactly:` as a substring and answers `done`.
+    prepare: () => ({ TERM_PROGRAM: 'tern', PIG_TUI_NATIVE: '0' }),
+    answer: 'done',
+    steps: [
+      { say: '/tools', expect: 'Available Tools' },
+      { run: async (t) => { assert.match(t.screen(), /\bhashline\b|\beval\b|\bask\b|\bread\b/, 'oh-my-pig tool table is rendered'); } },
+      { key: ['Escape'], gone: 'Available Tools' },
+      { run: async (t) => assert.doesNotMatch(t.screen(), /tsp;|\x1b_/, 'Surface Protocol bytes reached the screen as text') },
+    ],
+  },
   // Building this Piglet's Binary needs SBCL (it builds the Lisp image the Binary embeds), which the platform matrix does not install, so
   // the matrix leaves it out. The CI job `autolith-binary` builds it and runs it (start, tool registration) with SBCL installed.
   'pig-autolith': { skip: 'its Binary is built by CI job autolith-binary (building needs SBCL), not by the platform matrix', steps: [] },

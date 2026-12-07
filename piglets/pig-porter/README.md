@@ -1,8 +1,11 @@
 # Pigpen porter (`pig-porter`)
 
-`pig-porter` is Pigpen's multi-agent porting & parity verification Piglet. It **extends**
-[`pig-extension-porter`](../pig-extension-porter/README.md) (inheriting Pi TS → Go extension
-equivalence via `pigeq`) and adds [`components/pig-porter`](../../components/pig-porter/README.md):
+`pig-porter` is Pigpen's umbrella multi-agent porting & parity verification Piglet. It **extends**
+[`pig-extension-porter`](../pig-extension-porter/README.md) (inheriting `pigpen-pi-extension-port`
+and `extension-equivalence` / `pigeq` for Pi TS → Go extension ports) and adds two Packages:
+[`components/pig-porter`](../../components/pig-porter/README.md) (`pigpen-porter-verify` + Go parity
+engine) and [`components/harness-port`](../../components/harness-port/README.md) (`pigpen-harness-port`
+workflow + `frontier.py`, `parity.py`, `real_home.sh`, `verify.py`, and `scrub.py`).
 
 - **Hermetic Sandbox & Refusing Proxy**: 0 external network attempts, 0 leaked process groups.
 - **Dual-Protocol Mock LLM**: deterministic loopback OpenAI **and** Anthropic APIs (parent, child subagents, and ephemeral `<composer-prediction>` routing).
@@ -10,7 +13,8 @@ equivalence via `pigeq`) and adds [`components/pig-porter`](../../components/pig
 - **Interactive Tern Visual & DOM Gate**: drives real headless `tern serve` past animations and checks computed `opacity`/geometry, `0` stylesheet errors, and interactive keystrokes/actions.
 - **Interactive PTY + VT100 2D Cell-Grid Channel**: zero-cgo POSIX PTY driver with full VT100/ANSI/truecolor virtual terminal grid, spatial row-ordering checks (`above`), and live `TIOCSWINSZ`+`SIGWINCH` resize testing.
 - **Dual-Lane Upstream-vs-Port Differential Engine**: runs identical scripted turns against both pinned upstream binaries and compiled Piglets, comparing advertised tools, JSON schemas, workspace files byte-for-byte, tool results, and 0 port network egress.
-- **Classified 0-Stale Allowlists, Derived PortMaps & Pinned Upstream Reference Cache**: `porter_verify`, `porter_allowlist`, `porter_pin`, `porter_diff_upstream`, `porter_portmap`, and the `pigpen-porter-verify` porting playbook skill.
+- **Classified 0-Stale Allowlists, Derived PortMaps & Pinned Upstream Reference Cache**: `porter_verify`, `porter_allowlist`, `porter_pin`, `porter_diff_upstream`, `porter_portmap`, and the `pigpen-porter-verify` verification playbook skill.
+- **Reproducible Harness-Porting Workflow (`pigpen-harness-port`)**: recursive source-first inventory and schema validation (`frontier.py`), scripted `tmux` ready-wait recording (`parity.py`), equal-state recording with throwaway copies and SHA-256 unchanged-originals checks (`real_home.sh`), strict capture assertions (`verify.py`), and in-place recording scrubbing + pre-commit staged-tree leak checks (`scrub.py`).
 
 ## CLI (`porter`) & Dogfooding
 
@@ -25,8 +29,9 @@ go build -o /tmp/porter .
 ## Why it extends `pig-extension-porter`
 
 It keeps one copy of `extension-equivalence` and `extension-port` via PiG's `extends` field,
-while adding `components/pig-porter` (`porter_*` tools + `pigpen-porter-verify` skill) for full
-coding-agent Piglet ports (`oh-my-pig`, `pig-hermes`, `copiglet`, `codex`, `claude-code`).
+while adding `components/pig-porter` (`porter_*` tools + `pigpen-porter-verify` skill) and
+`components/harness-port` (`pigpen-harness-port` skill + inventory/recording/scrubbing tools) for
+full coding-agent Piglet ports.
 
 ```sh
 npm ci --ignore-scripts

@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/MichaelKinsy/pigpen/blob/main/components/harness-port/skills/pigpen-harness-port/references/status.schema.json",
+  "title": "Harness Port Claim / Verified Status Row",
+  "description": "One row status update in port-<agent>.jsonl (port agent claim) or STATUS.jsonl (integration-verified status, which overrides all claim files).",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "id",
+    "status",
+    "piglet",
+    "evidence"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Inventory row id being updated."
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "missing",
+        "partial",
+        "ported",
+        "ported-unverified",
+        "host",
+        "designed-out",
+        "not-applicable"
+      ],
+      "description": "Canonical status vocabulary."
+    },
+    "piglet": {
+      "type": ["string", "null"],
+      "pattern": "^(?!/|[A-Za-z]:[\\\\/]|~)[^\\s]+$",
+      "description": "Repo-relative path:line of the production implementation and/or caller, or null when not implemented."
+    },
+    "evidence": {
+      "type": ["string", "null"],
+      "pattern": "^(?!/|[A-Za-z]:[\\\\/]|~).*$",
+      "description": "Test name, capture file:rows, or verification command proving the built binary delivers the row (never an absolute local path)."
+    },
+    "note": {
+      "type": ["string", "null"],
+      "description": "Brief summary of what was verified or what remains absent."
+    }
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "name": "@pi-in-go/pigpen-harness-port",
+  "version": "0.1.0",
+  "description": "Reproducible inventory, tmux recording, equal-state parity, and integration workflow for porting a coding-agent harness to a PiG Piglet",
+  "keywords": [
+    "pig-package",
+    "harness-porting",
+    "skill",
+    "pigpen"
+  ],
+  "license": "MIT",
+  "author": "Michael Kinsy",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/MichaelKinsy/pigpen.git",
+    "directory": "components/harness-port"
+  },
+  "homepage": "https://github.com/MichaelKinsy/pigpen/tree/main/components/harness-port#readme",
+  "bugs": {
+    "url": "https://github.com/MichaelKinsy/pigpen/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "skills",
+    "README.md",
+    "LICENSE",
+    "CREDITS.md",
+    "provenance.json"
+  ],
+  "pi": {
+    "skills": [
+      "skills/pigpen-harness-port"
+    ]
+  }
+}

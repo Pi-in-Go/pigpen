@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-02",
+  "updatedAt": "2026-12-06",
   "entries": [
     {
       "id": "a2a",
@@ -504,11 +504,11 @@
         "spec": "git:https://github.com/MichaelKinsy/pigpen.git",
         "url": "https://github.com/MichaelKinsy/pigpen/tree/main/piglets/pig-porter"
       },
-      "manifestSha256": "e0a4d3de654f1258ffbebd924fc2b4d77dc91477ef4551a3543f4b2ee23cacdc",
+      "manifestSha256": "2391b1a517eb1935927576b5055f386fc6f68600fe1aea8911d9f0b0f912e185",
       "releases": [],
       "notes": [
         "Not released yet: no signed Piglet Binary is published and no remote install command is offered. The source composition is in this repository; see RELEASE-BLOCKERS.md.",
-        "Go only. The umbrella multi-agent porter: extends pig-extension-porter and adds components/pig-porter (hermetic OpenAI/Anthropic mock LLM, drop-in coexistence contract runner, interactive Tern visual/DOM gate, classified 0-stale allowlists, pinned upstream cache, and standalone porter CLI).",
+        "Go only. The umbrella multi-agent porter: extends pig-extension-porter (Pi TS->Go extension porting) and adds components/pig-porter (pigpen-porter-verify + Go parity verification engine) and components/harness-port (pigpen-harness-port workflow + frontier, tmux recording, equal-state, verification, and scrubbing tools).",
         "Run npm run stage before using its generated manifest under dist/staged, or build a fused Piglet Binary with npm run build:piglet -- pig-porter.",
         "pig piglet add cannot copy an extends closure, so it is not installable remotely today. See RELEASE-BLOCKERS.md."
       ]

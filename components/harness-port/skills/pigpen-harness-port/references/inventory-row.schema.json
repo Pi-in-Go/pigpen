@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/MichaelKinsy/pigpen/blob/main/components/harness-port/skills/pigpen-harness-port/references/inventory-row.schema.json",
+  "title": "Harness Port Inventory Row",
+  "description": "One observable behavior of an upstream harness, stored one JSON object per line in <inventory>/<node>.jsonl.",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "id",
+    "area",
+    "kind",
+    "title",
+    "upstream",
+    "status",
+    "piglet",
+    "differs",
+    "observe"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[a-z0-9._-]+:[a-z0-9._-]+:[a-z0-9._:-]+$",
+      "description": "Stable row identifier, typically <area-or-node>:<kind>:<name>."
+    },
+    "area": {
+      "type": "string",
+      "enum": ["ui", "ux", "backend"],
+      "description": "Broad surface area: ui (visual rendering/layout), ux (commands/keys/flows), or backend (tools/config/storage/protocol)."
+    },
+    "kind": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Item kind (e.g. command, key, widget, dialog, tool, config, file-format, cli-subcommand)."
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Short human-readable summary of the upstream behavior."
+    },
+    "upstream": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?!/|[A-Za-z]:[\\\\/]|~)[^\\s]+$",
+      "description": "Repo-relative path:line in the pinned upstream source tree (never an absolute local path)."
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "missing",
+        "partial",
+        "ported",
+        "ported-unverified",
+        "host",
+        "designed-out",
+        "not-applicable"
+      ],
+      "description": "Initial inventory status."
+    },
+    "piglet": {
+      "type": ["string", "null"],
+      "pattern": "^(?!/|[A-Za-z]:[\\\\/]|~)[^\\s]+$",
+      "description": "Repo-relative path:line in the piglet tree where the behavior lives, or null when absent/host."
+    },
+    "differs": {
+      "type": ["string", "null"],
+      "description": "What the piglet currently does instead (empty string or null when identical)."
+    },
+    "observe": {
+      "type": "string",
+      "minLength": 1,
+      "description": "How a human or script observes the behavior (keys, command, file, scenario)."
+    }
+  }
+}

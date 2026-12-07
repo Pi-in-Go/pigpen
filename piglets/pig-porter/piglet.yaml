@@ -9,15 +9,18 @@ extends:
   source: local:../pig-extension-porter/piglet.yaml
   version: "^0.1.0"
 release:
-  version: 0.2.0
+  version: 0.3.0
 build:
   targets: [linux/amd64, linux/arm64, darwin/arm64, darwin/amd64, windows/amd64]
   extensionRealization: fused
 packages:
   pig-porter: local:../../components/pig-porter
+  harness-port: local:../../components/harness-port
 extensions:
   - name: pig-porter
     origins: [package:pig-porter]
 skills:
   - name: pigpen-porter-verify
     origins: [package:pig-porter]
+  - name: pigpen-harness-port
+    origins: [package:harness-port]

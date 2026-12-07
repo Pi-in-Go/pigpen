@@ -122,18 +122,20 @@ type Host struct {
 	tb  testing.TB
 	out *Terminal
 
-	mu          sync.Mutex
-	session     fe.Session
-	fallbacks   []string
-	edits       []fe.Edit
-	undos       int
-	sends       []string
-	actions     []fe.Action
-	clicks      []fe.Click
-	wheels      []fe.Wheel
-	interrupts  int
-	formSubmits []fe.FormSubmit
+	mu             sync.Mutex
+	session        fe.Session
+	fallbacks      []string
+	edits          []fe.Edit
+	undos          int
+	sends          []string
+	actions        []fe.Action
+	ignoredActions []fe.Action
+	clicks         []fe.Click
+	wheels         []fe.Wheel
+	interrupts     int
+	formSubmits    []fe.FormSubmit
 
+	nodes     map[string]fe.Node
 	syncs     int
 	lastFrame map[string]int64
 }
@@ -144,6 +146,7 @@ func NewHost(tb testing.TB) *Host {
 	return &Host{
 		tb:        tb,
 		out:       &Terminal{},
+		nodes:     map[string]fe.Node{},
 		lastFrame: map[string]int64{},
 	}
 }
@@ -187,7 +190,7 @@ func (h *Host) buildEnv(inTern bool, vars map[string]string) fe.Env {
 		Edit:       func(edit fe.Edit) { h.record(func() { h.edits = append(h.edits, edit) }) },
 		Undo:       func() { h.record(func() { h.undos++ }) },
 		Send:       func(text string) { h.record(func() { h.sends = append(h.sends, text) }) },
-		Act:        func(action fe.Action) { h.record(func() { h.actions = append(h.actions, action) }) },
+		Act:        func(action fe.Action) { h.recordAction(action) },
 		Click:      func(click fe.Click) { h.record(func() { h.clicks = append(h.clicks, click) }) },
 		Wheel:      func(wheel fe.Wheel) { h.record(func() { h.wheels = append(h.wheels, wheel) }) },
 		Interrupt:  func() { h.record(func() { h.interrupts++ }) },
@@ -431,9 +434,20 @@ func (h *Host) Frames() []Message {
 	return frames
 }
 
-// ApplyFrame applies a full [fe.Frame] to the attached session.
+// ApplyFrame applies a full [fe.Frame] to the attached session and updates
+// Host's view of live nodes so [Host.Actions] / [Host.IgnoredActions] mirror
+// PiG's NativeKeys target validation.
 func (h *Host) ApplyFrame(frame fe.Frame) {
 	h.tb.Helper()
+	h.mu.Lock()
+	for _, op := range frame.Ops {
+		if op.Kind == fe.Remove {
+			delete(h.nodes, op.ID)
+		} else {
+			h.nodes[op.ID] = op.Node
+		}
+	}
+	h.mu.Unlock()
 	if err := h.requireSession("ApplyFrame").Apply(frame); err != nil {
 		h.tb.Fatalf("terntest.Host.ApplyFrame: %v", err)
 	}
@@ -489,11 +503,56 @@ func (h *Host) Sends() []string {
 	return append([]string(nil), h.sends...)
 }
 
-// Actions returns a copy of the selector/settings actions passed to Env.Act.
+// recordAction validates action against live nodes as PiG's TuiSurface.NativeKeys
+// does: Env.Act only acts on a live fe.Selector, fe.Settings, or a node carrying
+// a structured View (when ViewNode != ""). Actions targeting any other node
+// (such as a non-View ANSI fe.Overlay) are recorded in IgnoredActions instead
+// of Actions.
+func (h *Host) recordAction(action fe.Action) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.nodes) > 0 && !h.isActTargetLocked(action) {
+		h.ignoredActions = append(h.ignoredActions, action)
+		return
+	}
+	h.actions = append(h.actions, action)
+}
+
+func (h *Host) isActTargetLocked(action fe.Action) bool {
+	node, ok := h.nodes[action.Node]
+	if !ok {
+		return false
+	}
+	if action.ViewNode != "" {
+		switch n := node.(type) {
+		case fe.Overlay:
+			return n.View != nil
+		case fe.Lines:
+			return n.View != nil
+		}
+		return false
+	}
+	switch node.(type) {
+	case fe.Selector, fe.Settings:
+		return true
+	default:
+		return false
+	}
+}
+
+// Actions returns a copy of the valid selector/settings/view actions passed to Env.Act.
 func (h *Host) Actions() []fe.Action {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return append([]fe.Action(nil), h.actions...)
+}
+
+// IgnoredActions returns a copy of Env.Act calls that PiG's host ignores
+// (for example actions targeting a non-View fe.Overlay or a removed node).
+func (h *Host) IgnoredActions() []fe.Action {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]fe.Action(nil), h.ignoredActions...)
 }
 
 // Clicks returns a copy of the clicks passed to Env.Click.

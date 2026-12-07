@@ -369,6 +369,10 @@ type KeyHandler func(ev KeyEvent) bool
 
 // OverlayContext carries the inputs available when mapping a non-View
 // RegionOverlay fe.Overlay via Options.OverlayMapper.
+//
+// While a capturing overlay (!Overlay.NonCapturing) is shown, pig-tern releases
+// Tern editor focus (OpFocus("")) so Tern passes terminal keys (Esc, Enter,
+// arrows, letters) directly to PiG's key loop, which drives the real overlay.
 type OverlayContext struct {
 	// ID is PiG's overlay id (e.g. "overlay.1"); its layer TSP id is "layer." + ID.
 	ID string
@@ -379,16 +383,18 @@ type OverlayContext struct {
 	// Refresh rebuilds this overlay in Tern's layer and flushes a render.
 	// Safe to call from any goroutine.
 	Refresh func()
-	// Act sends a PiG fe.Action targeting this overlay through Env.Act
-	// (e.g. fe.Dismiss for Escape, fe.Choose for Enter, fe.Highlight, fe.SwitchTab).
-	Act func(kind fe.ActionKind, item, value string)
-	// Click sends a terminal click at (row, col) of this overlay through Env.Click.
+	// Click sends a terminal left click at (row, col) of this overlay through
+	// Env.Click. In PiG's host (tui/tui_surface_mouse.go), this reaches the
+	// extension's overlay component only when PiG runs in fullscreen mode
+	// (TuiMode == "fullscreen") and (row, col) is within the overlay's bounds
+	// (or on a fullscreen overlay with a Click area); otherwise PiG ignores it.
 	Click func(row, col int)
 	// Wheel sends a mouse wheel scroll (positive down, negative up) at (row, col)
-	// of this overlay through Env.Wheel.
+	// of this overlay through Env.Wheel. In PiG's host (tui/tui_surface_mouse.go),
+	// this reaches the extension's overlay component only when PiG runs in
+	// fullscreen mode (TuiMode == "fullscreen"), delta != 0, and (row, col) is
+	// within the overlay's bounds; otherwise PiG ignores it.
 	Wheel func(delta, row, col int)
-	// Send submits a prompt or slash command through Env.Send.
-	Send func(text string)
 }
 
 // OverlayMapper maps a non-View fe.Overlay in RegionOverlay to a custom Tern
@@ -979,10 +985,8 @@ func (s *session) overlayContextLocked(id string, ov fe.Overlay) OverlayContext 
 		Cols:    s.cols,
 		Rows:    s.rows,
 		Refresh: func() { s.refreshOverlay(id) },
-		Act:     func(kind fe.ActionKind, item, value string) { s.overlayAct(id, kind, item, value) },
 		Click:   func(row, col int) { s.overlayClick(id, row, col) },
 		Wheel:   func(delta, row, col int) { s.overlayWheel(id, delta, row, col) },
-		Send:    s.sendText,
 	}
 }
 
@@ -1002,17 +1006,6 @@ func (s *session) refreshOverlay(id string) {
 		}
 	}
 }
-
-func (s *session) overlayAct(id string, kind fe.ActionKind, item, value string) {
-	s.mu.Lock()
-	ok := !s.closed && !s.fellBack
-	fn := s.env.Act
-	s.mu.Unlock()
-	if ok && fn != nil {
-		fn(fe.Action{Node: id, Kind: kind, Item: item, Value: value})
-	}
-}
-
 func (s *session) overlayClick(id string, row, col int) {
 	s.mu.Lock()
 	ok := !s.closed && !s.fellBack

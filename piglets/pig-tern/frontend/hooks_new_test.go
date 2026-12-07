@@ -677,7 +677,7 @@ func TestOnKeyHookConsumesChordsAndPassesThroughUnhandled(t *testing.T) {
 	}
 }
 
-func TestOverlayMapperCustomTreeAndRealOverlayForwarding(t *testing.T) {
+func TestOverlayMapperCustomTreeFocusKeysClickWheelAndRefresh(t *testing.T) {
 	var mu sync.Mutex
 	page := 1
 	var lastCtx ternfe.OverlayContext
@@ -710,17 +710,10 @@ func TestOverlayMapperCustomTreeAndRealOverlayForwarding(t *testing.T) {
 							},
 							ui.Button{
 								Common: ui.Common{
-									Key:     "choose",
-									OnClick: func(*tern.Action) { ctx.Act(fe.Choose, "item-1", ""); ctx.Click(2, 4) },
+									Key:     "tap",
+									OnClick: func(*tern.Action) { ctx.Click(2, 4) },
 								},
-								Text: "Choose",
-							},
-							ui.Button{
-								Common: ui.Common{
-									Key:     "close",
-									OnClick: func(*tern.Action) { ctx.Act(fe.Dismiss, "", "") },
-								},
-								Text: "Close",
+								Text: "Tap",
 							},
 						},
 					},
@@ -730,7 +723,16 @@ func TestOverlayMapperCustomTreeAndRealOverlayForwarding(t *testing.T) {
 	})
 
 	host := terntest.NewHost(t)
-	host.OpenReady(front, nil)
+	sess := host.OpenReady(front, nil)
+
+	// Mount editor first so we can verify editor focus is released when the mapped overlay opens.
+	_ = host.ApplyOps(fe.Op{
+		Kind:   fe.Insert,
+		Region: fe.RegionDock,
+		ID:     "editor",
+		Index:  0,
+		Node:   fe.Editor{Sendable: true},
+	})
 
 	ops := host.ApplyOps(fe.Op{
 		Kind:   fe.Insert,
@@ -747,6 +749,24 @@ func TestOverlayMapperCustomTreeAndRealOverlayForwarding(t *testing.T) {
 	if title == nil || terntest.StringProp(title, "text") != "DIFF a.go p1" {
 		t.Fatalf("overlay title = %#v", title)
 	}
+	// Capturing mapped overlay must release Tern editor focus (OpFocus("") -> ["focus", nil]).
+	releasedFocus := false
+	for _, raw := range ops {
+		arr, ok := raw.([]any)
+		if ok && len(arr) == 2 && arr[0] == "focus" && arr[1] == nil {
+			releasedFocus = true
+		}
+	}
+	if !releasedFocus {
+		t.Fatalf("expected focus release [focus, nil] when mapped capturing overlay mounts, ops = %#v", ops)
+	}
+	// Terminal keys (Esc, Enter, arrows, letters) pass through HandleInput to PiG's key loop.
+	for _, seq := range []string{"\x1b", "\r", "\x1b[A", "\x1b[B", "j", "k", "q"} {
+		if sess.HandleInput(seq) {
+			t.Fatalf("expected key %q to pass through to PiG while mapped overlay is shown", seq)
+		}
+	}
+
 	mu.Lock()
 	ctx1 := lastCtx
 	mu.Unlock()
@@ -779,19 +799,48 @@ func TestOverlayMapperCustomTreeAndRealOverlayForwarding(t *testing.T) {
 		t.Fatalf("expected refreshed title p2, got ops %#v", refreshOps)
 	}
 
-	// Click Choose & Close -> Env.Act and Env.Click forwarded to overlay.1.
-	host.Event(`{"ev":"action","sf":"pig","id":"layer.overlay.1.body.choose","act":"click"}`)
-	host.Event(`{"ev":"action","sf":"pig","id":"layer.overlay.1.body.close","act":"click"}`)
+	// Click Tap -> Env.Click forwarded to overlay.1.
+	host.Event(`{"ev":"action","sf":"pig","id":"layer.overlay.1.body.tap","act":"click"}`)
 	host.Sync()
-	acts := host.Actions()
-	if len(acts) != 2 ||
-		acts[0].Node != "overlay.1" || acts[0].Kind != fe.Choose || acts[0].Item != "item-1" ||
-		acts[1].Node != "overlay.1" || acts[1].Kind != fe.Dismiss {
-		t.Fatalf("Actions = %#v", acts)
-	}
 	clicks := host.Clicks()
 	if len(clicks) != 1 || clicks[0].Node != "overlay.1" || clicks[0].Row != 2 || clicks[0].Column != 4 {
 		t.Fatalf("Clicks = %#v", clicks)
+	}
+
+	// Removing the mapped capturing overlay restores editor focus.
+	rmOps := host.ApplyOps(fe.Op{Kind: fe.Remove, Region: fe.RegionOverlay, ID: "overlay.1", Index: 0})
+	restoredFocus := false
+	for _, raw := range rmOps {
+		arr, ok := raw.([]any)
+		if ok && len(arr) == 2 && arr[0] == "focus" && arr[1] == "dock.editor" {
+			restoredFocus = true
+		}
+	}
+	if !restoredFocus {
+		t.Fatalf("expected focus restored to dock.editor on overlay remove, ops = %#v", rmOps)
+	}
+}
+
+func TestTerntestHonestActTargetValidation(t *testing.T) {
+	host := terntest.NewHost(t)
+	env := host.Env(nil)
+	front := ternfe.FrontendWith(ternfe.Options{})
+	host.OpenReady(front, nil)
+
+	_ = host.ApplyOps(
+		fe.Op{Kind: fe.Insert, Region: fe.RegionOverlay, ID: "overlay.1", Index: 0, Node: fe.Overlay{Lines: []string{"ansi"}}},
+		fe.Op{Kind: fe.Insert, Region: fe.RegionDock, ID: "selector.1", Index: 0, Node: fe.Selector{Title: "Pick", Items: []fe.SelectorItem{{ID: "a", Label: "A"}}}},
+	)
+	// Env.Act on a non-View fe.Overlay is ignored by PiG's host -> recorded in IgnoredActions, not Actions.
+	env.Act(fe.Action{Node: "overlay.1", Kind: fe.Dismiss})
+	// Env.Act on a live fe.Selector is honoured -> recorded in Actions.
+	env.Act(fe.Action{Node: "selector.1", Kind: fe.Choose, Item: "a"})
+
+	if got := host.Actions(); len(got) != 1 || got[0].Node != "selector.1" || got[0].Kind != fe.Choose {
+		t.Fatalf("Actions = %#v, want only selector.1", got)
+	}
+	if ign := host.IgnoredActions(); len(ign) != 1 || ign[0].Node != "overlay.1" || ign[0].Kind != fe.Dismiss {
+		t.Fatalf("IgnoredActions = %#v, want overlay.1 Dismiss", ign)
 	}
 }
 

@@ -91,7 +91,7 @@ func (s *session) ompComposerElement(e *entry, editor fe.Editor, interactive boo
 		s.predBarMoreCount = moreCount
 	}
 	if running {
-		barChildren = append(barChildren, ompComposerStopControl())
+		barChildren = append(barChildren, ompComposerStopControl(interactive && s.env.Interrupt != nil, s.interrupt))
 	} else {
 		barChildren = append(barChildren, ompComposerSendControl(editor, interactive, s.submitEditorDraft))
 	}
@@ -438,17 +438,20 @@ func ompComposerSendControl(editor fe.Editor, interactive bool, submit func()) u
 
 // ompComposerStopControl builds omp's Stop indicator shown in place of Send
 // while the agent is working (upstream: prompt/custom-editor.ts:1491-1503).
-// PiG's frontend.Env has no interrupt callback, so clicking is omitted while
-// the Escape key still interrupts via the PTY.
-func ompComposerStopControl() ui.Text {
+func ompComposerStopControl(clickable bool, interrupt func()) ui.Text {
+	common := ui.Common{
+		Key:   "stop",
+		Role:  "omp.composer.stop",
+		Tone:  ui.ToneError,
+		Title: "Stop  esc",
+	}
+	if clickable && interrupt != nil {
+		common.Actions = &ui.Actions{Click: "interrupt"}
+		common.OnClick = func(*tern.Action) { interrupt() }
+	}
 	return ui.Text{
-		Common: ui.Common{
-			Key:   "stop",
-			Role:  "omp.composer.stop",
-			Tone:  ui.ToneError,
-			Title: "Stop  esc",
-		},
-		Text: "Stop",
+		Common: common,
+		Text:   "Stop",
 	}
 }
 

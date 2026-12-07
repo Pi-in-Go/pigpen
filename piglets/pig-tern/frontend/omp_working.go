@@ -68,6 +68,23 @@ func (s *session) ompWorkingElement(id string, working fe.Working, startedAt tim
 	if working.Kind == fe.WorkingCompaction {
 		children = append(children, ui.Progress{Common: ui.Common{Key: "progress"}})
 	}
+	if working.Interruptible && s.env.Interrupt != nil {
+		children = append(children, ui.Row{
+			Common: ui.Common{
+				Key:     "stop",
+				Role:    "omp.working.stop",
+				Title:   "Stop (esc)",
+				Actions: &ui.Actions{Click: "interrupt"},
+				OnClick: func(*tern.Action) { s.interrupt() },
+			},
+			Align: ui.AlignCenter,
+			Gap:   ui.GapXS,
+			Children: []tern.Element{
+				ui.Kbd{Common: ui.Common{Key: "kbd"}, Keys: []string{"escape"}},
+				ui.Text{Common: ui.Common{Key: "text"}, Text: "Stop"},
+			},
+		})
+	}
 	return ui.Row{
 		Common:   ui.Common{Key: id, Role: "omp.working"},
 		Align:    ui.AlignCenter,

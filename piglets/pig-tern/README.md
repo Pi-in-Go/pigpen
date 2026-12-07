@@ -65,6 +65,49 @@ Frames respect Tern's credits. Tern acknowledges no frame while a pane is hidden
 
 Tern's built-in styles and its chat styles (Reader, Spine and Console) target omp's roles and node shapes. Set `PIG_TERN_ROLES=omp` to try them: the user card, assistant text, thinking, the working row (with Stencil's Spindle) and the footer then use omp's roles. The surface role, the hello's `app` and the editor keep PiG's names, so Tern does not take the pane for omp. The trial is off by default.
 
+## Using `pig-tern/frontend` as a library
+
+Other harness Piglets can draw natively in Tern without forking `pig-tern` or turning on `Options.Omp` by importing `github.com/MichaelKinsy/pigpen/piglets/pig-tern/frontend` and passing `Options` to `FrontendWith`:
+
+```go
+import (
+	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
+	ternfe "github.com/MichaelKinsy/pigpen/piglets/pig-tern/frontend"
+)
+
+func Frontend() fe.Frontend {
+	native := ternfe.FrontendWith(ternfe.Options{
+		Brand: &ternfe.Brand{
+			Name:    "my-harness",
+			Version: "1.0.0",
+			Welcome: myWelcomeNode, // (WelcomeContext) (tern.WireNode, bool)
+			Mark:    myMarkSheet,   // (fe.Mark) (string, bool)
+		},
+		ToolMapper:  myToolMapper, // (id string, tool fe.ToolCard) (ToolPresentation, bool)
+		ViewMappers: map[string]ternfe.ViewMapper{"my.": myViewMapper},
+		SideRegion: &ternfe.SideRegion{
+			Role:  "my.sidebar",
+			Nodes: mySidebarNodes, // (SideRegionContext) []tern.Element
+		},
+		StructuredTranscript: fe.StructuredTranscriptOptions{
+			Toasts:         true,
+			AssistantTurns: true,
+			FormCards:      true,
+		},
+	})
+	return ternfe.Or(native, myANSIFallbackFrontend())
+}
+```
+
+- **Hooks (`Options`)**:
+  - `Brand`: product name (used for surface title and welcome context), version text, optional `Welcome` node builder for PiG's startup header, and optional `Mark` CSS builder.
+  - `ToolMapper`: maps any `fe.ToolCard` to a `ToolPresentation` (TSP kind such as `tool`, `shell`, `diff`, `checklist`, `agent`, plus title, target, target kind, badges, props, and body); returning `ok == false` falls back to `pig-tern`'s built-in mapping.
+  - `ViewMappers`: maps D103 `fe.ViewNode` ID prefixes to custom `tern.Node` builders (longest matching prefix wins; `ok == false` falls back to the built-in D103 viewer).
+  - `SideRegion`: docks a callback-driven overlay (`ui.SideRight` by default) in Tern's `layer` region; returning no elements hides it.
+  - `StructuredTranscript`: opts into PiG's additive `fe.Toast`, `fe.AssistantTurn`, and inline `fe.FormCard` (resolved via `Env.SubmitForm`) nodes. `Editor.Autocomplete` renders as a native caret-anchored overlay list, and interruptible `fe.Working` rows show a Stop button wired to `Env.Interrupt`.
+- **Dual-mode combinator (`Or`)**: `ternfe.Or(native, fallback)` tries `native` first and switches to `fallback` both when `native.Open` declines (outside Tern or opted out) and when `native` triggers `Env.Fallback` mid-run (for example on hello timeout), replaying the retained tree state to `fallback`.
+- **Test harness**: tests inside `pig-tern/frontend` use the in-process fake Tern host in `harness_test.go` (`readyWithOpts` / `ready`, `h.applyOps`, `h.event`, `h.synced`) to parse `\x1b_tsp;...\x1b\\` messages written to `Env.Out` and inject replies/events without a live Tern process.
+
 ## Credits
 
 The composition and the frontend member are MIT, Michael Kinsy. The member is built on **tern-sdk**, Stencil's official Go SDK for Tern (`github.com/stencil-hq/tern-sdk/go/tern` at commit `25444b122bfb` of 2026-11-23, the newest of its `main`, 16 commits after its last tag v0.2.0; MIT, © Stencil Labs, Inc., <https://github.com/stencil-hq/tern-sdk>). A Binary that fuses the member redistributes it; see [CREDITS.md](CREDITS.md) and [licenses/tern-sdk-LICENSE](licenses/tern-sdk-LICENSE).

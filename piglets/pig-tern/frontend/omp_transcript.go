@@ -1661,17 +1661,8 @@ func isPiGHeaderLines(lines []string, click *fe.Area) bool {
 // (Options.Name, Options.Version); without them, the host's name and version.
 // upstream: packages/tui/src/prompt/welcome.ts:252-270, 407-433
 func (s *session) ompWelcomeNode(id string, lines []string) tern.WireNode {
-	name := strings.TrimSpace(s.pigletName)
-	if name == "" {
-		name = strings.TrimSpace(s.env.AppName)
-	}
-	if name == "" {
-		name = "pig"
-	}
-	version := strings.TrimSpace(s.pigletVersion)
-	if version == "" {
-		version = strings.TrimSpace(s.env.Version)
-	}
+	name := s.resolvedBrandName()
+	version := s.resolvedBrandVersion()
 	if version != "" && !strings.HasPrefix(version, "v") {
 		version = "v" + version
 	}

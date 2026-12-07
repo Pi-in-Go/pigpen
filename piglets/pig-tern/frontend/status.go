@@ -18,14 +18,55 @@ import (
 // spinner (no frames) leaves its message as text. The retry countdown takes
 // the warning tone that PiG draws it in. Later changes of the label (or
 // text) and tone are raw props (see queueWorking).
-func workingElement(id string, working fe.Working) tern.Element {
+func (s *session) workingElement(id string, working fe.Working) tern.Element {
 	h := workingHot(working)
+	if working.Interruptible && s.env.Interrupt != nil {
+		var indicator tern.Element
+		if spinnerless(working) {
+			indicator = ui.Text{Common: ui.Common{Key: "label"}, Text: h.text}
+		} else {
+			indicator = ui.Spinner{
+				Common: ui.Common{Key: "label", Tone: h.tone},
+				Style:  ui.SpinnerBraille,
+				Label:  ui.T(h.text),
+			}
+		}
+		stop := ui.Button{
+			Common: ui.Common{
+				Key:     "stop",
+				Role:    "pig.working.stop",
+				Title:   "Stop (esc)",
+				OnClick: func(*tern.Action) { s.interrupt() },
+			},
+			Text:    "Stop",
+			Keys:    []string{"escape"},
+			Variant: ui.ButtonQuiet,
+			Size:    ui.SizeSM,
+		}
+		return ui.Row{
+			Common:   ui.Common{Key: id, Role: "pig.working"},
+			Align:    ui.AlignCenter,
+			Gap:      ui.GapSM,
+			Children: []tern.Element{indicator, ui.Row{Common: ui.Common{Key: "fill", Grow: 1}}, stop},
+		}
+	}
 	common := ui.Common{Key: id, Role: "pig.working"}
 	if spinnerless(working) {
 		return ui.Text{Common: common, Text: h.text}
 	}
 	common.Tone = h.tone
 	return ui.Spinner{Common: common, Style: ui.SpinnerBraille, Label: ui.T(h.text)}
+}
+
+// interrupt calls Env.Interrupt if the session is active.
+func (s *session) interrupt() {
+	s.mu.Lock()
+	ok := !s.closed && !s.fellBack
+	fn := s.env.Interrupt
+	s.mu.Unlock()
+	if ok && fn != nil {
+		fn()
+	}
 }
 
 // spinnerless reports an indicator whose extension hid the spinner.
@@ -50,14 +91,18 @@ func (s *session) queueWorking(e *entry, working fe.Working, fresh bool) {
 		return
 	}
 	h := workingHot(working)
+	targetID := e.tid
+	if working.Interruptible && s.env.Interrupt != nil {
+		targetID = e.tid + ".label"
+	}
 	switch {
 	case fresh:
 		e.raw.text, e.raw.hot = h.text, h
 	case spinnerless(working):
-		s.patchText(e.tid, e.raw.text, h.text)
+		s.patchText(targetID, e.raw.text, h.text)
 		e.raw.text = h.text
 	default:
-		s.setProps(e.tid, "label", &e.raw.hot, h)
+		s.setProps(targetID, "label", &e.raw.hot, h)
 	}
 }
 

@@ -218,6 +218,11 @@ func (b *viewer) node(n *fe.ViewNode, id string, r region, path []int) tern.Node
 				}
 				return b.clickable(n, mapped, path)
 			}
+		} else if mapped, ok := b.mapCustomView(n, id, r, path); ok {
+			if mapped.Kind == "" {
+				return tern.Node{}
+			}
+			return b.clickable(n, mapped, path)
 		}
 		return b.clickable(n, b.kind(n, id, r, path), path)
 	}
@@ -236,6 +241,11 @@ func (b *viewer) node(n *fe.ViewNode, id string, r region, path []int) tern.Node
 			}
 			inner = sub.clickable(n, mapped, path)
 		}
+	} else if mapped, ok := sub.mapCustomView(n, id+".0", r, path); ok {
+		if mapped.Kind == "" {
+			return tern.Node{}
+		}
+		inner = sub.clickable(n, mapped, path)
 	}
 	if inner.Kind == "" {
 		inner = sub.clickable(n, sub.kind(n, id+".0", r, path), path)

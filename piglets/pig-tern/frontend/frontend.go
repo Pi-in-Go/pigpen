@@ -28,6 +28,7 @@ import (
 	"io"
 	"math"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -351,6 +352,28 @@ type Options struct {
 	// SetPanelRunner registers the frontend's native Tern panel sheet runner
 	// (`/context`, `/usage`, `/jobs`, `/pause`, `/btw` history, `/plan-review`).
 	SetPanelRunner func(func(PanelRequest) (PanelResult, bool))
+
+	// Harness-agnostic customisation hooks (available without Omp: true).
+
+	// Brand customises the product name, version text, welcome node, and mark
+	// stylesheet. Non-empty Brand.Name / Brand.Version take precedence over
+	// Options.Name / Options.Version.
+	Brand *Brand
+	// ToolMapper customises how fe.ToolCard nodes render in Tern (node kind,
+	// title, target, badges, body). Returning ok=false falls back to the
+	// built-in tool mapping.
+	ToolMapper ToolMapper
+	// ViewMappers maps D103 fe.ViewNode ID prefixes (e.g. "hermes.") to custom
+	// Tern node builders. Longest matching prefix wins; returning ok=false
+	// falls back to the built-in D103 viewer.
+	ViewMappers map[string]ViewMapper
+	// SideRegion configures an optional docked side region (e.g. right-hand
+	// sidebar or status rail) drawn in Tern's layer.
+	SideRegion *SideRegion
+	// StructuredTranscript opts into PiG's additive D91 structured transcript
+	// nodes (Toast, AssistantTurn, FormCard). Zero value keeps the default flat
+	// node stream unchanged.
+	StructuredTranscript fe.StructuredTranscriptOptions
 }
 
 // own member returns.
@@ -404,6 +427,11 @@ func (m member) Open(env fe.Env) (fe.Session, error) {
 	s.buildShellPresentationFn = m.opts.BuildShellPresentation
 	s.setTextDialogRunnerFn = m.opts.SetTextDialogRunner
 	s.setPanelRunnerFn = m.opts.SetPanelRunner
+	s.brand = m.opts.Brand
+	s.toolMapper = m.opts.ToolMapper
+	s.viewMappers = m.opts.ViewMappers
+	s.sideRegion = m.opts.SideRegion
+	s.structuredTranscript = m.opts.StructuredTranscript
 	s.initOmpBridge()
 	s.start()
 	return s, nil
@@ -617,6 +645,15 @@ type session struct {
 	onSurface    func(native bool)
 	surfaceMu    sync.Mutex
 	surfaceState int // 0 unreported, 1 false, 2 true
+
+	// Harness-agnostic hooks and additive D91 state.
+	brand                *Brand
+	toolMapper           ToolMapper
+	viewMappers          map[string]ViewMapper
+	sideRegion           *SideRegion
+	structuredTranscript fe.StructuredTranscriptOptions
+	nativeAutocomplete   *fe.Autocomplete
+	forms                map[string]*formCardState
 }
 
 func newSession(env fe.Env) *session {
@@ -722,6 +759,11 @@ var (
 // surfaceTitle returns the Tern surface title: pigletName when set (e.g.
 // "oh-my-pig"), otherwise "pig".
 func (s *session) surfaceTitle() string {
+	if s.brand != nil {
+		if name := strings.TrimSpace(s.brand.Name); name != "" {
+			return name
+		}
+	}
 	if s.pigletName != "" {
 		return s.pigletName
 	}
@@ -747,6 +789,9 @@ func (s *session) run(tsp *tern.Session) {
 	err := tsp.Run(context.Background(), func(in tern.Input) error {
 		if gone, ok := in.(*tern.Gone); ok && slices.Contains(gone.IDs, surfaceID) && !s.reopen() {
 			s.fallback("Tern closed the surface")
+		}
+		if s.handleFormEvent(in) {
+			return nil
 		}
 		if action, ok := in.(*tern.Action); ok {
 			if !s.handleOmpTrayAction(action) {
@@ -901,7 +946,17 @@ func (s *session) flushLocked() error {
 		s.reportOmpTabTitle(s.footer.SessionName)
 	}
 	if s.markDirty {
-		if css := markSheet(s.mark); css != "" || s.markInstalled {
+		var css string
+		if s.brand != nil && s.brand.Mark != nil {
+			if customCSS, ok := s.brand.Mark(s.mark); ok {
+				css = customCSS
+			} else {
+				css = markSheet(s.mark)
+			}
+		} else {
+			css = markSheet(s.mark)
+		}
+		if css != "" || s.markInstalled {
 			if err := s.sendErr(s.sf.Stylesheet(markSheetName, css)); err != nil {
 				return err
 			}

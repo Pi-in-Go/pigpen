@@ -204,6 +204,9 @@ func (s *session) dockNodeChanged(e *entry, prev, next fe.Node) {
 				s.insertedPrediction = ""
 			}
 			s.reconcilePredictionListLocked(editor)
+		} else if !sameAutocomplete(s.nativeAutocomplete, editor.Autocomplete) {
+			s.nativeAutocomplete = editor.Autocomplete
+			s.dirty = true
 		}
 	} else if wasEditor {
 		s.editor, s.hasEditor = fe.Editor{}, false
@@ -217,6 +220,9 @@ func (s *session) dockNodeChanged(e *entry, prev, next fe.Node) {
 				s.predictionListOpen = false
 				s.dirty = true
 			}
+		} else if s.nativeAutocomplete != nil {
+			s.nativeAutocomplete = nil
+			s.dirty = true
 		}
 	}
 	if sel, isSel := next.(fe.Selector); isSel && kindOf(prev) != kindOf(next) && s.ompRoles && ompIsModelPicker(sel, rowsOf(sel, &e.raw).tree) && s.lastEditorView != nil {
@@ -250,9 +256,17 @@ func (s *session) dockNodeChanged(e *entry, prev, next fe.Node) {
 		if s.ompRoles {
 			s.rebuildOmpEditor()
 		}
+		if s.sideRegion != nil {
+			s.dirty = true
+		}
 	}
-	if footerChanged && s.ompRoles {
-		s.rebuildOmpEditor()
+	if footerChanged {
+		if s.ompRoles {
+			s.rebuildOmpEditor()
+		}
+		if s.sideRegion != nil {
+			s.dirty = true
+		}
 	}
 	if kindOf(prev) == kindOf(next) {
 		return
@@ -307,7 +321,7 @@ func (s *session) restructured(e *entry, prev, next fe.Node, rows pickerRows) bo
 		return !ok || p.Placeholder != n.Placeholder || p.Sendable != n.Sendable
 	case fe.Working:
 		p, ok := prev.(fe.Working)
-		if !ok || spinnerless(p) != spinnerless(n) {
+		if !ok || spinnerless(p) != spinnerless(n) || p.Interruptible != n.Interruptible {
 			return true
 		}
 		return s.ompRoles && (p.Kind == fe.WorkingCompaction) != (n.Kind == fe.WorkingCompaction)
@@ -566,14 +580,27 @@ func (s *session) view() tern.View {
 		return s.ompView()
 	}
 	dock := make(tern.Nodes, 0, len(s.dock))
-	layer := make(tern.Nodes, 0, len(s.overlays)+1)
+	layer := make(tern.Nodes, 0, len(s.overlays)+3)
 	for _, e := range s.overlays {
 		layer = append(layer, e.view)
+	}
+	if s.hasEditor && s.nativeAutocomplete != nil && len(s.nativeAutocomplete.Items) > 0 {
+		layer = append(layer, s.nativeAutocompleteOverlay(s.nativeAutocomplete))
+	}
+	if side, ok := s.sideRegionNode(); ok {
+		layer = append(layer, side)
 	}
 	for _, e := range s.dock {
 		if isLayerNode(e.node) {
 			layer = append(layer, e.view)
 			continue
+		}
+		// Hide PiG's raw autocomplete lines in dock.below while rendering
+		// structured Editor.Autocomplete as a native overlay.
+		if e.id == "dock.below" && s.hasEditor && s.nativeAutocomplete != nil && len(s.nativeAutocomplete.Items) > 0 {
+			if lines, ok := e.node.(fe.Lines); ok && !validView(lines.View, lines.Lines) {
+				continue
+			}
 		}
 		dock = append(dock, e.view)
 	}
@@ -796,7 +823,7 @@ func (s *session) element(e *entry, clicks bool) tern.Element {
 		if s.ompRoles {
 			return s.ompWorkingElement(e.id, n, e.startedAt)
 		}
-		return workingElement(e.id, n)
+		return s.workingElement(e.id, n)
 	case fe.Footer:
 		if s.ompRoles {
 			return ompFooterElement(e.id, n, s.runCommand)

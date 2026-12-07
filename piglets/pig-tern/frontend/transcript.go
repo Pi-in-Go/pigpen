@@ -84,6 +84,7 @@ func (s *session) convertMain(op fe.Op) {
 	case fe.Remove:
 		if e := s.sent[op.ID]; e != nil {
 			delete(s.sent, op.ID)
+			delete(s.forms, e.id)
 			s.order = removeID(s.order, op.Index)
 			s.dropViewRules(e.id)
 			if !e.gone {
@@ -263,6 +264,12 @@ func final(node fe.Node, last bool) bool {
 		return !n.Streaming
 	case fe.ToolCard:
 		return n.Status == fe.ToolDone || n.Status == fe.ToolError || n.Status == fe.ToolCancelled
+	case fe.Toast:
+		return true
+	case fe.AssistantTurn:
+		return !n.Streaming
+	case fe.FormCard:
+		return false
 	default:
 		return !last
 	}
@@ -532,6 +539,12 @@ func (s *session) mainNodeFor(e *mainEntry, node fe.Node) tern.WireNode {
 		if s.ompRoles {
 			return s.ompToolNode(id, n, e.startedAt, e.endedAt)
 		}
+		if s.toolMapper != nil {
+			if pres, ok := s.toolMapper(id, n); ok {
+				s.dropViewRules(id)
+				return s.mapToolPresentation(id, n, pres)
+			}
+		}
 		return s.toolNode(id, n)
 	case fe.MarkdownText:
 		if s.ompRoles {
@@ -541,11 +554,31 @@ func (s *session) mainNodeFor(e *mainEntry, node fe.Node) tern.WireNode {
 			return s.ompAssistantMarkdownNode(id, n, e.turnUsage)
 		}
 		return markdownNode(id, n, false)
+	case fe.Toast:
+		return toastNode(id, n)
+	case fe.AssistantTurn:
+		return s.assistantTurnNode(id, n)
+	case fe.FormCard:
+		return s.formCardNode(id, n)
 	case fe.Lines:
 		if n.Click != nil {
-			if s.ompRoles && isPiGHeaderLines(n.Lines, n.Click) {
-				s.dropViewRules(id)
-				return s.ompWelcomeNode(id, n.Lines)
+			if isPiGHeaderLines(n.Lines, n.Click) {
+				if s.brand != nil && s.brand.Welcome != nil {
+					if w, ok := s.brand.Welcome(WelcomeContext{
+						ID:      id,
+						Name:    s.resolvedBrandName(),
+						Version: s.resolvedBrandVersion(),
+						Mark:    s.mark,
+						Lines:   n.Lines,
+					}); ok {
+						s.dropViewRules(id)
+						return w
+					}
+				}
+				if s.ompRoles {
+					s.dropViewRules(id)
+					return s.ompWelcomeNode(id, n.Lines)
+				}
 			}
 			return clickLinesNode(id, n.Lines, *n.Click)
 		}

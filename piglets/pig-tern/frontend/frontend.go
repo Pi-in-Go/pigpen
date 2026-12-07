@@ -403,6 +403,14 @@ type Options struct {
 	// or f2) before pig-tern's own bindings and before PiG's key loop. Return
 	// true to consume the key.
 	OnKey KeyHandler
+	// OverlayMapper maps a non-View fe.Overlay in RegionOverlay to a custom
+	// Tern element (e.g. a native pager or multi-step picker). Returning
+	// ok=false keeps pig-tern's built-in ANSI overlay card.
+	OverlayMapper OverlayMapper
+	// DockLinesMapper maps a non-View fe.Lines widget in RegionDock to custom
+	// Tern elements, or hides it when returning ok=true with an empty slice.
+	// Returning ok=false keeps pig-tern's built-in ANSI lines rendering.
+	DockLinesMapper DockLinesMapper
 	// StructuredTranscript opts into PiG's additive D91 structured transcript
 	// nodes (Toast, AssistantTurn, FormCard). Zero value keeps the default flat
 	// node stream unchanged.
@@ -477,6 +485,8 @@ func (m member) Open(env fe.Env) (fe.Session, error) {
 	s.assistantTurnFooter = m.opts.AssistantTurnFooter
 	s.footerFilter = m.opts.FooterFilter
 	s.onKey = m.opts.OnKey
+	s.overlayMapper = m.opts.OverlayMapper
+	s.dockLinesMapper = m.opts.DockLinesMapper
 	if s.dockHeader != nil && s.dockHeader.SetRefresh != nil {
 		s.dockHeader.SetRefresh(s.refreshDockHeader)
 	}
@@ -708,6 +718,8 @@ type session struct {
 	assistantTurnFooter   AssistantTurnFooter
 	footerFilter          FooterFilter
 	onKey                 KeyHandler
+	overlayMapper         OverlayMapper
+	dockLinesMapper       DockLinesMapper
 	structuredTranscript  fe.StructuredTranscriptOptions
 	nativeAutocomplete    *fe.Autocomplete
 	forms                 map[string]*formCardState

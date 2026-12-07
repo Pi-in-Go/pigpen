@@ -42,6 +42,8 @@ type entry struct {
 	handlers       tern.Handlers
 	tree           bool
 	unsent         bool
+	customLines    bool
+	hideLines      bool
 	raw            rawProps
 	// startedAt is when a dock working indicator started (ompRoles elapsed timer).
 	startedAt time.Time
@@ -369,6 +371,9 @@ func (s *session) restructured(e *entry, prev, next fe.Node, rows pickerRows) bo
 		if view != validView(p.View, p.Lines) || view && (!sameView(p.View, n.View) || !slices.Equal(p.Lines, n.Lines)) {
 			return true
 		}
+		if !view && !s.ompRoles && s.dockLinesMapper != nil && !slices.Equal(p.Lines, n.Lines) {
+			return true
+		}
 		// Under ompRoles, blank dock Lines nodes are omitted from slot("above")
 		// so they add zero height. When a dock blob transitions between blank
 		// and non-blank (e.g. ctx.Editor() / ctx.Input() taking the dock slot
@@ -629,6 +634,9 @@ func (s *session) view() tern.View {
 			layer = append(layer, e.view)
 			continue
 		}
+		if e.hideLines {
+			continue
+		}
 		// Hide PiG's raw autocomplete lines in dock.below while rendering
 		// structured Editor.Autocomplete as a native overlay.
 		if e.id == "dock.below" && s.hasEditor && s.nativeAutocomplete != nil && len(s.nativeAutocomplete.Items) > 0 {
@@ -849,15 +857,22 @@ func (s *session) setRows(rows int) bool {
 	}
 	prevTall := s.ompAgentHubUsesTallCardLocked()
 	s.rows = rows
+	changed := false
 	if s.ompRoles && s.agentHubUI != nil && s.agentHubUI.open && prevTall != s.ompAgentHubUsesTallCardLocked() {
 		s.dirty = true
-		return true
+		changed = true
 	}
 	if !s.ompRoles && s.dockHeader != nil {
 		s.dirty = true
-		return true
+		changed = true
 	}
-	return false
+	if !s.ompRoles && s.overlayMapper != nil && len(s.overlays) > 0 {
+		for _, e := range s.overlays {
+			s.rebuild(e, e.node, true)
+		}
+		changed = true
+	}
+	return changed
 }
 
 // element describes a node's view, without handlers. clicks reports whether
@@ -900,13 +915,54 @@ func (s *session) element(e *entry, clicks bool) tern.Element {
 			body = s.viewElement("view", e.tid+".view", n.View, n.Lines, node)
 		} else {
 			s.dropViewRules(e.tid)
+			if s.overlayMapper != nil {
+				if el, ok := s.overlayMapper(s.overlayContextLocked(e.id, n)); ok && el != nil {
+					nd := buildNode(el)
+					if nd.Props == nil {
+						nd.Props = map[string]any{}
+					}
+					if _, hasKey := nd.Props["key"]; !hasKey {
+						nd.Props["key"] = e.id
+					}
+					return nd
+				}
+			}
 		}
 		return overlayElement(e.id, n, s.cols, body)
 	case fe.Lines:
+		e.customLines, e.hideLines = false, false
 		if validView(n.View, n.Lines) {
 			return s.viewElement(e.id, e.tid, n.View, n.Lines, node)
 		}
 		s.dropViewRules(e.tid)
+		if !s.ompRoles && s.dockLinesMapper != nil {
+			if els, ok := s.dockLinesMapper(DockLinesContext{
+				ID:    e.id,
+				Lines: n,
+				Cols:  s.cols,
+				Rows:  s.rows,
+			}); ok {
+				e.customLines = true
+				if len(els) == 0 {
+					e.hideLines = true
+					return ui.Ansi{Common: ui.Common{Key: e.id, Hidden: true}}
+				}
+				if len(els) == 1 && els[0] != nil {
+					nd := buildNode(els[0])
+					if nd.Props == nil {
+						nd.Props = map[string]any{}
+					}
+					if _, hasKey := nd.Props["key"]; !hasKey {
+						nd.Props["key"] = e.id
+					}
+					return nd
+				}
+				return ui.Col{
+					Common:   ui.Common{Key: e.id},
+					Children: els,
+				}
+			}
+		}
 		text := linesText(n.Lines)
 		return ui.Ansi{Common: ui.Common{Key: e.id, Hidden: blank(text)}, Text: text}
 	}
@@ -952,8 +1008,8 @@ func (s *session) handlers(e *entry, node fe.Node) tern.Handlers {
 // queueLines queues a change of the dock lines' text and of whether they
 // hide. Fresh lines' view holds them.
 func (s *session) queueLines(e *entry, prev fe.Node, lines fe.Lines, fresh bool) {
-	if validView(lines.View, lines.Lines) {
-		// The view's elements hold the lines; a change renders them.
+	if validView(lines.View, lines.Lines) || e.customLines {
+		// The view's or custom mapper's elements hold the lines; a change renders them.
 		return
 	}
 	if p, ok := prev.(fe.Lines); ok && !fresh && slices.Equal(p.Lines, lines.Lines) {

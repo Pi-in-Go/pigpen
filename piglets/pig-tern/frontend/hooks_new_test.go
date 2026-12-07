@@ -676,3 +676,193 @@ func TestOnKeyHookConsumesChordsAndPassesThroughUnhandled(t *testing.T) {
 		}
 	}
 }
+
+func TestOverlayMapperCustomTreeAndRealOverlayForwarding(t *testing.T) {
+	var mu sync.Mutex
+	page := 1
+	var lastCtx ternfe.OverlayContext
+
+	front := ternfe.FrontendWith(ternfe.Options{
+		OverlayMapper: func(ctx ternfe.OverlayContext) (tern.Element, bool) {
+			if len(ctx.Overlay.Lines) == 0 || !strings.HasPrefix(ctx.Overlay.Lines[0], "DIFF ") {
+				return nil, false
+			}
+			mu.Lock()
+			lastCtx = ctx
+			p := page
+			mu.Unlock()
+			return ui.Overlay{
+				Common: ui.Common{Key: ctx.ID, Role: "hermes.pager"},
+				Modal:  true,
+				Anchor: ui.AnchorCenter,
+				Size:   ui.SizeLG,
+				Children: []tern.Element{
+					ui.Col{
+						Common: ui.Common{Key: "body"},
+						Children: []tern.Element{
+							ui.Text{Common: ui.Common{Key: "title"}, Text: ctx.Overlay.Lines[0] + " p" + string(rune('0'+p))},
+							ui.Button{
+								Common: ui.Common{
+									Key:     "next",
+									OnClick: func(*tern.Action) { ctx.Wheel(3, 1, 0); mu.Lock(); page = 2; mu.Unlock(); ctx.Refresh() },
+								},
+								Text: "Scroll",
+							},
+							ui.Button{
+								Common: ui.Common{
+									Key:     "choose",
+									OnClick: func(*tern.Action) { ctx.Act(fe.Choose, "item-1", ""); ctx.Click(2, 4) },
+								},
+								Text: "Choose",
+							},
+							ui.Button{
+								Common: ui.Common{
+									Key:     "close",
+									OnClick: func(*tern.Action) { ctx.Act(fe.Dismiss, "", "") },
+								},
+								Text: "Close",
+							},
+						},
+					},
+				},
+			}, true
+		},
+	})
+
+	host := terntest.NewHost(t)
+	host.OpenReady(front, nil)
+
+	ops := host.ApplyOps(fe.Op{
+		Kind:   fe.Insert,
+		Region: fe.RegionOverlay,
+		ID:     "overlay.1",
+		Index:  0,
+		Node:   fe.Overlay{Lines: []string{"DIFF a.go", "+hello"}, Width: 60, Anchor: "center"},
+	})
+	ov := terntest.NodeByID(ops, "layer.overlay.1")
+	if ov == nil || ov["k"] != tern.KindOverlay || terntest.StringProp(ov, "role") != "hermes.pager" {
+		t.Fatalf("custom overlay = %#v", ov)
+	}
+	title := terntest.NodeByID(ops, "layer.overlay.1.body.title")
+	if title == nil || terntest.StringProp(title, "text") != "DIFF a.go p1" {
+		t.Fatalf("overlay title = %#v", title)
+	}
+	mu.Lock()
+	ctx1 := lastCtx
+	mu.Unlock()
+	if ctx1.ID != "overlay.1" || ctx1.Cols != 137 {
+		t.Fatalf("OverlayContext = %+v", ctx1)
+	}
+
+	// Click Scroll -> Wheel forwarded + Refresh updates title to p2.
+	_ = host.Frames()
+	host.Event(`{"ev":"action","sf":"pig","id":"layer.overlay.1.body.next","act":"click"}`)
+	host.Sync()
+	wheels := host.Wheels()
+	if len(wheels) != 1 || wheels[0].Node != "overlay.1" || wheels[0].Delta != 3 || wheels[0].Row != 1 {
+		t.Fatalf("Wheels = %#v", wheels)
+	}
+	var refreshOps []any
+	for _, f := range host.Frames() {
+		if fops, ok := f.Body["ops"].([]any); ok {
+			refreshOps = append(refreshOps, fops...)
+		}
+	}
+	updated := false
+	for _, raw := range refreshOps {
+		arr, ok := raw.([]any)
+		if ok && len(arr) >= 4 && arr[0] == "text" && arr[1] == "layer.overlay.1.body.title" && arr[3] == "DIFF a.go p2" {
+			updated = true
+		}
+	}
+	if !updated {
+		t.Fatalf("expected refreshed title p2, got ops %#v", refreshOps)
+	}
+
+	// Click Choose & Close -> Env.Act and Env.Click forwarded to overlay.1.
+	host.Event(`{"ev":"action","sf":"pig","id":"layer.overlay.1.body.choose","act":"click"}`)
+	host.Event(`{"ev":"action","sf":"pig","id":"layer.overlay.1.body.close","act":"click"}`)
+	host.Sync()
+	acts := host.Actions()
+	if len(acts) != 2 ||
+		acts[0].Node != "overlay.1" || acts[0].Kind != fe.Choose || acts[0].Item != "item-1" ||
+		acts[1].Node != "overlay.1" || acts[1].Kind != fe.Dismiss {
+		t.Fatalf("Actions = %#v", acts)
+	}
+	clicks := host.Clicks()
+	if len(clicks) != 1 || clicks[0].Node != "overlay.1" || clicks[0].Row != 2 || clicks[0].Column != 4 {
+		t.Fatalf("Clicks = %#v", clicks)
+	}
+}
+
+func TestOverlayMapperFallbackMatchesDefault(t *testing.T) {
+	ovOp := fe.Op{
+		Kind:   fe.Insert,
+		Region: fe.RegionOverlay,
+		ID:     "overlay.1",
+		Index:  0,
+		Node:   fe.Overlay{Lines: []string{"plain overlay"}, Width: 40, Anchor: "center"},
+	}
+	run := func(opts ternfe.Options) []any {
+		host := terntest.NewHost(t)
+		host.OpenReady(ternfe.FrontendWith(opts), nil)
+		return host.ApplyOps(ovOp)
+	}
+	baseline := run(ternfe.Options{})
+	fallback := run(ternfe.Options{
+		OverlayMapper: func(ternfe.OverlayContext) (tern.Element, bool) { return nil, false },
+	})
+	if !reflect.DeepEqual(baseline, fallback) {
+		t.Fatalf("OverlayMapper ok=false differed from baseline:\ngot:  %#v\nwant: %#v", fallback, baseline)
+	}
+}
+
+func TestDockLinesMapperCustomAndHiddenAndFallback(t *testing.T) {
+	front := ternfe.FrontendWith(ternfe.Options{
+		DockLinesMapper: func(ctx ternfe.DockLinesContext) ([]tern.Element, bool) {
+			if len(ctx.Lines.Lines) > 0 && strings.HasPrefix(ctx.Lines.Lines[0], "__HERMES_DOCK_") {
+				return nil, true // hide machine-readable dock widget
+			}
+			if ctx.ID == "hermes.banner" {
+				return []tern.Element{
+					ui.Text{Common: ui.Common{Key: ctx.ID, Role: "hermes.banner"}, Text: "mapped:" + strings.Join(ctx.Lines.Lines, " ")},
+				}, true
+			}
+			return nil, false
+		},
+	})
+
+	host := terntest.NewHost(t)
+	host.OpenReady(front, nil)
+
+	ops := host.ApplyOps(
+		fe.Op{Kind: fe.Insert, Region: fe.RegionDock, ID: "hermes.meta", Index: 0, Node: fe.Lines{Lines: []string{"__HERMES_DOCK_STATE={}"}}},
+		fe.Op{Kind: fe.Insert, Region: fe.RegionDock, ID: "hermes.banner", Index: 1, Node: fe.Lines{Lines: []string{"ready"}}},
+		fe.Op{Kind: fe.Insert, Region: fe.RegionDock, ID: "plain", Index: 2, Node: fe.Lines{Lines: []string{"hello"}}},
+	)
+	if hidden := terntest.NodeByID(ops, "dock.hermes.meta"); hidden != nil {
+		t.Fatalf("machine-readable dock widget should be omitted, got %#v", hidden)
+	}
+	banner := terntest.NodeByID(ops, "dock.hermes.banner")
+	if banner == nil || banner["k"] != tern.KindText || terntest.StringProp(banner, "role") != "hermes.banner" || terntest.StringProp(banner, "text") != "mapped:ready" {
+		t.Fatalf("mapped dock widget = %#v", banner)
+	}
+	plain := terntest.NodeByID(ops, "dock.plain")
+	if plain == nil || plain["k"] != tern.KindAnsi || terntest.StringProp(plain, "text") != "hello" {
+		t.Fatalf("fallback dock widget = %#v", plain)
+	}
+
+	// Unset vs ok=false produces identical wire output.
+	run := func(opts ternfe.Options) []any {
+		h := terntest.NewHost(t)
+		h.OpenReady(ternfe.FrontendWith(opts), nil)
+		return h.ApplyOps(fe.Op{Kind: fe.Insert, Region: fe.RegionDock, ID: "w1", Index: 0, Node: fe.Lines{Lines: []string{"status"}}})
+	}
+	baseline := run(ternfe.Options{})
+	fallback := run(ternfe.Options{
+		DockLinesMapper: func(ternfe.DockLinesContext) ([]tern.Element, bool) { return nil, false },
+	})
+	if !reflect.DeepEqual(baseline, fallback) {
+		t.Fatalf("DockLinesMapper ok=false differed from baseline:\ngot:  %#v\nwant: %#v", fallback, baseline)
+	}
+}

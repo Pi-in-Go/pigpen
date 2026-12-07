@@ -367,6 +367,51 @@ type KeyEvent struct {
 // and PiG process it normally.
 type KeyHandler func(ev KeyEvent) bool
 
+// OverlayContext carries the inputs available when mapping a non-View
+// RegionOverlay fe.Overlay via Options.OverlayMapper.
+type OverlayContext struct {
+	// ID is PiG's overlay id (e.g. "overlay.1"); its layer TSP id is "layer." + ID.
+	ID string
+	// Overlay is PiG's fe.Overlay snapshot.
+	Overlay fe.Overlay
+	// Cols and Rows are the pane's current cell dimensions (Rows is 0 when unknown).
+	Cols, Rows int
+	// Refresh rebuilds this overlay in Tern's layer and flushes a render.
+	// Safe to call from any goroutine.
+	Refresh func()
+	// Act sends a PiG fe.Action targeting this overlay through Env.Act
+	// (e.g. fe.Dismiss for Escape, fe.Choose for Enter, fe.Highlight, fe.SwitchTab).
+	Act func(kind fe.ActionKind, item, value string)
+	// Click sends a terminal click at (row, col) of this overlay through Env.Click.
+	Click func(row, col int)
+	// Wheel sends a mouse wheel scroll (positive down, negative up) at (row, col)
+	// of this overlay through Env.Wheel.
+	Wheel func(delta, row, col int)
+	// Send submits a prompt or slash command through Env.Send.
+	Send func(text string)
+}
+
+// OverlayMapper maps a non-View fe.Overlay in RegionOverlay to a custom Tern
+// element (for example a native card, pager, or picker). Return ok == false to
+// keep pig-tern's built-in ANSI overlay card.
+type OverlayMapper func(ctx OverlayContext) (tern.Element, bool)
+
+// DockLinesContext carries the inputs available when mapping a non-View
+// RegionDock fe.Lines widget via Options.DockLinesMapper.
+type DockLinesContext struct {
+	// ID is PiG's dock widget id (e.g. "dock", "dock.below", or an extension widget id).
+	ID string
+	// Lines is PiG's fe.Lines snapshot.
+	Lines fe.Lines
+	// Cols and Rows are the pane's current cell dimensions (Rows is 0 when unknown).
+	Cols, Rows int
+}
+
+// DockLinesMapper maps a non-View fe.Lines widget in RegionDock to custom Tern
+// elements, or hides it. Return ok == false to keep pig-tern's built-in ANSI
+// lines rendering. Return ok == true with an empty slice to omit/hide the widget.
+type DockLinesMapper func(ctx DockLinesContext) ([]tern.Element, bool)
+
 // resolvedBrandName returns the effective product name.
 func (s *session) resolvedBrandName() string {
 	if s.brand != nil {
@@ -923,5 +968,67 @@ func (s *session) sendText(text string) {
 	s.mu.Unlock()
 	if ok && fn != nil {
 		fn(text)
+	}
+}
+
+// overlayContextLocked builds an OverlayContext for overlay id while s.mu is held.
+func (s *session) overlayContextLocked(id string, ov fe.Overlay) OverlayContext {
+	return OverlayContext{
+		ID:      id,
+		Overlay: ov,
+		Cols:    s.cols,
+		Rows:    s.rows,
+		Refresh: func() { s.refreshOverlay(id) },
+		Act:     func(kind fe.ActionKind, item, value string) { s.overlayAct(id, kind, item, value) },
+		Click:   func(row, col int) { s.overlayClick(id, row, col) },
+		Wheel:   func(delta, row, col int) { s.overlayWheel(id, delta, row, col) },
+		Send:    s.sendText,
+	}
+}
+
+// refreshOverlay rebuilds overlay id in Tern's layer and flushes a render.
+// Safe to call from any goroutine.
+func (s *session) refreshOverlay(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.fellBack {
+		return
+	}
+	for _, e := range s.overlays {
+		if e.id == id {
+			s.rebuild(e, e.node, true)
+			_ = s.flushLocked()
+			return
+		}
+	}
+}
+
+func (s *session) overlayAct(id string, kind fe.ActionKind, item, value string) {
+	s.mu.Lock()
+	ok := !s.closed && !s.fellBack
+	fn := s.env.Act
+	s.mu.Unlock()
+	if ok && fn != nil {
+		fn(fe.Action{Node: id, Kind: kind, Item: item, Value: value})
+	}
+}
+
+func (s *session) overlayClick(id string, row, col int) {
+	s.mu.Lock()
+	ok := !s.closed && !s.fellBack
+	fn := s.env.Click
+	s.mu.Unlock()
+	if ok && fn != nil {
+		fn(fe.Click{Node: id, Row: row, Column: col})
+	}
+}
+
+func (s *session) overlayWheel(id string, delta, row, col int) {
+	s.mu.Lock()
+	ok := !s.closed && !s.fellBack
+	fn := s.env.Wheel
+	s.mu.Unlock()
+	if ok && fn != nil {
+		fn(fe.Wheel{Node: id, Row: row, Column: col, Delta: delta})
 	}
 }

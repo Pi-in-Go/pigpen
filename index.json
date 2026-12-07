@@ -340,7 +340,7 @@
         "spec": "git:https://github.com/MichaelKinsy/pigpen.git",
         "url": "https://github.com/MichaelKinsy/pigpen/tree/main/piglets/oh-my-pig"
       },
-      "manifestSha256": "d9c3699ce3349d653d2ac5baf122b9d4e14bf987d801acc8cb5ee0204060f971",
+      "manifestSha256": "0d013245d67a82e686d8f44ee3145b58dcfaff105b0b5bbf87ec4b3a07c0748b",
       "releases": [],
       "notes": [
         "Not released yet: no signed Piglet Binary is published and no remote install command is offered. The source composition is in this repository; see RELEASE-BLOCKERS.md.",

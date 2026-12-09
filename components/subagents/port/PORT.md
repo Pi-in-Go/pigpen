@@ -58,6 +58,10 @@ takes what can be checked against the original by running it, and one execution 
   invented; the
   expand-key hint is the original's unconfigured wording; `Recent runs:` in the fleet text is a port addition (the port
   runs children in the foreground, so the inspector's "recent children and completed output/session paths" live there);
+  `includeProgress` reaches `status` as it reaches every action — the original's shared params schema accepts it (its
+  `schemas.ts`) and its `run-status.ts` reads nothing of it (only the execution path fills `details.progress`), so
+  status validates it with the run path's `includeProgress must be a boolean when provided.` and returns no progress,
+  exactly as the original does;
 - the runs' control: `async: true` detached runs and the `stop`, `interrupt`, `resume` and `steer` actions (`bg_wait`
   refused; the completion notification below is what wakes the session, so a wait call is not needed). A detached child
   lives in the registry and the views; its completion is delivered to the session as the original's `subagent-notify`
@@ -101,7 +105,16 @@ takes what can be checked against the original by running it, and one execution 
   session files in the parent's session directory (as pane children always did) so turns can continue. The port keeps
   the foreground default where the original defaults to async. `includeProgress` is honored: with it the result carries the
   run's full progress record (the original's AgentProgress) over the child's transcript and output; without it the result
-  stays compact.
+  stays compact. `stop` takes `message` and reads nothing of it: the original's shared params schema carries it on every
+  action and its `stopAsyncRun` takes no message, so stop ignores it and the port ignores it too — the key can never
+  surface the install refusal. `resume` also takes `cwd`, the original's request cwd (`resolveRequestedCwd` over the
+  call's directory — the original resolves it at dispatch, before the action runs; the port resolves it where it is
+  used): the effective cwd is `target.cwd ?? requestCwd` — the run's
+  recorded directory wins and is checked before the revival with the original's `validateResumeCwd` text
+  (`Async run '<id>' required cwd does not exist: <cwd>`, which turns a moved project into one clear line instead of a
+  child that cannot start), and the call's directory is the revived run's only when the run recorded none, preflighted
+  as any launch (`preflightLaunchCwd`). Checked by `TestResumeCwdIsTheOriginal`, `TestResumeCwdWhenTheRunRecordedNone`
+  and `TestPortedOptionsNeverTriggerTheInstallRefusal`.
 - the single run's launch options (`runopts.go`): `timeoutMs` / `maxRuntimeMs`, `checkpointBeforeDeadlineMs` and
   `output`, in the original's resolutions and texts — one positive integer no larger than 2147483647 for the deadline
   (the two aliases only when they agree) with its 30-minute single-agent default and its terminal

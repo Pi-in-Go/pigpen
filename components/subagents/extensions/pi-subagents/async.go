@@ -7,6 +7,7 @@ package pi_subagents
 
 import (
 	"fmt"
+	"os"
 	"regexp"
 	"strings"
 	"sync"
@@ -220,11 +221,16 @@ func steeringReceipt(message, receipt string) string {
 // The call's deadline options arm as at launch, but with no default: the original's resume path resolves no launch
 // timeout (it returns before resolveSingleAgentLaunchTimeout), so a resumed run without `timeoutMs` runs unbounded.
 // The revived run keeps the old run's output file — the original's foregroundContract?.output ??
-// recoveryDescriptor?.outputPath — so its answer persists where the original run's did.
-func resumeRun(old *runRecord, message string, timeoutMs, checkpointMs int) *runRecord {
+// recoveryDescriptor?.outputPath — so its answer persists where the original run's did. cwd is the effective cwd the
+// resume action resolved: the old run's recorded one, or the call's when it recorded none (the original's
+// effectiveCwd = target.cwd ?? requestCwd).
+func resumeRun(old *runRecord, message string, timeoutMs, checkpointMs int, cwd string) *runRecord {
 	base, dir, id := old.getLaunch()
 	req := continuationRequest(base, message)
-	run := fleet.beginRun("single", old.name, message, old.cwd)
+	if cwd != old.cwd {
+		req.Cwd = cwd // only ever fills the empty case: a run that recorded a cwd keeps launching there
+	}
+	run := fleet.beginRun("single", old.name, message, cwd)
 	run.setResumedFrom(old.id)
 	run.setLaunch(req, dir, id)
 	run.setLaunchOptions(timeoutMs, checkpointMs, old.outputFile())
@@ -281,7 +287,10 @@ func controlTarget(params map[string]any, action string) (*runRecord, string) {
 
 func init() {
 	// The control actions (the original's run-status and control channels). Each one refuses what it cannot run.
-	registerAction("stop", []string{"id", "runId"}, func(_ sdk.Context, params map[string]any) (any, error) {
+	// `message` is accepted and read by nothing: the original's shared params schema carries it on every action (its
+	// schemas.ts describes it as resume/steer guidance) and its stopAsyncRun takes no message — stop ignores it, so the
+	// port ignores it too, and the key never falls through to the install refusal.
+	registerAction("stop", []string{"id", "runId", "message"}, func(_ sdk.Context, params map[string]any) (any, error) {
 		run, msg := controlTarget(params, "stop")
 		if msg != "" {
 			return nil, sdk.NewToolError(msg)
@@ -321,7 +330,7 @@ func init() {
 		}
 		return controlOK(receipt), nil
 	})
-	registerAction("resume", []string{"id", "runId", "message", "task", "timeoutMs", "maxRuntimeMs", "checkpointBeforeDeadlineMs", "model"}, func(_ sdk.Context, params map[string]any) (any, error) {
+	registerAction("resume", []string{"id", "runId", "message", "task", "timeoutMs", "maxRuntimeMs", "checkpointBeforeDeadlineMs", "model", "cwd"}, func(ctx sdk.Context, params map[string]any) (any, error) {
 		// the original's order in resumeAsyncRun: the follow-up, then the deadline, then the model refusal, and only
 		// then the run it resumes — its own test resumes a missing id with an over-long timeout and expects the
 		// timeout error, so every input is read before the target is looked up.
@@ -370,7 +379,23 @@ func init() {
 			// pane children and in-memory runs carry none
 			return nil, sdk.NewToolError(fmt.Sprintf("Run '%s' has no child session file to resume.", run.id))
 		}
-		next := resumeRun(run, jsTrim(message), timeoutMs, checkpointMs)
+		// The effective cwd (the original's effectiveCwd = target.cwd ?? requestCwd): the run's recorded cwd wins and is
+		// checked before the revival (its validateResumeCwd, with its text — the same check that turns a moved project
+		// into one clear line instead of a child that cannot start); the call's `cwd` is the revived run's only when the
+		// run recorded none, and then preflighted as any launch (its preflightLaunchCwd).
+		effective := run.cwd
+		if effective != "" {
+			if st, err := os.Stat(effective); err != nil || !st.IsDir() {
+				return nil, sdk.NewToolError(fmt.Sprintf("Async run '%s' required cwd does not exist: %s", run.id, effective))
+			}
+		} else if requested, _ := params["cwd"].(string); requested != "" {
+			cwd, err := resolveRunCwd(ctx.Cwd(), requested)
+			if err != nil {
+				return nil, sdk.NewToolError(err.Error())
+			}
+			effective = cwd
+		}
+		next := resumeRun(run, jsTrim(message), timeoutMs, checkpointMs, effective)
 		if outputMode != "" {
 			next.setOutputMode(outputMode)
 		}

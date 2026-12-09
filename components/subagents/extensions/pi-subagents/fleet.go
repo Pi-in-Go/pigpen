@@ -1204,7 +1204,13 @@ func sortedIDs(runs []*runRecord) []string {
 
 func init() {
 	// `subagent({ action: "status" })` is the views' text surface; the original's run-status.ts serves it.
-	registerAction("status", []string{"id", "runId", "view", "index", "lines"}, func(_ sdk.Context, params map[string]any) (any, error) {
+	// `includeProgress` reaches status as it reaches every action: the original's shared params schema accepts it
+	// (its schemas.ts) and its run-status.ts reads nothing of it — only the execution path fills details.progress
+	// (subagent-executor.ts). Status validates it as the run path does and returns no progress, as the original does.
+	registerAction("status", []string{"id", "runId", "view", "index", "lines", "includeProgress"}, func(_ sdk.Context, params map[string]any) (any, error) {
+		if _, msg := includeProgressParam(params); msg != "" {
+			return nil, sdk.NewToolError(msg)
+		}
 		text, mode, errMsg := statusView(params)
 		if errMsg != "" {
 			return nil, sdk.NewToolError(errMsg)

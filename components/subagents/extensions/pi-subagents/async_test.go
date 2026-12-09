@@ -4,6 +4,7 @@ package pi_subagents
 // steer and resume drive, and the actions' texts (the original's, where it has them).
 
 import (
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -388,7 +389,8 @@ func TestInterruptAndResume(t *testing.T) {
 	fleet.reset()
 	t.Cleanup(fleet.reset)
 	blockingRunner(t)
-	run := startAsyncRun("/work", &AgentConfig{Name: "scout"}, "t", "")
+	// resume stats the run's recorded cwd (the original's validateResumeCwd), so the fixture records one that exists
+	run := startAsyncRun(tmp(t), &AgentConfig{Name: "scout"}, "t", "")
 	waitState(t, run, stateRunning)
 
 	out, err := actions["interrupt"].run(sdkContext(), map[string]any{"id": run.id})
@@ -446,7 +448,7 @@ func TestResumeArmsTheCallDeadline(t *testing.T) {
 	// four sources, each interrupted to resumable before the children start answering
 	sources := make([]*runRecord, 4)
 	for i := range sources {
-		sources[i] = startAsyncRun("/work", &AgentConfig{Name: "scout"}, "t", "")
+		sources[i] = startAsyncRun(tmp(t), &AgentConfig{Name: "scout"}, "t", "")
 		waitState(t, sources[i], stateRunning)
 		sources[i].terminate(statePaused)
 		waitState(t, sources[i], statePaused)
@@ -480,6 +482,45 @@ func TestResumeArmsTheCallDeadline(t *testing.T) {
 	next = resumedOf(t, sources[3])
 	eq(t, next.task, "from task", "task is the follow-up turn")
 	waitState(t, next, stateComplete)
+}
+
+// TestResumeCwdIsTheOriginal covers resume's `cwd` against the original's resumeAsyncRun: the effective cwd is
+// target.cwd ?? requestCwd — the run's recorded cwd wins over the call's and is checked before the revival (its
+// validateResumeCwd, whose text names the directory that is gone). The other half, a run that recorded none, is
+// TestResumeCwdWhenTheRunRecordedNone.
+func TestResumeCwdIsTheOriginal(t *testing.T) {
+	fleet.reset()
+	t.Cleanup(fleet.reset)
+	blockingRunner(t)
+	recorded := tmp(t)
+	asked := tmp(t)
+
+	run := startAsyncRun(recorded, &AgentConfig{Name: "scout"}, "t", "")
+	waitState(t, run, stateRunning)
+	run.terminate(statePaused)
+	waitState(t, run, statePaused)
+
+	// a recorded cwd that has moved away: refused with the original's text, never launched into a dead directory
+	gone := filepath.Join(tmp(t), "moved-away")
+	moved := startAsyncRun(gone, &AgentConfig{Name: "scout"}, "t", "")
+	waitState(t, moved, stateRunning)
+	moved.terminate(statePaused)
+	waitState(t, moved, statePaused)
+
+	answerRunner(t, "ok")
+
+	// the run's recorded cwd is the revived run's: the call's is not (the original's target.cwd ?? requestCwd)
+	_, err := actions["resume"].run(sdkContext(), map[string]any{"id": run.id, "message": "go on", "cwd": asked})
+	eq(t, err, nil, "resume with a cwd")
+	next := resumedOf(t, run)
+	eq(t, next.cwd, recorded, "the recorded cwd is the revived run's")
+	eq(t, next.childReq.Cwd, recorded, "the revived child launches there")
+	waitState(t, next, stateComplete)
+
+	_, err = actions["resume"].run(sdkContext(), map[string]any{"id": moved.id, "message": "go on"})
+	if err == nil || !strings.Contains(err.Error(), "Async run '"+moved.id+"' required cwd does not exist: "+gone) {
+		t.Errorf("resume with a vanished recorded cwd: %v", err)
+	}
 }
 
 // resumedOf is the follow-up run a resume of old created.

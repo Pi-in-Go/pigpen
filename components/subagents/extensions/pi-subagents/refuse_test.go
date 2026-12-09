@@ -89,6 +89,32 @@ func TestPortedOptionsNeverTriggerTheInstallRefusal(t *testing.T) {
 	if strings.Contains(failure, "Install the original extension") {
 		t.Errorf("a ported option refused with the install message: %s", failure)
 	}
+	// the three options the bridge parent session was refused on: status + includeProgress, stop + message and
+	// resume + cwd are ported, so none may surface the install message — and each still reaches its action
+	_, failure = h.Tool("subagent", map[string]any{"action": "status", "id": "missing-run", "includeProgress": true})
+	if strings.Contains(failure, "Install the original extension") {
+		t.Errorf("status + includeProgress refused with the install message: %s", failure)
+	}
+	if !strings.Contains(failure, "was not found") {
+		t.Errorf("status still resolves its target: %s", failure)
+	}
+	_, failure = h.Tool("subagent", map[string]any{"action": "stop", "id": "missing-run", "message": "stop for project relocation"})
+	if strings.Contains(failure, "Install the original extension") {
+		t.Errorf("stop + message refused with the install message: %s", failure)
+	}
+	if !strings.Contains(failure, "was not found") {
+		t.Errorf("stop still resolves its target: %s", failure)
+	}
+	_, failure = h.Tool("subagent", map[string]any{"action": "resume", "id": "missing-run", "message": "go", "cwd": "."})
+	if strings.Contains(failure, "Install the original extension") {
+		t.Errorf("resume + cwd refused with the install message: %s", failure)
+	}
+	if !strings.Contains(failure, "was not found") {
+		t.Errorf("resume still resolves its target: %s", failure)
+	}
+	// status validates includeProgress exactly as the run path does (the original has one params schema for every action)
+	_, failure = h.Tool("subagent", map[string]any{"action": "status", "includeProgress": "yes"})
+	eq(t, failure, "includeProgress must be a boolean when provided.", "status validates includeProgress")
 	eq(t, len(*calls), 0, "no child started")
 }
 

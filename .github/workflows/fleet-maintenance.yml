@@ -16,17 +16,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Read the pinned PiG toolchain
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          pin=scripts/pig-requirement.json
-          mkdir .pig-src
-          gh api "repos/$(jq -r .release.repository "$pin")/contents/.go-version?ref=$(jq -r .release.commit "$pin")" \
-            -H 'Accept: application/vnd.github.raw+json' > .pig-src/.go-version
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
         with:
-          go-version-file: .pig-src/.go-version
+          go-version-file: .go-version
           cache-dependency-path: components/pig-porter/extensions/pig-porter/go.sum
       - name: Build and check Porter
         working-directory: components/pig-porter/extensions/pig-porter

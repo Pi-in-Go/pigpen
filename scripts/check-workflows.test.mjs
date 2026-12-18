@@ -336,11 +336,12 @@ jobs:
       - uses: actions/setup-go@${sha} # v6
         with: ${withs}
 `;
-  it("accepts a setup-go that reads PiG's .go-version", () => {
-    assert.deepEqual(goToolchainProblems('ci.yml', workflow('{ go-version-file: .pig-src/.go-version }')), []);
+  it("requires Pigpen's own toolchain pin, not the SDK checkout's version", () => {
+    assert.deepEqual(goToolchainProblems('ci.yml', workflow('{ go-version-file: .go-version }')), []);
+    assert.match(goToolchainProblems('ci.yml', workflow('{ go-version-file: .pig-src/.go-version }')).join('\n'), /not \.go-version/);
   });
   it('refuses a go.mod floor, a literal go-version and no version input', () => {
-    assert.match(goToolchainProblems('ci.yml', workflow('{ go-version-file: .pig-src/go.mod }')).join('\n'), /not \.pig-src\/\.go-version/);
+    assert.match(goToolchainProblems('ci.yml', workflow('{ go-version-file: .pig-src/go.mod }')).join('\n'), /not \.go-version/);
     assert.match(goToolchainProblems('ci.yml', workflow("{ go-version: '1.27.2' }")).join('\n'), /literal go-version/);
     assert.match(goToolchainProblems('ci.yml', workflow('{ cache: false }')).join('\n'), /unset/);
   });

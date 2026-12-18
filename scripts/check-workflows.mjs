@@ -12,7 +12,7 @@
 // runner (scripts/runners.mjs), so the pin and the target list each have one source. Any other workflow that checks out
 // PiG must use the same pin.
 //
-// Every actions/setup-go step must read the .go-version of the PiG checkout (goToolchainProblems), never a go.mod floor.
+// Every actions/setup-go step must read Pigpen’s .go-version (goToolchainProblems), never a go.mod floor.
 //
 // This checks hardening and drift, not behaviour: what the workflow does is shown by running it.
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
@@ -70,14 +70,9 @@ export function hardeningProblems(name, text) {
   return problems;
 }
 
-/** The one place a workflow reads its Go release: the .go-version of the PiG checkout it builds with. */
-export const GO_VERSION_FILE = '.pig-src/.go-version';
+// Pin security patch releases independently of the PiG SDK, but use one toolchain for scans, builds and releases.
+export const GO_VERSION_FILE = '.go-version';
 
-/**
- * Every actions/setup-go step reads GO_VERSION_FILE. A go.mod (or go.work) names only the language floor, which can be years behind
- * the patched toolchain, and a literal go-version would be a second pin. PiG's .go-version is its one Go pin (its go.mod toolchain
- * line equals it), so Pigpen builds with exactly the toolchain PiG builds with.
- */
 export function goToolchainProblems(name, text) {
   const problems = [];
   const workflow = parse(text) ?? {};
@@ -468,6 +463,8 @@ async function main() {
   const root = fileURLToPath(new URL('../', import.meta.url));
   const { readManifests } = await import('./generate-index.mjs');
   const { runners } = await import('./runners.mjs');
+  const version = readFileSync(join(root, GO_VERSION_FILE), 'utf8').trim();
+  if (!/^1\.\d+\.\d+$/.test(version)) throw new Error(GO_VERSION_FILE + ': expected an exact Go patch version');
   const dir = join(root, '.github/workflows');
   const problems = [];
   const parsed = {};

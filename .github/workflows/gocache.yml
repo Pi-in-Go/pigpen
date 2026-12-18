@@ -10,6 +10,7 @@ on:
   push:
     branches: [main]
     paths:
+      - .go-version
       - scripts/pig-requirement.json
       - .github/workflows/gocache.yml
   workflow_dispatch:
@@ -35,6 +36,12 @@ jobs:
       - name: Keep checked-out line endings
         shell: bash
         run: git config --global core.autocrlf false
+      - name: Check out the Pigpen Go pin
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          sparse-checkout: .go-version
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - name: Check out PiG
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -44,7 +51,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
-          go-version-file: .pig-src/.go-version
+          go-version-file: .go-version
           cache: false
       - name: Locate the Go build cache
         id: gocache
@@ -56,7 +63,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.gocache.outputs.dir }}
-          key: gocache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.pig-src/go.sum') }}-${{ env.PIG_COMMIT }}
+          key: gocache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.go-version') }}-${{ hashFiles('.pig-src/go.sum') }}-${{ env.PIG_COMMIT }}
       - name: Compile PiG into the cache
         shell: bash
         run: go -C .pig-src build -trimpath -o "$RUNNER_TEMP/pig" ./cmd/pig

@@ -79,7 +79,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
-          go-version-file: .pig-src/.go-version
+          go-version-file: .go-version
           cache-dependency-path: '**/go.sum'
       - name: go build and go vet every module for android/arm64 with cgo off
         env:
@@ -118,7 +118,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
-          go-version-file: .pig-src/.go-version
+          go-version-file: .go-version
           cache-dependency-path: .pig-src/go.sum
       # Restore only. gocache.yml saves this cache on main: a cache saved by a tag run is visible only to that tag, so a
       # release could never restore it, and the signing job must not write the cache it builds from.
@@ -131,9 +131,9 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.gocache.outputs.dir }}
-          key: gocache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.pig-src/go.sum') }}-${{ env.PIG_COMMIT }}
+          key: gocache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.go-version') }}-${{ hashFiles('.pig-src/go.sum') }}-${{ env.PIG_COMMIT }}
           restore-keys: |
-            gocache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.pig-src/go.sum') }}-
+            gocache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.go-version') }}-${{ hashFiles('.pig-src/go.sum') }}-
       - name: Say what the cache did
         shell: bash
         run: echo "Go build cache exact hit ${{ steps.cache.outputs.cache-hit }}, matched ${{ steps.cache.outputs.cache-matched-key }}" >> "$GITHUB_STEP_SUMMARY"
@@ -215,7 +215,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
-          go-version-file: .pig-src/.go-version
+          go-version-file: .go-version
           cache-dependency-path: .pig-src/go.sum
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:

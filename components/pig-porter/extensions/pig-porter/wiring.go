@@ -53,6 +53,8 @@ func DefaultDeps(ternBin string) runner.RunnerDeps {
 				PredictionReply: cfg.PredictionReply,
 				ParentMarker:    cfg.ParentMarker,
 				ModelID:         cfg.Model.ID,
+				CaptureFlow:     runner.CaptureFlowVars,
+				ExpandFlow:      runner.ExpandFlowVars,
 			})
 			if err != nil {
 				return nil, err
@@ -179,6 +181,14 @@ func (m *mockLLMAdapter) WaitForTurns(target int, timeout time.Duration) error {
 	return m.srv.WaitForTurns(target, timeout)
 }
 
+func (m *mockLLMAdapter) FlowVars() map[string]string {
+	return m.srv.FlowVars()
+}
+
+func (m *mockLLMAdapter) FlowErrors() []string {
+	return m.srv.FlowErrors()
+}
+
 func (m *mockLLMAdapter) Close() error {
 	return m.srv.Close()
 }
@@ -188,6 +198,13 @@ func VerifySuite(ctx context.Context, suitePath string, opts runner.RunOptions, 
 	suite, err := spec.LoadSuite(suitePath)
 	if err != nil {
 		return nil, err
+	}
+	if opts.SuitePath == "" {
+		if abs, aerr := filepath.Abs(suitePath); aerr == nil {
+			opts.SuitePath = abs
+		} else {
+			opts.SuitePath = suitePath
+		}
 	}
 	if opts.Binary == "" && suite.Binary == "" {
 		if envBin := os.Getenv("PORTER_BIN"); envBin != "" {

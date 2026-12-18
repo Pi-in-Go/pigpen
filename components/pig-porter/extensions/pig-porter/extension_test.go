@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -16,6 +17,10 @@ func TestExtensionRegistersPorterTools(t *testing.T) {
 	ext := Extension()
 	if ext == nil {
 		t.Fatal("Extension() returned nil")
+	}
+	v := reflect.ValueOf(ext).Elem().FieldByName("tools")
+	if v.IsValid() && v.Len() != 9 {
+		t.Fatalf("expected 9 registered extension tools, got %d", v.Len())
 	}
 	deps := DefaultDeps("")
 	if deps.NewSandbox == nil || deps.NewMockLLM == nil || deps.VerifyAllowlist == nil || deps.NewTernDriver == nil || deps.ReapTagged == nil {

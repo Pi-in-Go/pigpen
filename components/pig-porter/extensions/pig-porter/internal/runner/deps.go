@@ -71,6 +71,14 @@ type MockLLM interface {
 	Close() error
 }
 
+// FlowAwareMockLLM is an optional extension of MockLLM exposing captured
+// flow variables and flow capture/substitution errors.
+type FlowAwareMockLLM interface {
+	MockLLM
+	FlowVars() map[string]string
+	FlowErrors() []string
+}
+
 // AllowlistVerifier optionally verifies citation references for a suite's allowlist file.
 type AllowlistVerifier func(allowlistPath, repoRoot string) ([]string, error)
 

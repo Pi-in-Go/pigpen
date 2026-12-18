@@ -1,0 +1,372 @@
+package gates
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestCheckErrorPaths_PanicsDiscardedErrorsAndExemptions(t *testing.T) {
+	dir := t.TempDir()
+	src := `package sample
+
+import (
+	"encoding/json"
+	"io"
+	"os"
+	"strconv"
+)
+
+func Bad(r io.Reader) {
+	_ = os.WriteFile("a.txt", []byte("hi"), 0o644)
+	_ = os.MkdirAll("sub", 0o755)
+	_ = os.Rename("a.txt", "b.txt")
+	var obj map[string]any
+	_ = json.Unmarshal([]byte("{}"), &obj)
+	_, _ = strconv.Atoi("42")
+	_ = os.Remove("b.txt")
+	panic("boom")
+}
+
+func Excused(f *os.File) {
+	defer f.Close()
+	// best-effort cleanup of temp file
+	_ = os.Remove("tmp.txt")
+	// INFALLIBLE: static schema is validated by unit tests
+	panic("invariant violated")
+}
+
+func Handled() error {
+	if err := os.WriteFile("ok.txt", []byte("ok"), 0o644); err != nil {
+		return err
+	}
+	return nil
+}
+`
+	if err := os.WriteFile(filepath.Join(dir, "sample.go"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Test files must be ignored by CheckErrorPaths.
+	if err := os.WriteFile(filepath.Join(dir, "sample_test.go"), []byte("package sample\nfunc helper() { panic(\"test only\") }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rep, err := CheckErrorPaths(dir, ErrorPathGateOptions{})
+	if err != nil {
+		t.Fatalf("CheckErrorPaths: %v", err)
+	}
+	if rep.OK() {
+		t.Fatalf("expected CheckErrorPaths to fail on Bad()")
+	}
+	// Expect 7 findings in Bad(): WriteFile, MkdirAll, Rename, Unmarshal, Atoi, Remove, panic
+	if len(rep.Findings) != 7 {
+		t.Fatalf("expected 7 findings, got %d: %+v", len(rep.Findings), rep.Findings)
+	}
+	if rep.Excused != 2 {
+		t.Fatalf("expected 2 excused sites (best-effort Remove + INFALLIBLE panic), got %d", rep.Excused)
+	}
+
+	// IgnoreBestEffort skips os.Remove in Bad(), leaving 6 findings.
+	repIgnore, err := CheckErrorPaths(dir, ErrorPathGateOptions{IgnoreBestEffort: true})
+	if err != nil {
+		t.Fatalf("CheckErrorPaths IgnoreBestEffort: %v", err)
+	}
+	if len(repIgnore.Findings) != 6 {
+		t.Fatalf("expected 6 findings with IgnoreBestEffort=true, got %d: %+v", len(repIgnore.Findings), repIgnore.Findings)
+	}
+}
+
+func TestCheckErrorPaths_ExcludeDirsAndStaticGatesWiring(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(dir, "ignored"), 0o755)
+	_ = os.WriteFile(filepath.Join(dir, "ignored", "bad.go"), []byte("package ignored\nfunc F() { panic(\"x\") }\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "ok.go"), []byte("package ok\nfunc Clean() int { return 1 }\n"), 0o644)
+
+	repExcl, err := CheckErrorPaths(dir, ErrorPathGateOptions{ExcludeDirs: []string{"ignored"}})
+	if err != nil || !repExcl.OK() {
+		t.Fatalf("expected clean report when ignored dir excluded, err=%v rep=%+v", err, repExcl)
+	}
+
+	// Verify CheckStaticGates populates ErrorPaths and honors FailOnErrorPaths.
+	sgDefault, err := CheckStaticGates(dir, StaticGateOptions{})
+	if err != nil || !sgDefault.OK() {
+		t.Fatalf("expected default CheckStaticGates OK, err=%v rep=%+v", err, sgDefault)
+	}
+	if sgDefault.ErrorPaths == nil || len(sgDefault.ErrorPaths.Findings) != 1 {
+		t.Fatalf("expected StaticGateReport.ErrorPaths to capture 1 unguarded panic, got %+v", sgDefault.ErrorPaths)
+	}
+
+	sgStrict, err := CheckStaticGates(dir, StaticGateOptions{FailOnErrorPaths: true})
+	if err != nil || sgStrict.OK() {
+		t.Fatalf("expected FailOnErrorPaths=true to fail static gates, err=%v rep=%+v", err, sgStrict)
+	}
+}
+
+func TestCheckErrorPaths_SixOhmyGORulesAndExclusions(t *testing.T) {
+	dir := t.TempDir()
+
+	badSrc := `package rules
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"sync"
+	"time"
+)
+
+type Guarded struct {
+	mu sync.Mutex
+}
+
+func (g Guarded) ValueReceiverMethod() {}
+
+func DeferInLoop(paths []string) {
+	for _, p := range paths {
+		f, err := os.Open(p)
+		if err == nil {
+			defer f.Close()
+		}
+	}
+}
+
+func MutexCopyParam(mu sync.Mutex) {
+	mu.Lock()
+	mu.Unlock()
+}
+
+func MutexCopyLocal() {
+	var wg sync.WaitGroup
+	takeWG := func(w sync.WaitGroup) { _ = w }
+	takeWG(wg)
+}
+
+func TimeAfterLeak(ch <-chan int) {
+	for {
+		select {
+		case <-ch:
+			return
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+func GoroutineLeak() {
+	go func() {
+		for {
+			_ = 1
+		}
+	}()
+}
+
+func CtxBg(ctx context.Context) error {
+	_ = ctx
+	bg := context.Background()
+	_ = bg
+	td := context.TODO()
+	_ = td
+	return nil
+}
+
+func ErrorfNoWrap(err error) error {
+	return fmt.Errorf("failed step: %v", err)
+}
+
+func ErrorfNoWrapNamed(readErr error) error {
+	return fmt.Errorf("read failed: %s", readErr)
+}
+
+func ExcusedRules(ctx context.Context, paths []string) {
+	_ = ctx
+	for _, p := range paths {
+		// INFALLIBLE: bounded 1-element slice
+		defer func(s string) { _ = s }(p)
+	}
+	// best-effort: background metrics flush outlives caller ctx
+	_ = context.Background()
+	go func() {
+		// INFALLIBLE: process-lifetime daemon loop
+		for {
+			_ = 1
+		}
+	}()
+}
+`
+	if err := os.WriteFile(filepath.Join(dir, "rules.go"), []byte(badSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Generated file, vendor/, testdata/, and *_test.go must all be excluded.
+	genSrc := "// Code generated by tool. DO NOT EDIT.\n\npackage rules\nimport \"sync\"\nfunc GenBad(m sync.Mutex) { _ = m }\n"
+	_ = os.WriteFile(filepath.Join(dir, "gen_code.go"), []byte(genSrc), 0o644)
+	_ = os.MkdirAll(filepath.Join(dir, "vendor", "pkg"), 0o755)
+	_ = os.WriteFile(filepath.Join(dir, "vendor", "pkg", "v.go"), []byte("package pkg\nimport \"sync\"\nfunc V(m sync.Mutex) {}\n"), 0o644)
+	_ = os.MkdirAll(filepath.Join(dir, "testdata"), 0o755)
+	_ = os.WriteFile(filepath.Join(dir, "testdata", "td.go"), []byte("package td\nimport \"sync\"\nfunc TD(m sync.Mutex) {}\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "rules_test.go"), []byte("package rules\nimport \"sync\"\nfunc TestHelper(m sync.Mutex) {}\n"), 0o644)
+
+	// Clean Go idioms must NOT trigger false positives.
+	cleanSrc := `package rules
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"sync"
+	"time"
+)
+
+func CleanDeferInClosure(items []string) {
+	for _, s := range items {
+		func() {
+			defer func() { _ = s }()
+		}()
+	}
+}
+
+func CleanDeferEarlyReturnLookup(paths []string) error {
+	for _, p := range paths {
+		if p == "" {
+			continue
+		}
+		f, err := os.Open(p)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		return nil
+	}
+	return nil
+}
+
+func CleanMutexPtr(mu *sync.Mutex, wg *sync.WaitGroup) {
+	mu.Lock()
+	defer mu.Unlock()
+	wg.Done()
+}
+
+func CleanGoroutines(stop <-chan struct{}) {
+	go func() {
+		t := time.NewTicker(time.Millisecond)
+		defer t.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-t.C:
+			}
+		}
+	}()
+	go func() {
+		for {
+			if false {
+				os.Exit(1)
+			}
+			break
+		}
+	}()
+}
+
+func CleanCtxNoParam() context.Context {
+	return context.Background()
+}
+
+func CleanErrorfWrap(err error, name string) error {
+	if err != nil {
+		return fmt.Errorf("wrap %s: %w", name, err)
+	}
+	return fmt.Errorf("missing %s", name)
+}
+`
+	if err := os.WriteFile(filepath.Join(dir, "clean.go"), []byte(cleanSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rep, err := CheckErrorPaths(dir, ErrorPathGateOptions{})
+	if err != nil {
+		t.Fatalf("CheckErrorPaths: %v", err)
+	}
+	if rep.FilesScanned != 2 {
+		t.Fatalf("expected 2 non-generated production files scanned (rules.go + clean.go), got %d", rep.FilesScanned)
+	}
+	if rep.Excused != 3 {
+		t.Fatalf("expected 3 excused sites, got %d (findings=%+v)", rep.Excused, rep.Findings)
+	}
+
+	counts := make(map[string]int)
+	for _, f := range rep.Findings {
+		if f.File != "rules.go" {
+			t.Errorf("unexpected finding in %s: %+v", f.File, f)
+		}
+		counts[f.Code]++
+	}
+	wantCodes := map[string]int{
+		"DEFER_IN_LOOP":      1,
+		"MUTEX_COPY":         4, // Guarded.ValueReceiverMethod, MutexCopyParam, takeWG param, takeWG(wg) call
+		"TIME_AFTER_IN_LOOP": 1,
+		"GOROUTINE_NO_STOP":  1,
+		"CTX_BACKGROUND":     2, // Background + TODO
+		"ERRORF_NO_WRAP":     2, // err + readErr
+	}
+	for code, want := range wantCodes {
+		if counts[code] != want {
+			t.Errorf("rule %s: got %d finding(s), want %d (all=%+v)", code, counts[code], want, rep.Findings)
+		}
+	}
+
+	// CheckStaticGates blocks by default on DEFER_IN_LOOP and MUTEX_COPY.
+	sg, err := CheckStaticGates(dir, StaticGateOptions{})
+	if err != nil {
+		t.Fatalf("CheckStaticGates: %v", err)
+	}
+	if sg.OK() {
+		t.Fatalf("expected CheckStaticGates to fail on DEFER_IN_LOOP/MUTEX_COPY")
+	}
+	if len(sg.Warnings) != 6 {
+		t.Fatalf("expected 6 warn-level findings surfaced in StaticGateReport.Warnings, got %d: %+v", len(sg.Warnings), sg.Warnings)
+	}
+
+	// Warn-only directory passes CheckErrorPaths/CheckStaticGates in default mode and fails in Strict mode.
+	warnDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(warnDir, "warn.go"), []byte(`package w
+import ("context"; "fmt")
+func W(ctx context.Context, err error) error {
+	_ = ctx
+	_ = context.Background()
+	return fmt.Errorf("bad: %v", err)
+}
+`), 0o644)
+	epDefault, _ := CheckErrorPaths(warnDir, ErrorPathGateOptions{})
+	if !epDefault.OK() || epDefault.WarnCount() != 2 {
+		t.Fatalf("expected warn-only repo to pass non-strict CheckErrorPaths with 2 warns, got ok=%v warns=%d", epDefault.OK(), epDefault.WarnCount())
+	}
+	epStrict, _ := CheckErrorPaths(warnDir, ErrorPathGateOptions{Strict: true})
+	if epStrict.OK() {
+		t.Fatalf("expected Strict=true CheckErrorPaths to fail on warn-level findings")
+	}
+	sgNonStrict, _ := CheckStaticGates(warnDir, StaticGateOptions{})
+	if !sgNonStrict.OK() || len(sgNonStrict.Warnings) != 2 {
+		t.Fatalf("expected non-strict CheckStaticGates OK with 2 warnings, got ok=%v warns=%d", sgNonStrict.OK(), len(sgNonStrict.Warnings))
+	}
+	sgStrictWarn, _ := CheckStaticGates(warnDir, StaticGateOptions{Strict: true})
+	if sgStrictWarn.OK() || len(sgStrictWarn.Findings) != 2 {
+		t.Fatalf("expected Strict=true CheckStaticGates to fail with 2 findings, got ok=%v findings=%+v", sgStrictWarn.OK(), sgStrictWarn.Findings)
+	}
+}
+
+func TestCheckStaticGates_ZeroFilesScannedGuard(t *testing.T) {
+	emptyDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(emptyDir, "README.md"), []byte("no go files\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(emptyDir, "only_test.go"), []byte("package p\nimport \"testing\"\nfunc TestX(t *testing.T) {}\n"), 0o644)
+
+	rep, err := CheckStaticGates(emptyDir, StaticGateOptions{})
+	if err != nil {
+		t.Fatalf("CheckStaticGates: %v", err)
+	}
+	if rep.OK() || rep.FilesScanned != 0 {
+		t.Fatalf("expected NO_GO_FILES_SCANNED failure when 0 production Go files exist, got %+v", rep)
+	}
+	if len(rep.Findings) != 1 || rep.Findings[0].Code != "NO_GO_FILES_SCANNED" {
+		t.Fatalf("expected NO_GO_FILES_SCANNED finding, got %+v", rep.Findings)
+	}
+}

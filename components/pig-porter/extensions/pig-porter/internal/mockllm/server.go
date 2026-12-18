@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"slices"
@@ -27,21 +28,43 @@ type Config struct {
 	// ChildTurns is configured).
 	ParentMarker string
 	ModelID      string
+	// CaptureFlow optionally extracts flow variables from tool results after a turn with FlowCapture.
+	CaptureFlow func(capture map[string]string, toolResults []string, vars map[string]string) error
+	// ExpandFlow optionally substitutes `{{varName}}` placeholders in tool call arguments.
+	ExpandFlow func(args map[string]any, vars map[string]string) (map[string]any, error)
+}
+
+// RecordedTool captures one tool definition advertised in an LLM request.
+type RecordedTool struct {
+	Type        string         `json:"type,omitempty"`
+	Name        string         `json:"name"`
+	Description string         `json:"description,omitempty"`
+	Parameters  map[string]any `json:"parameters,omitempty"`
+}
+
+// RecordedToolResult captures one tool-result item observed in an LLM request.
+type RecordedToolResult struct {
+	CallID  string `json:"callId,omitempty"`
+	Tool    string `json:"tool,omitempty"`
+	Content string `json:"content"`
+	IsError bool   `json:"isError,omitempty"`
 }
 
 // RecordedRequest captures metadata and raw JSON body for every incoming LLM request.
 type RecordedRequest struct {
-	Path          string    `json:"path"`
-	Role          string    `json:"role"` // "parent", "child", or "prediction"
-	RawBody       string    `json:"rawBody"`
-	ToolNames     []string  `json:"toolNames"`
-	SystemPrompt  string    `json:"systemPrompt"`
-	MessagesCount int       `json:"messagesCount"`
-	Timestamp     time.Time `json:"timestamp"`
+	Path          string               `json:"path"`
+	Role          string               `json:"role"` // "parent", "child", or "prediction"
+	RawBody       string               `json:"rawBody"`
+	ToolNames     []string             `json:"toolNames"`
+	Tools         []RecordedTool       `json:"tools,omitempty"`
+	ToolResults   []RecordedToolResult `json:"toolResults,omitempty"`
+	SystemPrompt  string               `json:"systemPrompt"`
+	MessagesCount int                  `json:"messagesCount"`
+	Timestamp     time.Time            `json:"timestamp"`
 }
 
-// Server is a loopback HTTP server implementing both OpenAI Chat Completions
-// and Anthropic Messages APIs (streaming SSE and non-streaming JSON).
+// Server is a loopback HTTP server implementing OpenAI Chat Completions,
+// OpenAI Responses API, and Anthropic Messages APIs (streaming SSE and non-streaming JSON).
 type Server struct {
 	mu      sync.Mutex
 	cond    *sync.Cond
@@ -51,14 +74,18 @@ type Server struct {
 	baseURL string
 	closed  bool
 
-	parentIdx     int
-	childIdx      int
-	callCounter   int
-	completed     int
-	inFlight      int
-	requests      []RecordedRequest
-	parentTools   []string
-	parentSysHash string
+	parentIdx      int
+	childIdx       int
+	callCounter    int
+	completed      int
+	inFlight       int
+	requests       []RecordedRequest
+	parentTools    []string
+	parentSysHash  string
+	flowVars       map[string]string
+	flowErrors     []string
+	pendingCapture map[string]string
+	pendingCallIDs map[string]bool
 }
 
 // NewServer starts a loopback mock LLM server on 127.0.0.1:0.
@@ -71,9 +98,10 @@ func NewServer(cfg Config) (*Server, error) {
 		return nil, fmt.Errorf("listen mockllm: %w", err)
 	}
 	s := &Server{
-		cfg:     cloneConfig(cfg),
-		ln:      ln,
-		baseURL: "http://" + ln.Addr().String(),
+		cfg:      cloneConfig(cfg),
+		ln:       ln,
+		baseURL:  "http://" + ln.Addr().String(),
+		flowVars: make(map[string]string),
 	}
 	s.cond = sync.NewCond(&s.mu)
 	s.srv = &http.Server{
@@ -191,9 +219,25 @@ func (s *Server) Snapshot() []RecordedRequest {
 	out := make([]RecordedRequest, len(s.requests))
 	for i, r := range s.requests {
 		r.ToolNames = slices.Clone(r.ToolNames)
+		r.Tools = slices.Clone(r.Tools)
+		r.ToolResults = slices.Clone(r.ToolResults)
 		out[i] = r
 	}
 	return out
+}
+
+// FlowVars returns a snapshot of captured flow variables.
+func (s *Server) FlowVars() map[string]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return maps.Clone(s.flowVars)
+}
+
+// FlowErrors returns any flow capture or expansion errors observed during the run.
+func (s *Server) FlowErrors() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.flowErrors)
 }
 
 // Reset clears recorded requests, turn cursors, and counters while preserving Config.
@@ -207,6 +251,10 @@ func (s *Server) Reset() {
 	s.requests = s.requests[:0]
 	s.parentTools = nil
 	s.parentSysHash = ""
+	s.flowVars = make(map[string]string)
+	s.flowErrors = nil
+	s.pendingCapture = nil
+	s.pendingCallIDs = nil
 	s.cond.Broadcast()
 	s.mu.Unlock()
 }
@@ -226,6 +274,10 @@ func (s *Server) SetConfig(cfg Config) {
 	s.requests = s.requests[:0]
 	s.parentTools = nil
 	s.parentSysHash = ""
+	s.flowVars = make(map[string]string)
+	s.flowErrors = nil
+	s.pendingCapture = nil
+	s.pendingCallIDs = nil
 	s.cond.Broadcast()
 	s.mu.Unlock()
 }
@@ -275,6 +327,8 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	switch path {
 	case "/v1/chat/completions", "/chat/completions":
 		s.handleOpenAI(w, r, rawBytes)
+	case "/v1/responses", "/responses":
+		s.handleOpenAIResponses(w, r, rawBytes)
 	case "/v1/messages", "/messages":
 		s.handleAnthropic(w, r, rawBytes)
 	default:
@@ -288,6 +342,8 @@ type parsedMeta struct {
 	model         string
 	stream        bool
 	toolNames     []string
+	tools         []RecordedTool
+	toolResults   []RecordedToolResult
 	systemPrompt  string
 	userTexts     []string
 	lastUserText  string
@@ -311,6 +367,8 @@ func (s *Server) routeAndBegin(path string, rawBody string, meta parsedMeta) (ro
 		Role:          role,
 		RawBody:       rawBody,
 		ToolNames:     slices.Clone(meta.toolNames),
+		Tools:         slices.Clone(meta.tools),
+		ToolResults:   slices.Clone(meta.toolResults),
 		SystemPrompt:  meta.systemPrompt,
 		MessagesCount: meta.messagesCount,
 		Timestamp:     time.Now().UTC(),
@@ -358,10 +416,54 @@ func (s *Server) routeAndBegin(path string, rawBody string, meta parsedMeta) (ro
 		} else {
 			turn = spec.TurnSpec{Text: "PORTER_DONE"}
 		}
+		if len(s.pendingCapture) > 0 && s.cfg.CaptureFlow != nil {
+			var payloads []string
+			for _, tr := range meta.toolResults {
+				if len(s.pendingCallIDs) == 0 || s.pendingCallIDs[tr.CallID] {
+					payloads = append(payloads, tr.Content)
+				}
+			}
+			if len(payloads) == 0 && len(meta.toolResults) > 0 {
+				payloads = append(payloads, meta.toolResults[len(meta.toolResults)-1].Content)
+			}
+			if err := s.cfg.CaptureFlow(s.pendingCapture, payloads, s.flowVars); err != nil {
+				s.flowErrors = append(s.flowErrors, err.Error())
+			}
+			s.pendingCapture = nil
+			s.pendingCallIDs = nil
+		}
 		s.parentIdx++
 	}
 
 	turn = s.assignCallIDsLocked(role, turn)
+	if role == "parent" {
+		if s.cfg.ExpandFlow != nil && len(turn.ToolCalls) > 0 {
+			for i := range turn.ToolCalls {
+				if len(turn.ToolCalls[i].Arguments) == 0 {
+					continue
+				}
+				expanded, err := s.cfg.ExpandFlow(turn.ToolCalls[i].Arguments, s.flowVars)
+				if err != nil {
+					s.flowErrors = append(s.flowErrors, err.Error())
+					turn = spec.TurnSpec{
+						StatusCode: http.StatusBadRequest,
+						ErrorBody:  fmt.Sprintf(`{"error":{"message":%q}}`, err.Error()),
+					}
+					break
+				}
+				turn.ToolCalls[i].Arguments = expanded
+			}
+		}
+		if len(turn.FlowCapture) > 0 && turn.StatusCode == 0 {
+			s.pendingCapture = maps.Clone(turn.FlowCapture)
+			s.pendingCallIDs = make(map[string]bool, len(turn.ToolCalls))
+			for _, tc := range turn.ToolCalls {
+				if tc.ID != "" {
+					s.pendingCallIDs[tc.ID] = true
+				}
+			}
+		}
+	}
 
 	done := func() {
 		s.mu.Lock()
@@ -462,12 +564,15 @@ func writeInjectedError(w http.ResponseWriter, statusCode int, errorBody string)
 		_, _ = w.Write([]byte(errorBody))
 		return
 	}
-	payload, _ := json.Marshal(map[string]any{
+	payload, err := json.Marshal(map[string]any{
 		"error": map[string]any{
 			"type":    "invalid_request_error",
 			"message": fmt.Sprintf("mockllm injected HTTP %d error", statusCode),
 		},
 	})
+	if err != nil {
+		payload = []byte(`{"error":{"type":"invalid_request_error","message":"mockllm error"}}`)
+	}
 	_, _ = w.Write(payload)
 }
 

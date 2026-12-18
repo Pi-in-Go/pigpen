@@ -344,6 +344,27 @@ func runScenarioWithBaseDir(ctx context.Context, baseDir string, keep bool, bina
 	events := ParseAgentJSONEvents(cmdRes.Stdout)
 	reqs := llm.Snapshot()
 
+	if fl, ok := llm.(FlowAwareMockLLM); ok {
+		for _, ferr := range fl.FlowErrors() {
+			res.Failures = append(res.Failures, "flow error: "+ferr)
+		}
+		vars := fl.FlowVars()
+		refs := append([]string(nil), sc.FlowResponseRefs...)
+		refs = append(refs, sc.Expect.FlowResponseRefs...)
+		for _, ref := range refs {
+			name := ref
+			if _, rhs, hasEq := strings.Cut(ref, "="); hasEq {
+				name = rhs
+			} else if strings.HasPrefix(ref, "/") {
+				continue
+			}
+			name = strings.TrimSpace(name)
+			if name != "" && vars[name] == "" {
+				res.Failures = append(res.Failures, fmt.Sprintf("flowResponseRefs %q: flow variable %q was not captured", ref, name))
+			}
+		}
+	}
+
 	expectFailures := evaluateExpect(sc.Expect, cmdRes, events, reqs, res.NetAttempts, sb)
 	res.Failures = append(res.Failures, expectFailures...)
 

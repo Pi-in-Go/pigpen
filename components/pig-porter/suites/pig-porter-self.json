@@ -15,15 +15,19 @@
   "scenarios": [
     {
       "id": "porter-fused-tools-end-to-end",
-      "description": "Self-bootstraps the compiled fused pig-porter Piglet binary via porter itself: invokes porter_allowlist, porter_pin (pin + list), porter_diff_upstream, and porter_verify inside a real PiG session with 0 network egress and 0 leaked PIDs.",
+      "description": "Self-bootstraps the compiled fused pig-porter Piglet binary via porter itself: invokes porter_allowlist, porter_pin (pin + list), porter_diff_upstream, porter_verify, porter_fleet, porter_plan, and porter_selftest inside a real PiG session with 0 network egress and 0 leaked PIDs.",
       "workspaceFiles": {
         "UPSTREAM.md": "# Upstream Reference\n\n`omp.tray` renders active subagents.\n",
-        "allowlist-ok.json": "{\n  \"entries\": [\n    {\n      \"id\": \"brand-ok\",\n      \"class\": \"ON_PURPOSE\",\n      \"channel\": \"tern\",\n      \"pattern\": \"oh-my-pig\",\n      \"why\": \"Own product name\",\n      \"refFile\": \"UPSTREAM.md\",\n      \"refTerms\": [\"omp.tray\"]\n    }\n  ]\n}\n",
+        "allowlist-ok.json": "{\n  \"entries\": [\n    {\n      \"id\": \"brand-ok\",\n      \"class\": \"ON_PURPOSE\",\n      \"channel\": \"tern\",\n      \"regex\": \"oh-my-pig\",\n      \"optional\": true,\n      \"why\": \"Own product name\",\n      \"refFile\": \"UPSTREAM.md\",\n      \"refTerms\": [\"omp.tray\"]\n    }\n  ]\n}\n",
         "old-ref.sh": "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'demo/1.0.0'; else echo 'usage: demo --alpha'; fi\n",
         "new-ref.sh": "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'demo/1.1.0'; else echo 'usage: demo --alpha --beta'; fi\n",
-        "mini-suite.json": "{\n  \"version\": 1,\n  \"name\": \"nested-mini\",\n  \"agent\": \"mini\",\n  \"binary\": \"/bin/sh\",\n  \"allowlistFile\": \"allowlist-ok.json\",\n  \"ptySuites\": [\n    {\n      \"id\": \"nested-pty-ok\",\n      \"rows\": 12,\n      \"cols\": 40,\n      \"extraArgs\": [],\n      \"steps\": []\n    }\n  ]\n}\n"
+        "mini-suite.json": "{\n  \"version\": 1,\n  \"name\": \"nested-mini\",\n  \"agent\": \"mini\",\n  \"binary\": \"/bin/sh\",\n  \"allowlistFile\": \"allowlist-ok.json\",\n  \"ptySuites\": [\n    {\n      \"id\": \"nested-pty-ok\",\n      \"rows\": 12,\n      \"cols\": 40,\n      \"extraArgs\": [],\n      \"steps\": []\n    }\n  ]\n}\n",
+        "demo-repo/piglets/demo/PARITY.md": "| Capability | Status |\n|---|---|\n| Read | PORTED |\n",
+        "demo-repo/piglets/demo/provenance.json": "{\n  \"upstreams\": [\n    {\"name\": \"demo-up\", \"url\": \"https://example.com/demo-up\", \"revision\": \"111111111111\"}\n  ]\n}\n",
+        "demo-repo/piglets/demo/proof/STATUS.jsonl": "{\"id\":\"tool:read\",\"status\":\"ported\",\"piglet\":\"read.go\",\"evidence\":\"piglets/demo/PARITY.md\"}\n",
+        "demo-repo/piglets/demo/proof/inventory.json": "{\"schemaVersion\":1,\"items\":[{\"id\":\"tool:read\"}]}\n"
       },
-      "prompt": "Exercise porter_allowlist, porter_pin, porter_diff_upstream, and porter_verify.",
+      "prompt": "Exercise porter_allowlist, porter_pin, porter_diff_upstream, porter_verify, porter_fleet, porter_plan, and porter_selftest.",
       "turns": [
         {
           "toolCalls": [
@@ -85,6 +89,30 @@
                 "skipPty": true,
                 "repoRoot": "."
               }
+            },
+            {
+              "id": "call_fleet",
+              "name": "porter_fleet",
+              "arguments": {
+                "action": "verify",
+                "repo": "demo-repo",
+                "format": "md"
+              }
+            },
+            {
+              "id": "call_plan",
+              "name": "porter_plan",
+              "arguments": {
+                "repo": "demo-repo",
+                "format": "md"
+              }
+            },
+            {
+              "id": "call_selftest",
+              "name": "porter_selftest",
+              "arguments": {
+                "format": "md"
+              }
             }
           ]
         },
@@ -98,21 +126,32 @@
           "porter_verify",
           "porter_allowlist",
           "porter_pin",
-          "porter_diff_upstream"
+          "porter_diff_upstream",
+          "porter_portmap",
+          "porter_fleet",
+          "porter_plan",
+          "porter_selftest",
+          "porter_result"
         ],
         "toolResultContains": {
           "call_allowlist": "PASS: 1 allowlist entries valid",
           "call_pin": "demo-upstream",
           "call_diff_up": "--beta",
           "call_pin_list": "demo-upstream",
-          "call_nested_verify": "**PASS**"
+          "call_nested_verify": "**PASS**",
+          "call_fleet": "**PASS**",
+          "call_plan": "Fleet Agent Work Orders",
+          "call_selftest": "**PASS**"
         },
         "toolResultIsError": {
           "call_allowlist": false,
           "call_pin": false,
           "call_diff_up": false,
           "call_pin_list": false,
-          "call_nested_verify": false
+          "call_nested_verify": false,
+          "call_fleet": false,
+          "call_plan": false,
+          "call_selftest": false
         },
         "finalTextContains": [
           "PORTER_SELF_BOOTSTRAP_OK"

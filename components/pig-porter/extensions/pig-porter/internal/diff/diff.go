@@ -13,10 +13,15 @@
 package diff
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
+
+	"github.com/MichaelKinsy/pigpen/pig-porter/internal/allowlist"
+	"github.com/MichaelKinsy/pigpen/pig-porter/internal/gates"
 )
 
 // ToolSchema captures the normalized JSON schema of one advertised LLM tool.
@@ -44,6 +49,7 @@ type LaneCapture struct {
 	ToolResults []ToolTurnResult      `json:"toolResults,omitempty"`
 	SystemText  string                `json:"systemText,omitempty"`
 	Files       map[string]string     `json:"files"`
+	FlowVars    map[string]string     `json:"flowVars,omitempty"`
 	NetAttempts int                   `json:"netAttempts"`
 	Stdout      string                `json:"stdout,omitempty"`
 	Stderr      string                `json:"stderr,omitempty"`
@@ -80,6 +86,17 @@ type CompareOptions struct {
 	// UpstreamToolResultContains asserts substrings inside tool-result messages sent back
 	// to the LLM by the upstream lane.
 	UpstreamToolResultContains map[string]string
+	// CaseID identifies the diff scenario for allowlist matching and mismatch localization.
+	CaseID string
+	// AllowlistTracker optionally records allowlist hits across diff channels
+	// (surface, tool, e2e) so matching documented divergences suppress failures
+	// without causing false zero-hit stale allowlist errors.
+	AllowlistTracker *allowlist.Tracker
+	// FlowCapturePointers maps captured varName -> RFC 6901 JSON Pointer across turns.
+	FlowCapturePointers map[string]string
+	// FlowResponseRefs lists flow binding names or "/pointer[=varName]" refs to normalize
+	// to {"$flow_binding": name} when comparing upstream and port tool results.
+	FlowResponseRefs []string
 }
 
 // SchemaDrift describes one tool schema mismatch between upstream and port.
@@ -93,17 +110,21 @@ type SchemaDrift struct {
 
 // Result is the structured differential comparison report.
 type Result struct {
-	SharedTools   []string      `json:"sharedTools"`
-	MissingInPort []string      `json:"missingInPort,omitempty"`
-	ExtraInPort   []string      `json:"extraInPort,omitempty"`
-	SchemaDrifts  []SchemaDrift `json:"schemaDrifts,omitempty"`
-	FileDiffs     []string      `json:"fileDiffs,omitempty"`
-	UpstreamTurns int           `json:"upstreamTurns"`
-	PortTurns     int           `json:"portTurns"`
-	UpstreamNet   int           `json:"upstreamNet"`
-	PortNet       int           `json:"portNet"`
-	Failures      []string      `json:"failures,omitempty"`
+	SharedTools    []string              `json:"sharedTools"`
+	MissingInPort  []string              `json:"missingInPort,omitempty"`
+	ExtraInPort    []string              `json:"extraInPort,omitempty"`
+	SchemaDrifts   []SchemaDrift         `json:"schemaDrifts,omitempty"`
+	FileDiffs      []string              `json:"fileDiffs,omitempty"`
+	MismatchGroups []gates.MismatchGroup `json:"mismatchGroups,omitempty"`
+	UpstreamTurns  int                   `json:"upstreamTurns"`
+	PortTurns      int                   `json:"portTurns"`
+	UpstreamNet    int                   `json:"upstreamNet"`
+	PortNet        int                   `json:"portNet"`
+	Failures       []string              `json:"failures,omitempty"`
 }
+
+// CompareResult is an alias for Result.
+type CompareResult = Result
 
 // OK reports whether Compare produced zero failures.
 func (r Result) OK() bool { return len(r.Failures) == 0 }
@@ -111,12 +132,15 @@ func (r Result) OK() bool { return len(r.Failures) == 0 }
 // Typed wire structs avoid double-unmarshaling and untyped map[string]any
 // allocations during differential extraction.
 type rawLLMBody struct {
-	System   json.RawMessage `json:"system"`
-	Tools    []rawToolEntry  `json:"tools"`
-	Messages []rawMessage    `json:"messages"`
+	System       json.RawMessage `json:"system"`
+	Instructions string          `json:"instructions"`
+	Tools        []rawToolEntry  `json:"tools"`
+	Messages     []rawMessage    `json:"messages"`
+	Input        json.RawMessage `json:"input"`
 }
 
 type rawToolEntry struct {
+	Type        string          `json:"type"`
 	Name        string          `json:"name"`
 	InputSchema json.RawMessage `json:"input_schema"`
 	Parameters  json.RawMessage `json:"parameters"`
@@ -124,6 +148,16 @@ type rawToolEntry struct {
 		Name       string          `json:"name"`
 		Parameters json.RawMessage `json:"parameters"`
 	} `json:"function"`
+}
+
+type rawInputItem struct {
+	Type    string          `json:"type"`
+	Role    string          `json:"role"`
+	Content json.RawMessage `json:"content"`
+	CallID  string          `json:"call_id"`
+	Name    string          `json:"name"`
+	Output  json.RawMessage `json:"output"`
+	IsError bool            `json:"is_error"`
 }
 
 type rawToolSchema struct {
@@ -159,14 +193,16 @@ type rawContentBlock struct {
 	Content   json.RawMessage `json:"content"`
 }
 
-// ExtractFromRawBodies parses OpenAI Chat Completions and Anthropic Messages
-// request bodies in a single typed JSON pass to extract advertised tool schemas,
-// system prompt text, and tool-result messages returned to the LLM across turns.
+// ExtractFromRawBodies parses OpenAI Chat Completions, OpenAI Responses API,
+// and Anthropic Messages request bodies in a single typed JSON pass to extract
+// advertised tool schemas, system prompt text, and tool-result messages returned
+// to the LLM across turns.
 func ExtractFromRawBodies(rawBodies []string) (map[string]ToolSchema, string, []ToolTurnResult) {
 	tools := make(map[string]ToolSchema)
 	var systemPrompt string
 	callIDToName := make(map[string]string)
 	parsedBodies := make([]rawLLMBody, 0, len(rawBodies))
+	parsedInputs := make([][]rawInputItem, 0, len(rawBodies))
 
 	for _, raw := range rawBodies {
 		if strings.TrimSpace(raw) == "" {
@@ -186,6 +222,9 @@ func ExtractFromRawBodies(rawBodies []string) (map[string]ToolSchema, string, []
 				schemaRaw = t.Function.Parameters
 			} else {
 				name = t.Name
+				if name == "" && t.Type != "" {
+					name = t.Type
+				}
 				if len(t.InputSchema) > 0 {
 					schemaRaw = t.InputSchema
 				} else {
@@ -200,9 +239,12 @@ func ExtractFromRawBodies(rawBodies []string) (map[string]ToolSchema, string, []
 			}
 		}
 
-		// 2. Extract system prompt once (Anthropic top-level `system` or OpenAI system/developer message).
+		// 2. Extract system prompt once (Anthropic `system`, Responses `instructions`, or system/developer message).
 		if systemPrompt == "" && len(body.System) > 0 {
 			systemPrompt = extractRawContentText(body.System)
+		}
+		if systemPrompt == "" && strings.TrimSpace(body.Instructions) != "" {
+			systemPrompt = body.Instructions
 		}
 
 		// 3. Map assistant tool_call / tool_use IDs -> tool names.
@@ -232,7 +274,27 @@ func ExtractFromRawBodies(rawBodies []string) (map[string]ToolSchema, string, []
 			}
 		}
 
+		var inputItems []rawInputItem
+		if isJSONArray(body.Input) {
+			if json.Unmarshal(body.Input, &inputItems) == nil {
+				for i := range inputItems {
+					it := &inputItems[i]
+					switch it.Type {
+					case "function_call", "custom_tool_call":
+						if it.CallID != "" && it.Name != "" {
+							callIDToName[it.CallID] = it.Name
+						}
+					case "message", "":
+						if (it.Role == "system" || it.Role == "developer") && systemPrompt == "" && len(it.Content) > 0 {
+							systemPrompt = extractRawContentText(it.Content)
+						}
+					}
+				}
+			}
+		}
+
 		parsedBodies = append(parsedBodies, body)
+		parsedInputs = append(parsedInputs, inputItems)
 	}
 
 	// Collect tool-result messages from the already-parsed bodies (newest-first to avoid
@@ -287,6 +349,27 @@ func ExtractFromRawBodies(rawBodies []string) (map[string]ToolSchema, string, []
 					}
 				}
 			}
+		}
+		for j := range parsedInputs[i] {
+			it := &parsedInputs[i][j]
+			if it.Type != "function_call_output" && it.Type != "custom_tool_call_output" {
+				continue
+			}
+			cid := it.CallID
+			name := callIDToName[cid]
+			if cid != "" {
+				key := cid + "|" + name
+				if _, dup := seen[key]; dup {
+					continue
+				}
+				seen[key] = struct{}{}
+			}
+			turnResults = append(turnResults, ToolTurnResult{
+				CallID:  cid,
+				Tool:    name,
+				Content: extractRawContentText(it.Output),
+				IsError: it.IsError,
+			})
 		}
 		if len(turnResults) > 0 {
 			results = append(turnResults, results...)
@@ -423,12 +506,51 @@ func Compare(upstream, port LaneCapture, opts CompareOptions) Result {
 		UpstreamNet:   upstream.NetAttempts,
 		PortNet:       port.NetAttempts,
 	}
+	var mismatches []gates.Mismatch
+
+	allow := func(channels []string, subject, text string) bool {
+		if opts.AllowlistTracker == nil {
+			return false
+		}
+		for _, ch := range channels {
+			if _, ok := opts.AllowlistTracker.Match(ch, opts.CaseID, subject, text); ok {
+				return true
+			}
+		}
+		return false
+	}
 
 	if upstream.ExitCode != 0 {
-		res.Failures = append(res.Failures, fmt.Sprintf("upstream %q exited %d (stderr=%q)", upstream.Label, upstream.ExitCode, truncate(upstream.Stderr, 260)))
+		msg := fmt.Sprintf("upstream %q exited %d (stderr=%q)", upstream.Label, upstream.ExitCode, truncate(upstream.Stderr, 260))
+		if !allow([]string{"e2e", "surface"}, "exitCode", msg) {
+			res.Failures = append(res.Failures, msg)
+		}
+		mismatches = append(mismatches, gates.Mismatch{
+			CaseID:   opts.CaseID,
+			Channel:  "stdout",
+			Path:     "upstream.exitCode",
+			Kind:     "exit-code",
+			Line:     1,
+			Col:      1,
+			Expected: "0",
+			Actual:   fmt.Sprintf("%d", upstream.ExitCode),
+		})
 	}
 	if port.ExitCode != 0 {
-		res.Failures = append(res.Failures, fmt.Sprintf("port %q exited %d (stderr=%q)", port.Label, port.ExitCode, truncate(port.Stderr, 260)))
+		msg := fmt.Sprintf("port %q exited %d (stderr=%q)", port.Label, port.ExitCode, truncate(port.Stderr, 260))
+		if !allow([]string{"e2e", "surface"}, "exitCode", msg) {
+			res.Failures = append(res.Failures, msg)
+		}
+		mismatches = append(mismatches, gates.Mismatch{
+			CaseID:   opts.CaseID,
+			Channel:  "stdout",
+			Path:     "port.exitCode",
+			Kind:     "exit-code",
+			Line:     1,
+			Col:      1,
+			Expected: "0",
+			Actual:   fmt.Sprintf("%d", port.ExitCode),
+		})
 	}
 
 	requireZeroNet := true
@@ -440,7 +562,10 @@ func Compare(upstream, port LaneCapture, opts CompareOptions) Result {
 	}
 
 	if opts.RequireSameTurnCount && upstream.Turns != port.Turns {
-		res.Failures = append(res.Failures, fmt.Sprintf("turn count drift: upstream=%d port=%d", upstream.Turns, port.Turns))
+		msg := fmt.Sprintf("turn count drift: upstream=%d port=%d", upstream.Turns, port.Turns)
+		if !allow([]string{"e2e", "surface"}, "turns", msg) {
+			res.Failures = append(res.Failures, msg)
+		}
 	}
 
 	// Canonicalize upstream tool names through ToolAliases.
@@ -458,34 +583,61 @@ func Compare(upstream, port LaneCapture, opts CompareOptions) Result {
 	ignorePort := toSet(opts.IgnorePortOnlyTools)
 	ignoreSchema := toSet(opts.IgnoreSchemaTools)
 
+	var unallowedMissing []string
 	for name := range canonUp {
 		if _, ok := port.Tools[name]; ok {
 			res.SharedTools = append(res.SharedTools, name)
 		} else if !ignoreUp[name] {
 			res.MissingInPort = append(res.MissingInPort, name)
+			msg := fmt.Sprintf("port missing upstream-advertised tool %q", name)
+			if !allow([]string{"surface", "tool", "e2e"}, name, msg) {
+				unallowedMissing = append(unallowedMissing, name)
+				mismatches = append(mismatches, gates.Mismatch{
+					CaseID:   opts.CaseID,
+					Channel:  "tool",
+					Path:     "tools." + name,
+					Kind:     "missing-key",
+					Line:     1,
+					Col:      1,
+					Expected: name,
+					Actual:   "<missing>",
+				})
+			}
 		}
 	}
 	for name := range port.Tools {
 		if _, ok := canonUp[name]; !ok && !ignorePort[name] {
 			res.ExtraInPort = append(res.ExtraInPort, name)
+			// Record PORT_EXTRA allowlist hits if an allowlist rule documents this extra tool.
+			_ = allow([]string{"surface", "tool", "e2e"}, name, fmt.Sprintf("port extra tool %q", name))
 		}
 	}
 	sort.Strings(res.SharedTools)
 	sort.Strings(res.MissingInPort)
 	sort.Strings(res.ExtraInPort)
+	sort.Strings(unallowedMissing)
 
-	if len(res.MissingInPort) > 0 {
-		res.Failures = append(res.Failures, fmt.Sprintf("port missing %d upstream-advertised tool(s): %s", len(res.MissingInPort), strings.Join(res.MissingInPort, ", ")))
+	if len(unallowedMissing) > 0 {
+		msg := fmt.Sprintf("port missing %d upstream-advertised tool(s): %s", len(unallowedMissing), strings.Join(unallowedMissing, ", "))
+		if !allow([]string{"surface", "tool", "e2e"}, "", msg) {
+			res.Failures = append(res.Failures, msg)
+		}
 	}
 
 	for _, req := range opts.RequiredSharedTools {
 		_, inUp := canonUp[req]
 		_, inPort := port.Tools[req]
 		if !inUp {
-			res.Failures = append(res.Failures, fmt.Sprintf("required shared tool %q missing from upstream", req))
+			msg := fmt.Sprintf("required shared tool %q missing from upstream", req)
+			if !allow([]string{"surface", "tool", "e2e"}, req, msg) {
+				res.Failures = append(res.Failures, msg)
+			}
 		}
 		if !inPort {
-			res.Failures = append(res.Failures, fmt.Sprintf("required shared tool %q missing from port", req))
+			msg := fmt.Sprintf("required shared tool %q missing from port", req)
+			if !allow([]string{"surface", "tool", "e2e"}, req, msg) {
+				res.Failures = append(res.Failures, msg)
+			}
 		}
 	}
 
@@ -500,7 +652,17 @@ func Compare(upstream, port LaneCapture, opts CompareOptions) Result {
 			drift := compareToolSchemas(name, upS, portS)
 			if len(drift.MissingRequiredProps) > 0 || len(drift.ExtraRequiredProps) > 0 || len(drift.TypeMismatches) > 0 {
 				res.SchemaDrifts = append(res.SchemaDrifts, drift)
-				res.Failures = append(res.Failures, formatSchemaDrift(drift))
+				msg := formatSchemaDrift(drift)
+				if !allow([]string{"tool", "surface", "e2e"}, name, msg) {
+					res.Failures = append(res.Failures, msg)
+				}
+				if upJSON, err1 := json.Marshal(upS); err1 == nil {
+					if portJSON, err2 := json.Marshal(portS); err2 == nil {
+						if ms, _ := gates.DiffJSON(opts.CaseID, "tool", "tools."+name, upJSON, portJSON); len(ms) > 0 {
+							mismatches = append(mismatches, ms...)
+						}
+					}
+				}
 			}
 		}
 	}
@@ -535,22 +697,79 @@ func Compare(upstream, port LaneCapture, opts CompareOptions) Result {
 			case uOK && !pOK:
 				msg := fmt.Sprintf("workspace file %q created by upstream but missing in port", p)
 				res.FileDiffs = append(res.FileDiffs, msg)
-				res.Failures = append(res.Failures, msg)
+				if !allow([]string{"e2e", "surface"}, p, msg) {
+					res.Failures = append(res.Failures, msg)
+				}
+				mismatches = append(mismatches, gates.Mismatch{
+					CaseID:   opts.CaseID,
+					Channel:  "file",
+					Path:     p,
+					Kind:     "missing-file",
+					Line:     1,
+					Col:      1,
+					Expected: truncate(uVal, 120),
+					Actual:   "<missing>",
+				})
 			case !uOK && pOK:
 				msg := fmt.Sprintf("workspace file %q created by port but absent in upstream", p)
 				res.FileDiffs = append(res.FileDiffs, msg)
-				res.Failures = append(res.Failures, msg)
+				if !allow([]string{"e2e", "surface"}, p, msg) {
+					res.Failures = append(res.Failures, msg)
+				}
+				mismatches = append(mismatches, gates.Mismatch{
+					CaseID:   opts.CaseID,
+					Channel:  "file",
+					Path:     p,
+					Kind:     "extra-file",
+					Line:     1,
+					Col:      1,
+					Expected: "<absent>",
+					Actual:   truncate(pVal, 120),
+				})
 			case uVal != pVal:
 				msg := fmt.Sprintf("workspace file %q content differs (upstream=%q, port=%q)", p, truncate(uVal, 120), truncate(pVal, 120))
 				res.FileDiffs = append(res.FileDiffs, msg)
-				res.Failures = append(res.Failures, msg)
+				if !allow([]string{"e2e", "surface"}, p, msg) {
+					res.Failures = append(res.Failures, msg)
+				}
+				if looksLikeJSONFile(p, uVal, pVal) {
+					if ms, _ := gates.DiffJSON(opts.CaseID, "json", p, []byte(uVal), []byte(pVal)); len(ms) > 0 {
+						mismatches = append(mismatches, ms...)
+					}
+				} else if m := gates.LocalizeMismatch(opts.CaseID, "file", p, uVal, pVal); m != nil {
+					mismatches = append(mismatches, *m)
+				}
 			}
 		}
 	}
 
+	upResults := NormalizeFlowToolResults(upstream.ToolResults, upstream.FlowVars, opts.FlowCapturePointers, opts.FlowResponseRefs)
+	portResults := NormalizeFlowToolResults(port.ToolResults, port.FlowVars, opts.FlowCapturePointers, opts.FlowResponseRefs)
+
+	// Collect structured mismatches when corresponding tool results differ between lanes.
+	mismatches = append(mismatches, diffToolResults(opts.CaseID, upResults, portResults)...)
+
 	// Check tool result expectations on port and upstream lanes.
-	res.Failures = append(res.Failures, checkToolResults("port", port.ToolResults, opts.PortToolResultContains)...)
-	res.Failures = append(res.Failures, checkToolResults("upstream", upstream.ToolResults, opts.UpstreamToolResultContains)...)
+	for _, f := range checkToolResults("port", portResults, opts.PortToolResultContains) {
+		if !allow([]string{"tool", "e2e", "surface"}, f.key, f.msg) {
+			res.Failures = append(res.Failures, f.msg)
+		}
+		if m := gates.LocalizeMismatch(opts.CaseID, "tool", "toolResults.port."+f.key, f.expected, f.actual); m != nil {
+			mismatches = append(mismatches, *m)
+		}
+	}
+	for _, f := range checkToolResults("upstream", upResults, opts.UpstreamToolResultContains) {
+		if !allow([]string{"tool", "e2e", "surface"}, f.key, f.msg) {
+			res.Failures = append(res.Failures, f.msg)
+		}
+		if m := gates.LocalizeMismatch(opts.CaseID, "tool", "toolResults.upstream."+f.key, f.expected, f.actual); m != nil {
+			mismatches = append(mismatches, *m)
+		}
+	}
+
+	if len(mismatches) > 0 {
+		res.MismatchGroups = gates.ClusterMismatches(mismatches)
+	}
 
 	return res
 }
@@ -627,7 +846,14 @@ func formatSchemaDrift(d SchemaDrift) string {
 	return fmt.Sprintf("schema drift on tool %q: %s", d.Tool, strings.Join(parts, "; "))
 }
 
-func checkToolResults(lane string, results []ToolTurnResult, expected map[string]string) []string {
+type toolResultFailure struct {
+	key      string
+	msg      string
+	expected string
+	actual   string
+}
+
+func checkToolResults(lane string, results []ToolTurnResult, expected map[string]string) []toolResultFailure {
 	if len(expected) == 0 {
 		return nil
 	}
@@ -637,7 +863,7 @@ func checkToolResults(lane string, results []ToolTurnResult, expected map[string
 	}
 	sort.Strings(keys)
 
-	var failures []string
+	var failures []toolResultFailure
 	for _, k := range keys {
 		needle := expected[k]
 		matched := false
@@ -652,10 +878,68 @@ func checkToolResults(lane string, results []ToolTurnResult, expected map[string
 			}
 		}
 		if !matched {
-			failures = append(failures, fmt.Sprintf("%s tool result[%q] missing %q (got %q)", lane, k, needle, truncate(last, 200)))
+			failures = append(failures, toolResultFailure{
+				key:      k,
+				msg:      fmt.Sprintf("%s tool result[%q] missing %q (got %q)", lane, k, needle, truncate(last, 200)),
+				expected: needle,
+				actual:   last,
+			})
 		}
 	}
 	return failures
+}
+
+func diffToolResults(caseID string, upstream, port []ToolTurnResult) []gates.Mismatch {
+	if len(upstream) == 0 || len(port) == 0 {
+		return nil
+	}
+	portByKey := make(map[string]ToolTurnResult, len(port))
+	for i, tr := range port {
+		k := toolResultKey(tr, i)
+		portByKey[k] = tr
+	}
+	var out []gates.Mismatch
+	for i, u := range upstream {
+		k := toolResultKey(u, i)
+		p, ok := portByKey[k]
+		if !ok || u.Content == p.Content {
+			continue
+		}
+		path := "toolResults." + k
+		if looksLikeJSONBlob(u.Content) && looksLikeJSONBlob(p.Content) {
+			if ms, _ := gates.DiffJSON(caseID, "tool", path, []byte(u.Content), []byte(p.Content)); len(ms) > 0 {
+				out = append(out, ms...)
+				continue
+			}
+		}
+		if m := gates.LocalizeMismatch(caseID, "tool", path, u.Content, p.Content); m != nil {
+			out = append(out, *m)
+		}
+	}
+	return out
+}
+
+func toolResultKey(tr ToolTurnResult, idx int) string {
+	if tr.CallID != "" {
+		return tr.CallID
+	}
+	if tr.Tool != "" {
+		return fmt.Sprintf("%s[%d]", tr.Tool, idx)
+	}
+	return fmt.Sprintf("[%d]", idx)
+}
+
+func looksLikeJSONFile(path, a, b string) bool {
+	if strings.HasSuffix(strings.ToLower(path), ".json") {
+		return true
+	}
+	return looksLikeJSONBlob(a) && looksLikeJSONBlob(b)
+}
+
+func looksLikeJSONBlob(s string) bool {
+	t := strings.TrimSpace(s)
+	return (strings.HasPrefix(t, "{") && strings.HasSuffix(t, "}")) ||
+		(strings.HasPrefix(t, "[") && strings.HasSuffix(t, "]"))
 }
 
 func toSet(items []string) map[string]bool {
@@ -686,4 +970,210 @@ func truncate(s string, maxLen int) string {
 		return s
 	}
 	return s[:maxLen] + "..."
+}
+
+// NormalizeFlowCapture returns a shallow copy of cap with ToolResults normalized
+// for flow bindings (`{"$flow_binding": name}`).
+func NormalizeFlowCapture(cap LaneCapture, capturePtrs map[string]string, responseRefs []string) LaneCapture {
+	if len(capturePtrs) == 0 && len(responseRefs) == 0 {
+		return cap
+	}
+	out := cap
+	out.ToolResults = NormalizeFlowToolResults(cap.ToolResults, cap.FlowVars, capturePtrs, responseRefs)
+	return out
+}
+
+// NormalizeFlowToolResults replaces dynamic flow-captured values and referenced
+// JSON pointers in ToolResults with `{"$flow_binding": name}` so dual-lane diffing
+// and 3-way recording digests treat dynamically generated IDs identically.
+func NormalizeFlowToolResults(results []ToolTurnResult, flowVars map[string]string, capturePtrs map[string]string, responseRefs []string) []ToolTurnResult {
+	if len(results) == 0 || (len(capturePtrs) == 0 && len(responseRefs) == 0) {
+		return results
+	}
+
+	ptrToVar := make(map[string]string)
+	valToVar := make(map[string]string)
+
+	for name, ptr := range capturePtrs {
+		if ptr != "" {
+			ptrToVar[ptr] = name
+		}
+		if v := flowVars[name]; v != "" {
+			valToVar[v] = name
+		}
+	}
+
+	for _, ref := range responseRefs {
+		ref = strings.TrimSpace(ref)
+		if ref == "" {
+			continue
+		}
+		if ptr, name, ok := strings.Cut(ref, "="); ok && strings.HasPrefix(ptr, "/") {
+			name = strings.TrimSpace(name)
+			if name != "" {
+				ptrToVar[ptr] = name
+				if v := flowVars[name]; v != "" {
+					valToVar[v] = name
+				}
+			}
+			continue
+		}
+		if strings.HasPrefix(ref, "/") {
+			name := ""
+			for vName, cPtr := range capturePtrs {
+				if cPtr == ref {
+					name = vName
+					break
+				}
+			}
+			if name == "" {
+				parts := strings.Split(strings.TrimPrefix(ref, "/"), "/")
+				name = parts[len(parts)-1]
+			}
+			if name != "" {
+				ptrToVar[ref] = name
+			}
+			continue
+		}
+		if v := flowVars[ref]; v != "" {
+			valToVar[v] = ref
+		}
+	}
+
+	if len(ptrToVar) == 0 && len(valToVar) == 0 {
+		return results
+	}
+
+	// Sort values longest-first for deterministic plain-text replacement.
+	sortedVals := make([]string, 0, len(valToVar))
+	for v := range valToVar {
+		sortedVals = append(sortedVals, v)
+	}
+	sort.Slice(sortedVals, func(i, j int) bool {
+		if len(sortedVals[i]) != len(sortedVals[j]) {
+			return len(sortedVals[i]) > len(sortedVals[j])
+		}
+		return sortedVals[i] < sortedVals[j]
+	})
+
+	sortedPtrs := make([]string, 0, len(ptrToVar))
+	for p := range ptrToVar {
+		sortedPtrs = append(sortedPtrs, p)
+	}
+	sort.Strings(sortedPtrs)
+
+	out := make([]ToolTurnResult, len(results))
+	for i, tr := range results {
+		trCopy := tr
+		trCopy.Content = normalizeFlowContent(tr.Content, sortedPtrs, ptrToVar, sortedVals, valToVar)
+		out[i] = trCopy
+	}
+	return out
+}
+
+func normalizeFlowContent(content string, sortedPtrs []string, ptrToVar map[string]string, sortedVals []string, valToVar map[string]string) string {
+	if looksLikeJSONBlob(content) {
+		dec := json.NewDecoder(bytes.NewBufferString(content))
+		dec.UseNumber()
+		var doc any
+		if err := dec.Decode(&doc); err == nil {
+			for _, ptr := range sortedPtrs {
+				doc = replaceJSONPointerBinding(doc, ptr, ptrToVar[ptr])
+			}
+			if len(valToVar) > 0 {
+				doc = replaceFlowScalarValues(doc, valToVar)
+			}
+			if raw, merr := json.Marshal(doc); merr == nil {
+				return string(raw)
+			}
+		}
+	}
+	out := content
+	for _, val := range sortedVals {
+		binding := fmt.Sprintf(`{"$flow_binding":%q}`, valToVar[val])
+		out = strings.ReplaceAll(out, val, binding)
+	}
+	return out
+}
+
+func replaceFlowScalarValues(node any, valToVar map[string]string) any {
+	switch v := node.(type) {
+	case map[string]any:
+		if _, isBinding := v["$flow_binding"]; isBinding && len(v) == 1 {
+			return v
+		}
+		for k, mv := range v {
+			v[k] = replaceFlowScalarValues(mv, valToVar)
+		}
+		return v
+	case []any:
+		for i, item := range v {
+			v[i] = replaceFlowScalarValues(item, valToVar)
+		}
+		return v
+	case string:
+		if name, ok := valToVar[v]; ok {
+			return map[string]any{"$flow_binding": name}
+		}
+		return v
+	case json.Number:
+		if name, ok := valToVar[v.String()]; ok {
+			return map[string]any{"$flow_binding": name}
+		}
+		return v
+	default:
+		return node
+	}
+}
+
+func replaceJSONPointerBinding(doc any, pointer, bindingName string) any {
+	if !strings.HasPrefix(pointer, "/") {
+		return doc
+	}
+	tokens := strings.Split(pointer, "/")[1:]
+	return setJSONPointerBinding(doc, tokens, bindingName)
+}
+
+func setJSONPointerBinding(node any, tokens []string, bindingName string) any {
+	if len(tokens) == 0 {
+		return map[string]any{"$flow_binding": bindingName}
+	}
+	tok := strings.ReplaceAll(strings.ReplaceAll(tokens[0], "~1", "/"), "~0", "~")
+	switch cur := node.(type) {
+	case map[string]any:
+		child, ok := cur[tok]
+		if !ok {
+			return node
+		}
+		if len(tokens) == 1 {
+			if _, isObj := child.(map[string]any); !isObj {
+				if _, isArr := child.([]any); !isArr {
+					cur[tok] = map[string]any{"$flow_binding": bindingName}
+				}
+			}
+			return cur
+		}
+		cur[tok] = setJSONPointerBinding(child, tokens[1:], bindingName)
+		return cur
+	case []any:
+		if tok == "" || (len(tok) > 1 && tok[0] == '0') {
+			return node
+		}
+		idx, err := strconv.Atoi(tok)
+		if err != nil || idx < 0 || idx >= len(cur) {
+			return node
+		}
+		if len(tokens) == 1 {
+			if _, isObj := cur[idx].(map[string]any); !isObj {
+				if _, isArr := cur[idx].([]any); !isArr {
+					cur[idx] = map[string]any{"$flow_binding": bindingName}
+				}
+			}
+			return cur
+		}
+		cur[idx] = setJSONPointerBinding(cur[idx], tokens[1:], bindingName)
+		return cur
+	default:
+		return node
+	}
 }

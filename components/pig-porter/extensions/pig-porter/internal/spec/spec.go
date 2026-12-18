@@ -132,16 +132,18 @@ type Scenario struct {
 	// ChildTurns optionally scripts responses for subagent/background child LLM calls.
 	ChildTurns []TurnSpec `json:"childTurns,omitempty"`
 	// PredictionReply optionally scripts responses for ephemeral side turns (e.g. <composer-prediction>).
-	PredictionReply string     `json:"predictionReply,omitempty"`
-	Expect          ExpectSpec `json:"expect"`
+	PredictionReply  string     `json:"predictionReply,omitempty"`
+	FlowResponseRefs []string   `json:"flowResponseRefs,omitempty"`
+	Expect           ExpectSpec `json:"expect"`
 }
 
 // TurnSpec scripts one assistant turn returned by the deterministic mock LLM.
 type TurnSpec struct {
-	ToolCalls []ToolCallSpec `json:"toolCalls,omitempty"`
-	Text      string         `json:"text,omitempty"`
-	Thinking  string         `json:"thinking,omitempty"`
-	DelayMs   int            `json:"delayMs,omitempty"`
+	ToolCalls   []ToolCallSpec    `json:"toolCalls,omitempty"`
+	Text        string            `json:"text,omitempty"`
+	Thinking    string            `json:"thinking,omitempty"`
+	DelayMs     int               `json:"delayMs,omitempty"`
+	FlowCapture map[string]string `json:"flowCapture,omitempty"`
 	// StatusCode optionally injects an HTTP error (e.g. 400) for error-banner testing.
 	StatusCode int    `json:"statusCode,omitempty"`
 	ErrorBody  string `json:"errorBody,omitempty"`
@@ -170,6 +172,7 @@ type ExpectSpec struct {
 	FilesContain         map[string]string `json:"filesContain,omitempty"`
 	RequireZeroNet       *bool             `json:"requireZeroNet,omitempty"`
 	RequireZeroLeaks     *bool             `json:"requireZeroLeaks,omitempty"`
+	FlowResponseRefs     []string          `json:"flowResponseRefs,omitempty"`
 }
 
 // TernScenario drives a real Piglet binary inside real headless `tern serve`
@@ -335,11 +338,13 @@ type DiffScenario struct {
 	RequirePortZeroNet         *bool             `json:"requirePortZeroNet,omitempty"`
 	PortToolResultContains     map[string]string `json:"portToolResultContains,omitempty"`
 	UpstreamToolResultContains map[string]string `json:"upstreamToolResultContains,omitempty"`
+	FlowResponseRefs           []string          `json:"flowResponseRefs,omitempty"`
 }
 
 // DiffLaneSpec configures how to invoke the reference upstream binary inside its isolated sandbox.
 type DiffLaneSpec struct {
 	Binary         string            `json:"binary"`
+	Protocol       string            `json:"protocol,omitempty"`
 	Args           []string          `json:"args"`
 	Env            map[string]string `json:"env,omitempty"`
 	HomeFiles      map[string]string `json:"homeFiles,omitempty"`
@@ -376,8 +381,10 @@ func LoadSuite(path string) (*Suite, error) {
 	if s.Protocol == "" {
 		s.Protocol = "openai"
 	}
-	if s.Protocol != "openai" && s.Protocol != "anthropic" {
-		return nil, fmt.Errorf("suite %s: unsupported protocol %q (want openai or anthropic)", abs, s.Protocol)
+	switch s.Protocol {
+	case "openai", "openai-completions", "openai-responses", "responses", "anthropic", "anthropic-messages":
+	default:
+		return nil, fmt.Errorf("suite %s: unsupported protocol %q (want openai, openai-responses, or anthropic)", abs, s.Protocol)
 	}
 	s.Model = s.Model.Defaults()
 	s.BaseDir = filepath.Dir(abs)

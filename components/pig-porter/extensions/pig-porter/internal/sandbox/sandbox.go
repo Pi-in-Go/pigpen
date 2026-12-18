@@ -257,6 +257,8 @@ func (s *Sandbox) WriteModelsAndConfig(llmURL, protocol string, model spec.Model
 	switch strings.ToLower(strings.TrimSpace(protocol)) {
 	case "", "openai", "openai-completions":
 		apiName = "openai-completions"
+	case "openai-responses", "responses":
+		apiName = "openai-responses"
 	case "anthropic", "anthropic-messages":
 		apiName = "anthropic-messages"
 	default:
@@ -451,7 +453,7 @@ func (s *Sandbox) InitGitRepo() error {
 // reaps any stragglers.
 func (s *Sandbox) RunCmd(ctx context.Context, bin string, args []string, env []string, timeout time.Duration) (RunOutput, error) {
 	if ctx == nil {
-		ctx = context.Background()
+		return RunOutput{ExitCode: -1}, errors.New("sandbox RunCmd: nil context")
 	}
 	runCtx := ctx
 	var cancel context.CancelFunc

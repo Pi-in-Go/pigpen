@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/MichaelKinsy/pigpen/pig-porter/internal/gates"
 )
 
 // CaseStatus enumerates the possible outcomes of one verification case.
@@ -18,19 +20,21 @@ const (
 // CaseResult records the execution outcome and diagnostics for a single drop-in contract,
 // E2E scenario, or Tern visual scenario.
 type CaseResult struct {
-	ID          string       `json:"id"`
-	Kind        string       `json:"kind"` // "dropin" | "e2e" | "tern" | "pty" | "diff" | "allowlist" | "portmap"
-	Description string       `json:"description,omitempty"`
-	Status      CaseStatus   `json:"status"`
-	DurationMs  int64        `json:"durationMs"`
-	ExitCode    int          `json:"exitCode,omitempty"`
-	Failures    []string     `json:"failures,omitempty"`
-	SkipReason  string       `json:"skipReason,omitempty"`
-	NetAttempts []NetAttempt `json:"netAttempts,omitempty"`
-	LeakedPIDs  []int        `json:"leakedPids,omitempty"`
-	SandboxDir  string       `json:"sandboxDir,omitempty"`
-	Shots       []string     `json:"shots,omitempty"`
-	DiffSummary string       `json:"diffSummary,omitempty"`
+	ID             string                `json:"id"`
+	Kind           string                `json:"kind"` // "dropin" | "e2e" | "tern" | "pty" | "diff" | "allowlist" | "portmap" | "gate" | "recording"
+	Description    string                `json:"description,omitempty"`
+	Status         CaseStatus            `json:"status"`
+	DurationMs     int64                 `json:"durationMs"`
+	ExitCode       int                   `json:"exitCode,omitempty"`
+	Failures       []string              `json:"failures,omitempty"`
+	SkipReason     string                `json:"skipReason,omitempty"`
+	NetAttempts    []NetAttempt          `json:"netAttempts,omitempty"`
+	LeakedPIDs     []int                 `json:"leakedPids,omitempty"`
+	SandboxDir     string                `json:"sandboxDir,omitempty"`
+	Shots          []string              `json:"shots,omitempty"`
+	DiffSummary    string                `json:"diffSummary,omitempty"`
+	DriftVerdict   string                `json:"driftVerdict,omitempty"`
+	MismatchGroups []gates.MismatchGroup `json:"mismatchGroups,omitempty"`
 }
 
 // SuiteReport summarizes an entire RunSuite execution.
@@ -42,6 +46,7 @@ type SuiteReport struct {
 	Failed            int          `json:"failed"`
 	Skipped           int          `json:"skipped"`
 	DurationMs        int64        `json:"durationMs"`
+	Cached            bool         `json:"cached,omitempty"`
 	NetAttempts       []NetAttempt `json:"netAttempts,omitempty"`
 	LeakedPIDs        []int        `json:"leakedPids,omitempty"`
 	LeakCheckNotAvail bool         `json:"leakCheckNotAvailable,omitempty"`
@@ -91,8 +96,12 @@ func (r *SuiteReport) FormatMarkdown() string {
 	if !r.OK() {
 		verdict = "FAIL"
 	}
-	fmt.Fprintf(&b, "- **Verdict:** **%s** (%d passed, %d failed, %d skipped in %dms)\n",
-		verdict, r.Passed, r.Failed, r.Skipped, r.DurationMs)
+	cacheNote := ""
+	if r.Cached {
+		cacheNote = " [cached]"
+	}
+	fmt.Fprintf(&b, "- **Verdict:** **%s**%s (%d passed, %d failed, %d skipped in %dms)\n",
+		verdict, cacheNote, r.Passed, r.Failed, r.Skipped, r.DurationMs)
 	fmt.Fprintf(&b, "- **External Network Attempts:** %d\n", len(r.NetAttempts))
 	if r.LeakCheckNotAvail {
 		b.WriteString("- **Leaked PIDs:** leak check not available on Windows\n\n")

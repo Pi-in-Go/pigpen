@@ -364,3 +364,73 @@ exit 1
 		}
 	}
 }
+
+func TestDriverLaunchScriptNoneSkipsTSPWait(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX fake tern shell script test")
+	}
+	tmp := t.TempDir()
+	fakeTern := filepath.Join(tmp, "fake-tern-notsp")
+	script := `#!/bin/sh
+set -eu
+if [ "${1:-}" = "serve" ]; then
+  shift
+  CTL=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --control) CTL="$2"; shift 2 ;;
+      --out) shift 2 ;;
+      *) shift ;;
+    esac
+  done
+  printf 'ready\n' > "$CTL"
+  while [ -f "$CTL" ]; do sleep 0.05; done
+  exit 0
+fi
+if [ "${1:-}" = "ctl" ]; then
+  shift
+  CTL=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --control) CTL="$2"; shift 2 ;;
+      *) break ;;
+    esac
+  done
+  case "${1:-}" in
+    stats) printf '{"ok":true}\n' ;;
+    quit) rm -f "$CTL"; printf '{"ok":true}\n' ;;
+    *) printf '{"ok":true}\n' ;;
+  esac
+  exit 0
+fi
+`
+	if err := os.WriteFile(fakeTern, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	drv, err := NewDriver(DriverConfig{
+		TernBin:      fakeTern,
+		RootDir:      filepath.Join(tmp, "root"),
+		OutDir:       filepath.Join(tmp, "out"),
+		Theme:        "light",
+		ReadyTimeout: 500 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewDriver: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := drv.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() { _ = drv.Close() }()
+
+	if err := drv.LaunchScript(ctx, filepath.Join(tmp, "launch.sh"), "none"); err != nil {
+		t.Fatalf("LaunchScript(none) failed: %v", err)
+	}
+	res := drv.ExecuteSteps(ctx, []spec.TernStep{
+		{Name: "zero-css", Action: "assert_tsp", RequireZeroStylesheetErrors: true},
+	})
+	if !res.Passed {
+		t.Fatalf("expected assert_tsp with no tsp file and empty TspContains to pass, failures: %v", res.Failures)
+	}
+}

@@ -3,6 +3,8 @@ package diff
 import (
 	"strings"
 	"testing"
+
+	"github.com/MichaelKinsy/pigpen/pig-porter/internal/allowlist"
 )
 
 func TestExtractFromRawBodiesOpenAIAndCompare(t *testing.T) {
@@ -102,5 +104,124 @@ func TestCompareCatchesSchemaFileAndNetDrift(t *testing.T) {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("expected failure mentioning %q, got:\n%s", want, joined)
 		}
+	}
+	if len(res.MismatchGroups) == 0 {
+		t.Fatalf("expected structured MismatchGroups on drift")
+	}
+}
+
+func TestCompareMismatchGroupsJSONAndAllowlistTracker(t *testing.T) {
+	up := LaneCapture{
+		Label:    "upstream",
+		ExitCode: 0,
+		Turns:    2,
+		Tools: map[string]ToolSchema{
+			"read_file": {Name: "read_file", Required: []string{"path"}, Properties: map[string]string{"path": "string", "limit": "number"}},
+			"legacy_op": {Name: "legacy_op", Required: []string{"id"}, Properties: map[string]string{"id": "string"}},
+		},
+		ToolResults: []ToolTurnResult{
+			{CallID: "c1", Tool: "read_file", Content: `{"ok":true,"lines":10}`},
+		},
+		Files: map[string]string{
+			"state.json": `{"version":1,"mode":"strict"}`,
+		},
+	}
+	port := LaneCapture{
+		Label:    "port",
+		ExitCode: 0,
+		Turns:    2,
+		Tools: map[string]ToolSchema{
+			"read_file":  {Name: "read_file", Required: []string{"path"}, Properties: map[string]string{"path": "string", "limit": "string"}},
+			"port_extra": {Name: "port_extra"},
+		},
+		ToolResults: []ToolTurnResult{
+			{CallID: "c1", Tool: "read_file", Content: `{"ok":true,"lines":20}`},
+		},
+		Files: map[string]string{
+			"state.json": `{"version":2,"mode":"strict"}`,
+		},
+	}
+
+	var res CompareResult = Compare(up, port, CompareOptions{
+		CaseID:         "json-diff-case",
+		CompareSchemas: true,
+	})
+	if res.OK() {
+		t.Fatalf("expected Compare to fail without allowlist")
+	}
+
+	// Verify MismatchGroups covers schema, toolResults JSON, and workspace JSON file.
+	channels := make(map[string]bool)
+	for _, grp := range res.MismatchGroups {
+		channels[grp.Channel] = true
+	}
+	if !channels["tool"] || !channels["json"] {
+		t.Fatalf("expected MismatchGroups on tool and json channels, got %+v", res.MismatchGroups)
+	}
+
+	// Now wire AllowlistTracker matching missing legacy_op, read_file schema drift, port_extra, and state.json.
+	al, err := allowlist.Parse([]byte(`{
+		"entries": [
+			{"id":"allow-legacy","channel":"surface","case":"json-diff-case","subject":"legacy_op","class":"ON_PURPOSE","refFile":"README.md","why":"deprecated"},
+			{"id":"allow-extra","channel":"surface","case":"json-diff-case","subject":"port_extra","class":"PORT_EXTRA","refFile":"README.md","why":"extra tool"},
+			{"id":"allow-schema","channel":"tool","case":"json-diff-case","subject":"read_file","class":"LISTED","refFile":"README.md","why":"schema diff"},
+			{"id":"allow-state","channel":"e2e","case":"json-diff-case","subject":"state.json","class":"ON_PURPOSE","refFile":"README.md","why":"state version"}
+		]
+	}`), "test.json")
+	if err != nil {
+		t.Fatalf("allowlist.Parse: %v", err)
+	}
+	tr := allowlist.NewTracker(al)
+	resAllowed := Compare(up, port, CompareOptions{
+		CaseID:           "json-diff-case",
+		CompareSchemas:   true,
+		AllowlistTracker: tr,
+	})
+	if !resAllowed.OK() {
+		t.Fatalf("expected allowlisted Compare to pass, got failures: %v", resAllowed.Failures)
+	}
+	if stale := tr.StaleEntries(); len(stale) != 0 {
+		t.Fatalf("expected 0 stale allowlist entries after diff Compare, got %+v", stale)
+	}
+}
+
+func TestExtractFromRawBodies_OpenAIResponsesAPI(t *testing.T) {
+	body1 := `{
+		"model": "porter-1",
+		"instructions": "Codex instructions",
+		"tools": [
+			{"type": "function", "name": "exec_command", "parameters": {"type": "object", "required": ["cmd"], "properties": {"cmd": {"type": "string"}, "yield_time_ms": {"type": "number"}}}},
+			{"type": "custom", "name": "apply_patch"},
+			{"type": "web_search"}
+		],
+		"input": [
+			{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "run ls"}]}
+		]
+	}`
+	body2 := `{
+		"model": "porter-1",
+		"tools": [
+			{"type": "function", "name": "exec_command", "parameters": {"type": "object", "required": ["cmd"], "properties": {"cmd": {"type": "string"}}}}
+		],
+		"input": [
+			{"type": "message", "role": "user", "content": "run ls"},
+			{"type": "function_call", "call_id": "call_1", "name": "exec_command", "arguments": "{\"cmd\":\"ls\"}"},
+			{"type": "function_call_output", "call_id": "call_1", "output": "demo.txt\n"}
+		]
+	}`
+	tools, sys, results := ExtractFromRawBodies([]string{body1, body2})
+	if sys != "Codex instructions" {
+		t.Fatalf("expected instructions system prompt, got %q", sys)
+	}
+	for _, want := range []string{"exec_command", "apply_patch", "web_search"} {
+		if _, ok := tools[want]; !ok {
+			t.Fatalf("missing tool %q in extracted tools %+v", want, tools)
+		}
+	}
+	if len(tools["exec_command"].Required) != 1 || tools["exec_command"].Required[0] != "cmd" || tools["exec_command"].Properties["cmd"] != "string" {
+		t.Fatalf("unexpected exec_command schema: %+v", tools["exec_command"])
+	}
+	if len(results) != 1 || results[0].CallID != "call_1" || results[0].Tool != "exec_command" || results[0].Content != "demo.txt\n" {
+		t.Fatalf("unexpected extracted Responses tool results: %+v", results)
 	}
 }

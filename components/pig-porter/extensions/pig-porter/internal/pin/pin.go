@@ -174,7 +174,11 @@ func Pin(opts PinOptions) (*Manifest, error) {
 		if timeout <= 0 {
 			timeout = defaultCommandTimeout
 		}
-		out, exitCode, runErr := runProbe(opts.Context, tmpPath, opts.VersionCmd, timeout)
+		probeCtx := opts.Context
+		if probeCtx == nil {
+			probeCtx = context.Background()
+		}
+		out, exitCode, runErr := runProbe(probeCtx, tmpPath, opts.VersionCmd, timeout)
 		if runErr != nil {
 			return nil, fmt.Errorf("pin: version probe %v failed (exit %d): %w (output: %q)", opts.VersionCmd, exitCode, runErr, strings.TrimSpace(out))
 		}
@@ -309,7 +313,7 @@ func DiffVersions(oldBin, newBin string, probeArgs [][]string, timeout time.Dura
 // DiffVersionsContext is like DiffVersions but cancels running probes when ctx ends.
 func DiffVersionsContext(ctx context.Context, oldBin, newBin string, probeArgs [][]string, timeout time.Duration) (*VersionDiff, error) {
 	if ctx == nil {
-		ctx = context.Background()
+		return nil, errors.New("diff versions: nil context")
 	}
 	if strings.TrimSpace(oldBin) == "" || strings.TrimSpace(newBin) == "" {
 		return nil, errors.New("diff versions: oldBin and newBin are required")
@@ -476,7 +480,7 @@ func hashFileSHA256(path string) (string, error) {
 // start/timeout errors return non-nil err.
 func runProbe(ctx context.Context, bin string, args []string, timeout time.Duration) (output string, exitCode int, err error) {
 	if ctx == nil {
-		ctx = context.Background()
+		return "", -1, errors.New("run probe: nil context")
 	}
 	tmpRoot, err := os.MkdirTemp("", "porter-probe-*")
 	if err != nil {

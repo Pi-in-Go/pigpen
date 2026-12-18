@@ -15,8 +15,16 @@ type openAIRequest struct {
 }
 
 type openAIMessage struct {
-	Role    string `json:"role"`
-	Content any    `json:"content"`
+	Role       string `json:"role"`
+	Name       string `json:"name"`
+	ToolCallID string `json:"tool_call_id"`
+	Content    any    `json:"content"`
+	ToolCalls  []struct {
+		ID       string `json:"id"`
+		Function struct {
+			Name string `json:"name"`
+		} `json:"function"`
+	} `json:"tool_calls"`
 }
 
 type openAITool struct {
@@ -47,6 +55,8 @@ func parseOpenAIMeta(raw []byte) (parsedMeta, error) {
 	var sysParts []string
 	var userTexts []string
 	var lastUser string
+	callIDToName := make(map[string]string)
+	var toolResults []RecordedToolResult
 	for _, m := range req.Messages {
 		txt := extractContentText(m.Content)
 		switch m.Role {
@@ -54,6 +64,22 @@ func parseOpenAIMeta(raw []byte) (parsedMeta, error) {
 			if txt != "" {
 				sysParts = append(sysParts, txt)
 			}
+		case "assistant":
+			for _, tc := range m.ToolCalls {
+				if tc.ID != "" && tc.Function.Name != "" {
+					callIDToName[tc.ID] = tc.Function.Name
+				}
+			}
+		case "tool":
+			name := m.Name
+			if name == "" {
+				name = callIDToName[m.ToolCallID]
+			}
+			toolResults = append(toolResults, RecordedToolResult{
+				CallID:  m.ToolCallID,
+				Tool:    name,
+				Content: txt,
+			})
 		case "user":
 			userTexts = append(userTexts, txt)
 			lastUser = txt
@@ -67,6 +93,7 @@ func parseOpenAIMeta(raw []byte) (parsedMeta, error) {
 		model:         req.Model,
 		stream:        req.Stream,
 		toolNames:     toolNames,
+		toolResults:   toolResults,
 		systemPrompt:  strings.Join(sysParts, "\n\n"),
 		userTexts:     userTexts,
 		lastUserText:  lastUser,

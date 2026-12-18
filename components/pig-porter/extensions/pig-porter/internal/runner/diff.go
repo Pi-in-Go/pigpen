@@ -3,8 +3,6 @@ package runner
 import (
 	"context"
 	"fmt"
-	"github.com/MichaelKinsy/pigpen/pig-porter/internal/diff"
-	"github.com/MichaelKinsy/pigpen/pig-porter/internal/spec"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -12,9 +10,23 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/MichaelKinsy/pigpen/pig-porter/internal/allowlist"
+	"github.com/MichaelKinsy/pigpen/pig-porter/internal/diff"
+	"github.com/MichaelKinsy/pigpen/pig-porter/internal/gates"
+	"github.com/MichaelKinsy/pigpen/pig-porter/internal/spec"
 )
 
-func runDiffScenario(
+type diffCapturePair struct {
+	CaseID      string
+	UpstreamBin string
+	Upstream    diff.LaneCapture
+	Port        diff.LaneCapture
+	Scenario    spec.DiffScenario
+	CompareOpts gates.RecordingCompareOptions
+}
+
+func runDiffScenarioWithCaptures(
 	ctx context.Context,
 	rootDir string,
 	keep bool,
@@ -22,7 +34,8 @@ func runDiffScenario(
 	suite *spec.Suite,
 	ds spec.DiffScenario,
 	deps RunnerDeps,
-) CaseResult {
+	alTracker *allowlist.Tracker,
+) (CaseResult, *diffCapturePair) {
 	start := time.Now()
 	res := CaseResult{
 		ID:          ds.ID,
@@ -31,11 +44,11 @@ func runDiffScenario(
 		Status:      StatusPass,
 	}
 
-	fail := func(msg string) CaseResult {
+	fail := func(msg string) (CaseResult, *diffCapturePair) {
 		res.Status = StatusFail
 		res.Failures = append(res.Failures, msg)
 		res.DurationMs = time.Since(start).Milliseconds()
-		return res
+		return res, nil
 	}
 
 	if deps.NewSandbox == nil || deps.NewMockLLM == nil {
@@ -64,7 +77,7 @@ func runDiffScenario(
 			res.Status = StatusSkip
 			res.SkipReason = fmt.Sprintf("upstream binary not found at %s", upstreamBin)
 			res.DurationMs = time.Since(start).Milliseconds()
-			return res
+			return res, nil
 		}
 		return fail(fmt.Sprintf("upstream binary not found at %s: %v", upstreamBin, err))
 	}
@@ -131,9 +144,14 @@ func runDiffScenario(
 		RequirePortZeroNet:         ds.RequirePortZeroNet,
 		PortToolResultContains:     ds.PortToolResultContains,
 		UpstreamToolResultContains: ds.UpstreamToolResultContains,
+		CaseID:                     ds.ID,
+		AllowlistTracker:           alTracker,
+		FlowCapturePointers:        collectFlowCapturePointers(ds.Turns),
+		FlowResponseRefs:           ds.FlowResponseRefs,
 	})
-	res.DiffSummary = fmt.Sprintf("shared=%d missing=%d extra=%d schemaDrifts=%d turns=%d/%d net=%d/%d",
-		len(cmp.SharedTools), len(cmp.MissingInPort), len(cmp.ExtraInPort), len(cmp.SchemaDrifts),
+	res.MismatchGroups = cmp.MismatchGroups
+	res.DiffSummary = fmt.Sprintf("shared=%d missing=%d extra=%d schemaDrifts=%d mismatches=%d turns=%d/%d net=%d/%d",
+		len(cmp.SharedTools), len(cmp.MissingInPort), len(cmp.ExtraInPort), len(cmp.SchemaDrifts), len(cmp.MismatchGroups),
 		cmp.PortTurns, cmp.UpstreamTurns, cmp.PortNet, cmp.UpstreamNet)
 
 	res.Failures = append(res.Failures, cmp.Failures...)
@@ -144,7 +162,16 @@ func runDiffScenario(
 		res.Status = StatusFail
 	}
 	res.DurationMs = time.Since(start).Milliseconds()
-	return res
+
+	pair := &diffCapturePair{
+		CaseID:      ds.ID,
+		UpstreamBin: upstreamBin,
+		Upstream:    upCap,
+		Port:        portCap,
+		Scenario:    ds,
+		CompareOpts: diffScenarioToRecordingOpts(ds),
+	}
+	return res, pair
 }
 
 func runUpstreamDiffLane(
@@ -158,7 +185,7 @@ func runUpstreamDiffLane(
 	timeout time.Duration,
 	deps RunnerDeps,
 ) (diff.LaneCapture, error) {
-	sb, err := deps.NewSandbox(rootDir, "diff-up-"+ds.ID)
+	sb, err := deps.NewSandbox(rootDir, "diff-up-"+sandboxSafeName(ds.ID))
 	if err != nil {
 		return diff.LaneCapture{}, err
 	}
@@ -169,8 +196,12 @@ func runUpstreamDiffLane(
 		}
 	}()
 
+	upProtocol := ds.Upstream.Protocol
+	if strings.TrimSpace(upProtocol) == "" {
+		upProtocol = protocol
+	}
 	llm, err := deps.NewMockLLM(MockLLMConfig{
-		Protocol:   protocol,
+		Protocol:   upProtocol,
 		Model:      model,
 		Turns:      ds.Turns,
 		ChildTurns: ds.ChildTurns,
@@ -180,9 +211,11 @@ func runUpstreamDiffLane(
 	}
 	defer func() { _ = llm.Close() }()
 
-	llmURL := llm.BaseURL(protocol)
+	llmURL := llm.BaseURL(upProtocol)
+	llmResponsesURL := strings.TrimRight(llmURL, "/") + "/responses"
 	expand := func(s string) string {
 		s = expandTemplateString(s, sb)
+		s = strings.ReplaceAll(s, "{{LLM_RESPONSES_URL}}", llmResponsesURL)
 		s = strings.ReplaceAll(s, "{{LLM_URL}}", llmURL)
 		s = strings.ReplaceAll(s, "{{PROMPT}}", ds.Prompt)
 		s = strings.ReplaceAll(s, "{{MODEL_ID}}", model.ID)
@@ -247,6 +280,14 @@ func runUpstreamDiffLane(
 		return diff.LaneCapture{}, err
 	}
 
+	var flowVars map[string]string
+	if fl, ok := llm.(FlowAwareMockLLM); ok {
+		if fErrs := fl.FlowErrors(); len(fErrs) > 0 {
+			return diff.LaneCapture{}, fmt.Errorf("flow error: %s", strings.Join(fErrs, "; "))
+		}
+		flowVars = fl.FlowVars()
+	}
+
 	return diff.LaneCapture{
 		Label:       filepath.Base(upstreamBin),
 		ExitCode:    cmdRes.ExitCode,
@@ -255,6 +296,7 @@ func runUpstreamDiffLane(
 		ToolResults: toolResults,
 		SystemText:  sysText,
 		Files:       files,
+		FlowVars:    flowVars,
 		NetAttempts: len(sb.NetAttempts()),
 		Stdout:      cmdRes.Stdout,
 		Stderr:      cmdRes.Stderr,
@@ -272,7 +314,7 @@ func runPortDiffLane(
 	timeout time.Duration,
 	deps RunnerDeps,
 ) (diff.LaneCapture, []NetAttempt, []int, string, error) {
-	sb, err := deps.NewSandbox(rootDir, "diff-port-"+ds.ID)
+	sb, err := deps.NewSandbox(rootDir, "diff-port-"+sandboxSafeName(ds.ID))
 	if err != nil {
 		return diff.LaneCapture{}, nil, nil, "", err
 	}
@@ -337,6 +379,13 @@ func runPortDiffLane(
 
 	nets := append([]NetAttempt(nil), sb.NetAttempts()...)
 	leaks := append([]int(nil), cmdRes.LeakedPIDs...)
+	var flowVars map[string]string
+	if fl, ok := llm.(FlowAwareMockLLM); ok {
+		if fErrs := fl.FlowErrors(); len(fErrs) > 0 {
+			return diff.LaneCapture{}, nets, leaks, workDir, fmt.Errorf("flow error: %s", strings.Join(fErrs, "; "))
+		}
+		flowVars = fl.FlowVars()
+	}
 
 	return diff.LaneCapture{
 		Label:       filepath.Base(binary),
@@ -346,6 +395,7 @@ func runPortDiffLane(
 		ToolResults: toolResults,
 		SystemText:  sysText,
 		Files:       files,
+		FlowVars:    flowVars,
 		NetAttempts: len(nets),
 		Stdout:      cmdRes.Stdout,
 		Stderr:      cmdRes.Stderr,

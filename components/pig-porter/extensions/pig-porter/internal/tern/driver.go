@@ -273,7 +273,7 @@ func (d *Driver) Start(ctx context.Context) error {
 		if _, err := d.Ctl(ctx, "appearance", d.cfg.Theme); err != nil {
 			if _, err2 := d.Ctl(ctx, "theme", d.cfg.Theme); err2 != nil {
 				_ = d.Close()
-				return fmt.Errorf("tern ctl set theme %q: appearance=%v; theme=%v", d.cfg.Theme, err, err2)
+				return fmt.Errorf("tern ctl set theme %q: appearance=%w; theme=%w", d.cfg.Theme, err, err2)
 			}
 		}
 	}
@@ -299,6 +299,11 @@ func (d *Driver) LaunchScript(ctx context.Context, launchScript string, waitRead
 	quoted := strconv.Quote(launchScript)
 	if _, err := d.Ctl(ctx, "run", quoted); err != nil {
 		return fmt.Errorf("tern ctl run %s: %w", quoted, err)
+	}
+
+	// Standard terminal (non-TSP) Piglets can opt out of TSP ready waiting with "none" or "-".
+	if w := strings.TrimSpace(waitReadyNeedle); w == "none" || w == "-" {
+		return nil
 	}
 
 	if err := d.WaitTSP(ctx, waitReadyNeedle, d.cfg.ReadyTimeout); err != nil {
@@ -524,7 +529,11 @@ func (d *Driver) executeOneStep(ctx context.Context, idx int, step spec.TernStep
 	case "assert_tsp":
 		raw, err := os.ReadFile(d.cfg.TSPPath)
 		if err != nil {
-			return fail(fmt.Sprintf("read tsp log %s: %v", d.cfg.TSPPath, err))
+			if os.IsNotExist(err) && len(step.TspContains) == 0 {
+				raw = nil
+			} else {
+				return fail(fmt.Sprintf("read tsp log %s: %v", d.cfg.TSPPath, err))
+			}
 		}
 		tspText := string(raw)
 		if errs := CheckTSPSubstrings(tspText, step.TspContains, step.TspNotContains); len(errs) > 0 {
@@ -667,8 +676,14 @@ func (d *Driver) waitForServeReady(ctx context.Context) error {
 		case err := <-d.waitDone:
 			// Put the exit error back so Close() doesn't block waiting on waitDone.
 			d.waitDone <- err
-			logBytes, _ := os.ReadFile(d.serveLog)
-			return fmt.Errorf("tern serve exited prematurely (%v): %s", err, strings.TrimSpace(string(logBytes)))
+			logText := ""
+			if logBytes, rerr := os.ReadFile(d.serveLog); rerr == nil {
+				logText = strings.TrimSpace(string(logBytes))
+			}
+			if err != nil {
+				return fmt.Errorf("tern serve exited prematurely (%w): %s", err, logText)
+			}
+			return fmt.Errorf("tern serve exited prematurely (exit 0): %s", logText)
 		default:
 		}
 
@@ -680,9 +695,12 @@ func (d *Driver) waitForServeReady(ctx context.Context) error {
 		}
 
 		if time.Now().After(deadline) {
-			logBytes, _ := os.ReadFile(d.serveLog)
-			return fmt.Errorf("timed out after %s waiting for tern serve on %s (last err: %v; log: %s)",
-				d.cfg.StartTimeout, d.controlEP, err, strings.TrimSpace(string(logBytes)))
+			logText := ""
+			if logBytes, rerr := os.ReadFile(d.serveLog); rerr == nil {
+				logText = strings.TrimSpace(string(logBytes))
+			}
+			return fmt.Errorf("timed out after %s waiting for tern serve on %s (last err: %w; log: %s)",
+				d.cfg.StartTimeout, d.controlEP, err, logText)
 		}
 
 		select {

@@ -42,11 +42,41 @@ func parseAnthropicMeta(raw []byte) (parsedMeta, error) {
 	sysPrompt := extractContentText(req.System)
 	var userTexts []string
 	var lastUser string
+	callIDToName := make(map[string]string)
+	var toolResults []RecordedToolResult
 	for _, m := range req.Messages {
 		txt := extractContentText(m.Content)
-		if m.Role == "user" {
+		if m.Role == "assistant" {
+			if blocks, ok := m.Content.([]any); ok {
+				for _, item := range blocks {
+					if blk, ok := item.(map[string]any); ok && blk["type"] == "tool_use" {
+						id, _ := blk["id"].(string)
+						name, _ := blk["name"].(string)
+						if id != "" && name != "" {
+							callIDToName[id] = name
+						}
+					}
+				}
+			}
+		} else if m.Role == "user" {
 			userTexts = append(userTexts, txt)
 			lastUser = txt
+			if blocks, ok := m.Content.([]any); ok {
+				for _, item := range blocks {
+					blk, ok := item.(map[string]any)
+					if !ok || blk["type"] != "tool_result" {
+						continue
+					}
+					cid, _ := blk["tool_use_id"].(string)
+					isErr, _ := blk["is_error"].(bool)
+					toolResults = append(toolResults, RecordedToolResult{
+						CallID:  cid,
+						Tool:    callIDToName[cid],
+						Content: extractContentText(blk["content"]),
+						IsError: isErr,
+					})
+				}
+			}
 		}
 	}
 	if lastUser == "" && len(req.Messages) > 0 {
@@ -57,6 +87,7 @@ func parseAnthropicMeta(raw []byte) (parsedMeta, error) {
 		model:         req.Model,
 		stream:        req.Stream,
 		toolNames:     toolNames,
+		toolResults:   toolResults,
 		systemPrompt:  strings.TrimSpace(sysPrompt),
 		userTexts:     userTexts,
 		lastUserText:  lastUser,

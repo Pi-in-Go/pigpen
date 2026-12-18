@@ -643,14 +643,23 @@
           "settleQuietMs": 400,
           "minWaitMs": 300,
           "waitFor": [
-            "`todo`"
+            "Available Tools"
           ],
           "caseInsensitive": true,
           "contains": [
-            "`todo`",
-            "porter 1"
+            "Available Tools"
           ],
           "requireAlive": true
+        },
+        {
+          "name": "close-tools-modal",
+          "action": "type",
+          "text": "\u001b"
+        },
+        {
+          "name": "sleep-after-tools-esc",
+          "action": "sleep",
+          "ms": 300
         },
         {
           "name": "send-quit",

@@ -390,3 +390,168 @@ func TestWaitForTurnsAndReset(t *testing.T) {
 		t.Fatalf("expected clean state after Reset: completed=%d snap=%d", srv.CompletedTurns(), len(srv.Snapshot()))
 	}
 }
+
+func TestOpenAIResponsesStreamingAndJSONToolCallsAndRecording(t *testing.T) {
+	srv, err := NewServer(Config{
+		ModelID: "porter-1",
+		Turns: []spec.TurnSpec{
+			{
+				ToolCalls: []spec.ToolCallSpec{
+					{
+						ID:        "call_exec_1",
+						Name:      "exec_command",
+						Arguments: map[string]any{"cmd": "cat demo.txt"},
+					},
+				},
+			},
+			{
+				Text: "RESPONSES_STREAM_DONE",
+			},
+			{
+				Text: "RESPONSES_JSON_DONE",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer func() { _ = srv.Close() }()
+
+	// Turn 1: streaming SSE function_call via /v1/responses with function + hosted + custom tools.
+	req1 := map[string]any{
+		"model":        "porter-1",
+		"stream":       true,
+		"instructions": "Be terse and precise.",
+		"input": []map[string]any{
+			{
+				"type":    "message",
+				"role":    "developer",
+				"content": []map[string]any{{"type": "input_text", "text": "Developer rule"}},
+			},
+			{
+				"type":    "message",
+				"role":    "user",
+				"content": []map[string]any{{"type": "input_text", "text": "read demo.txt"}},
+			},
+		},
+		"tools": []map[string]any{
+			{
+				"type":        "function",
+				"name":        "exec_command",
+				"description": "Run a shell command",
+				"parameters": map[string]any{
+					"type":       "object",
+					"required":   []string{"cmd"},
+					"properties": map[string]any{"cmd": map[string]any{"type": "string"}},
+				},
+			},
+			{
+				"type": "custom",
+				"name": "apply_patch",
+			},
+			{
+				"type": "web_search",
+			},
+		},
+	}
+	code1, body1, hdr1 := postJSON(t, srv.OpenAIBaseURL()+"/responses", req1)
+	if code1 != http.StatusOK {
+		t.Fatalf("turn 1 status=%d body=%s", code1, body1)
+	}
+	if !strings.Contains(hdr1.Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("expected text/event-stream, got %q", hdr1.Get("Content-Type"))
+	}
+	for _, needle := range []string{
+		"event: response.created",
+		"event: response.output_item.added",
+		`"type":"function_call"`,
+		`"call_id":"call_exec_1"`,
+		`"name":"exec_command"`,
+		"event: response.function_call_arguments.delta",
+		"event: response.function_call_arguments.done",
+		"event: response.output_item.done",
+		"event: response.completed",
+	} {
+		if !strings.Contains(body1, needle) {
+			t.Fatalf("expected /v1/responses SSE tool call to contain %q:\n%s", needle, body1)
+		}
+	}
+
+	// Turn 2: streaming SSE text reply with function_call + function_call_output in input.
+	req2 := map[string]any{
+		"model":  "porter-1",
+		"stream": true,
+		"input": []map[string]any{
+			{"type": "message", "role": "user", "content": "read demo.txt"},
+			{"type": "function_call", "call_id": "call_exec_1", "name": "exec_command", "arguments": `{"cmd":"cat demo.txt"}`},
+			{"type": "function_call_output", "call_id": "call_exec_1", "output": "alpha\nbeta\n"},
+		},
+	}
+	code2, body2, hdr2 := postJSON(t, srv.OpenAIBaseURL()+"/responses", req2)
+	if code2 != http.StatusOK {
+		t.Fatalf("turn 2 status=%d body=%s", code2, body2)
+	}
+	if !strings.Contains(hdr2.Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("expected text/event-stream on turn 2, got %q", hdr2.Get("Content-Type"))
+	}
+	for _, needle := range []string{
+		"event: response.created",
+		"event: response.output_item.added",
+		`"type":"message"`,
+		"event: response.output_text.delta",
+		"event: response.output_text.done",
+		"RESPONSES_STREAM_DONE",
+		"event: response.output_item.done",
+		"event: response.completed",
+	} {
+		if !strings.Contains(body2, needle) {
+			t.Fatalf("expected /v1/responses SSE text to contain %q:\n%s", needle, body2)
+		}
+	}
+
+	// Turn 3: non-streaming JSON via /responses alias with string input.
+	req3 := map[string]any{
+		"model":  "porter-1",
+		"stream": false,
+		"input":  "say done",
+	}
+	code3, body3, hdr3 := postJSON(t, srv.URL()+"/responses", req3)
+	if code3 != http.StatusOK {
+		t.Fatalf("turn 3 status=%d body=%s", code3, body3)
+	}
+	if !strings.Contains(hdr3.Get("Content-Type"), "application/json") {
+		t.Fatalf("expected application/json on non-streaming turn 3, got %q", hdr3.Get("Content-Type"))
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(body3), &doc); err != nil {
+		t.Fatalf("unmarshal responses JSON: %v", err)
+	}
+	if doc["object"] != "response" || doc["status"] != "completed" {
+		t.Fatalf("unexpected responses JSON envelope: %+v", doc)
+	}
+	outList, _ := doc["output"].([]any)
+	if len(outList) != 1 || !strings.Contains(body3, "RESPONSES_JSON_DONE") {
+		t.Fatalf("unexpected responses JSON output: %+v", doc)
+	}
+
+	// Verify RecordedRequest captured ToolNames, Tools, SystemPrompt, and ToolResults.
+	snap := srv.Snapshot()
+	if len(snap) != 3 {
+		t.Fatalf("expected 3 recorded requests, got %d", len(snap))
+	}
+	if snap[0].Path != "/v1/responses" || !strings.Contains(snap[0].SystemPrompt, "Be terse and precise.") || !strings.Contains(snap[0].SystemPrompt, "Developer rule") {
+		t.Fatalf("unexpected turn 1 recorded request: %+v", snap[0])
+	}
+	if len(snap[0].ToolNames) != 3 || snap[0].ToolNames[0] != "exec_command" || snap[0].ToolNames[1] != "apply_patch" || snap[0].ToolNames[2] != "web_search" {
+		t.Fatalf("unexpected recorded toolNames: %+v", snap[0].ToolNames)
+	}
+	if len(snap[0].Tools) != 3 || snap[0].Tools[0].Name != "exec_command" || snap[0].Tools[0].Parameters == nil {
+		t.Fatalf("unexpected recorded tools: %+v", snap[0].Tools)
+	}
+	if len(snap[1].ToolResults) != 1 || snap[1].ToolResults[0].CallID != "call_exec_1" || snap[1].ToolResults[0].Tool != "exec_command" || snap[1].ToolResults[0].Content != "alpha\nbeta\n" {
+		t.Fatalf("unexpected recorded toolResults on turn 2: %+v", snap[1].ToolResults)
+	}
+	if snap[2].MessagesCount != 1 {
+		t.Fatalf("expected MessagesCount=1 for string input, got %d", snap[2].MessagesCount)
+	}
+}

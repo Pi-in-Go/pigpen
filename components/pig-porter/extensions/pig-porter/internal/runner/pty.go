@@ -138,6 +138,12 @@ func runPTYScenario(
 
 	var exitCode int
 	var exitedCleanly bool
+	var sleepTimer *time.Timer
+	defer func() {
+		if sleepTimer != nil {
+			sleepTimer.Stop()
+		}
+	}()
 
 	for i, step := range ps.Steps {
 		stepLabel := step.Name
@@ -193,8 +199,19 @@ func runPTYScenario(
 			if d <= 0 {
 				d = 150 * time.Millisecond
 			}
+			if sleepTimer == nil {
+				sleepTimer = time.NewTimer(d)
+			} else {
+				if !sleepTimer.Stop() {
+					select {
+					case <-sleepTimer.C:
+					default:
+					}
+				}
+				sleepTimer.Reset(d)
+			}
 			select {
-			case <-time.After(d):
+			case <-sleepTimer.C:
 			case <-runCtx.Done():
 				res.Failures = append(res.Failures, fmt.Sprintf("%s: context cancelled during sleep", stepLabel))
 			}

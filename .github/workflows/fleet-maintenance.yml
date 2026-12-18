@@ -1,0 +1,71 @@
+name: Fleet maintenance (read only)
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: fleet-maintenance-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  report:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Read the pinned PiG toolchain
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pin=scripts/pig-requirement.json
+          mkdir .pig-src
+          gh api "repos/$(jq -r .release.repository "$pin")/contents/.go-version?ref=$(jq -r .release.commit "$pin")" \
+            -H 'Accept: application/vnd.github.raw+json' > .pig-src/.go-version
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version-file: .pig-src/.go-version
+          cache-dependency-path: components/pig-porter/extensions/pig-porter/go.sum
+      - name: Build and check Porter
+        working-directory: components/pig-porter/extensions/pig-porter
+        run: |
+          mkdir "$RUNNER_TEMP/reports"
+          GOWORK=off go -C cmd/porter build -o "$RUNNER_TEMP/porter" .
+          "$RUNNER_TEMP/porter" selftest --format json > "$RUNNER_TEMP/reports/selftest.json"
+      - name: Collect fleet sources without running their code
+        run: |
+          mkdir "$RUNNER_TEMP/fleet"
+          for repo in pig-codex pig-hermes pig-opencode pig-codewhale pig-dsh pig-freehand pig-rea pig-slate pig-atelier pig-lens pig-rex pig-autolith pig-community-packs piggy; do
+            git clone --depth 1 --no-tags "https://github.com/Pi-in-Go/$repo.git" "$RUNNER_TEMP/fleet/$repo"
+          done
+      - name: Resolve upstream revisions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for repo in openai/codex NousResearch/hermes-agent rlaope/oh-my-hermes anomalyco/opencode codewhale-hq/Codewhale deepseek-ai/deepseek-harness microsoft/FreeHand morluto/rea GaganSD/coding-agent-toolkit michaelmjhhhh/pi-atelier apmantza/pi-lens can1357/oh-my-pi earendil-works/pi aydinnyunus/sleep narumiruna/pi-extensions dbachelder/pi-btw; do
+            sha=$(gh api "repos/$repo/commits/HEAD" --jq .sha)
+            [[ $sha =~ ^[0-9a-f]{40}$ ]]
+            jq -n --arg repo "$repo" --arg sha "$sha" '{($repo): $sha, ("https://github.com/" + $repo): $sha}'
+          done > "$RUNNER_TEMP/revisions"
+          jq -s add "$RUNNER_TEMP/revisions" > "$RUNNER_TEMP/reports/upstream-map.json"
+      - name: Audit and plan (exit 3 means upstream drift)
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP"
+          options=(--root fleet --upstream-map reports/upstream-map.json)
+          result=0
+          ./porter fleet audit --root fleet --format json > reports/audit.json || result=$?
+          ./porter fleet drift "${options[@]}" --format json > reports/drift.json || [[ $? == 3 ]]
+          ./porter fleet plan "${options[@]}" --format json > reports/work-orders.json
+          ./porter fleet report "${options[@]}" --format md > reports/report.md || [[ $? == 3 ]] || result=1
+          cat reports/report.md >> "$GITHUB_STEP_SUMMARY"
+          exit "$result"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: fleet-maintenance-report
+          retention-days: 30
+          if-no-files-found: error
+          path: ${{ runner.temp }}/reports/

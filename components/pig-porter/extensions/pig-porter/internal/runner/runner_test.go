@@ -414,3 +414,80 @@ func TestRunSuite_NilSuiteErrors(t *testing.T) {
 		t.Fatalf("expected error for nil suite")
 	}
 }
+
+func TestRunSuite_StaleAllowlistEntryFailsAndOptionalPasses(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "REF.md"), []byte("documented ref\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	alPath := filepath.Join(dir, "allowlist.json")
+	alJSON := `{"entries":[
+		{"id":"stale-required","channel":"e2e","case":"*","subject":"*","class":"ON_PURPOSE","exact":"never-matched","refFile":"REF.md","refTerms":["documented"],"why":"must fail when stale"},
+		{"id":"opt-unused","channel":"e2e","case":"*","subject":"*","class":"TIMING","exact":"never-matched","refFile":"REF.md","refTerms":["documented"],"why":"optional","optional":true}
+	]}`
+	if err := os.WriteFile(alPath, []byte(alJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	suite := &spec.Suite{
+		Name:          "stale-check",
+		Binary:        "/fake/bin",
+		BaseDir:       dir,
+		AllowlistFile: "allowlist.json",
+	}
+	rep, err := RunSuite(context.Background(), suite, RunOptions{RepoRoot: dir}, RunnerDeps{})
+	if err != nil {
+		t.Fatalf("RunSuite: %v", err)
+	}
+	if rep.OK() {
+		t.Fatalf("expected report.OK() == false for stale non-optional allowlist entry")
+	}
+	foundStale := false
+	for _, e := range rep.AllowlistErrors {
+		if strings.Contains(e, "stale-required") {
+			foundStale = true
+		}
+		if strings.Contains(e, "opt-unused") {
+			t.Fatalf("optional allowlist entry must not be reported as stale: %s", e)
+		}
+	}
+	if !foundStale {
+		t.Fatalf("expected stale-required in AllowlistErrors, got %v", rep.AllowlistErrors)
+	}
+}
+
+func TestRunSuite_VerifyPortMapDoesNotTreatSkippedTernAsPassed(t *testing.T) {
+	var gotPassed map[string]string
+	deps := RunnerDeps{
+		VerifyPortMap: func(_, _ string, passedCases, _ map[string]string) (string, []string, error) {
+			gotPassed = passedCases
+			if passedCases == nil {
+				return "", []string{"passedCases was nil (would fall back to declaredCases)"}, nil
+			}
+			if _, ok := passedCases["tern/splash"]; ok {
+				return "", []string{"skipped tern/splash was treated as passed"}, nil
+			}
+			return "ok", nil, nil
+		},
+	}
+	suite := &spec.Suite{
+		Name:        "skip-tern-portmap",
+		Binary:      "/fake/bin",
+		BaseDir:     t.TempDir(),
+		PortMapFile: "portmap.json",
+		TernSuites:  []spec.TernScenario{{ID: "splash"}},
+	}
+	rep, err := RunSuite(context.Background(), suite, RunOptions{SkipTern: true}, deps)
+	if err != nil {
+		t.Fatalf("RunSuite: %v", err)
+	}
+	if !rep.OK() {
+		t.Fatalf("unexpected failures: %+v", rep.Cases)
+	}
+	if gotPassed == nil {
+		t.Fatalf("expected non-nil passedCases map when SkipTern=true")
+	}
+	if _, ok := gotPassed["tern/splash"]; ok {
+		t.Fatalf("skipped tern/splash must not appear in passedCases")
+	}
+}

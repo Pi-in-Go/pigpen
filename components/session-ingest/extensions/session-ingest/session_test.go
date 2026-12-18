@@ -1,6 +1,7 @@
 package sessioningest
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,6 +9,19 @@ import (
 
 	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
 )
+
+func decodeReport[T any](t *testing.T, got any) T {
+	t.Helper()
+	result, ok := got.(sdk.ToolResult)
+	if !ok || result.IsError {
+		t.Fatalf("expected a successful tool result, got %#v", got)
+	}
+	var report T
+	if err := json.Unmarshal([]byte(result.Content), &report); err != nil {
+		t.Fatalf("invalid JSON content: %v", err)
+	}
+	return report
+}
 
 func TestReadSessionTOCJSON(t *testing.T) {
 	path := writeSessionFixture(t)
@@ -20,10 +34,7 @@ func TestReadSessionTOCJSON(t *testing.T) {
 	if err != nil {
 		t.Fatalf("handleReadSession() error = %v", err)
 	}
-	report, ok := got.(tocReport)
-	if !ok {
-		t.Fatalf("result type = %T, want tocReport", got)
-	}
+	report := decodeReport[tocReport](t, got)
 	if report.TotalTurns != 2 {
 		t.Fatalf("TotalTurns = %d, want 2", report.TotalTurns)
 	}
@@ -95,10 +106,7 @@ func TestReadSessionQueryJSON(t *testing.T) {
 	if err != nil {
 		t.Fatalf("handleReadSession() error = %v", err)
 	}
-	report, ok := got.(queryReport)
-	if !ok {
-		t.Fatalf("result type = %T, want queryReport", got)
-	}
+	report := decodeReport[queryReport](t, got)
 	if report.TotalHits != 2 {
 		t.Fatalf("TotalHits = %d, want 2", report.TotalHits)
 	}
@@ -125,7 +133,7 @@ func TestReadSessionQueryFindsToolResultsAndHonorsCaseSensitivity(t *testing.T) 
 	if err != nil {
 		t.Fatalf("handleReadSession() error = %v", err)
 	}
-	report := got.(queryReport)
+	report := decodeReport[queryReport](t, got)
 	if report.TotalHits != 1 || report.Hits[0].Role != "toolResult" || report.Hits[0].ToolName != "bash" {
 		t.Fatalf("report = %+v, want bash toolResult hit", report)
 	}
@@ -140,7 +148,7 @@ func TestReadSessionQueryFindsToolResultsAndHonorsCaseSensitivity(t *testing.T) 
 	if err != nil {
 		t.Fatalf("handleReadSession() error = %v", err)
 	}
-	report = got.(queryReport)
+	report = decodeReport[queryReport](t, got)
 	if report.TotalHits != 0 {
 		t.Fatalf("case-sensitive TotalHits = %d, want 0", report.TotalHits)
 	}
@@ -185,10 +193,7 @@ func TestReadSessionSliceJSONWithRoleFilter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("handleReadSession() error = %v", err)
 	}
-	report, ok := got.(sliceReport)
-	if !ok {
-		t.Fatalf("result type = %T, want sliceReport", got)
-	}
+	report := decodeReport[sliceReport](t, got)
 	if report.FilteredTotal != 2 || len(report.Messages) != 2 {
 		t.Fatalf("filtered/messages = %d/%d, want 2/2", report.FilteredTotal, len(report.Messages))
 	}

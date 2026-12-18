@@ -57,7 +57,7 @@ func handleTurn(session sessionFile, params map[string]any, format, path string,
 	}
 	report := buildTurnReport(session, turn, total, include)
 	if format == "json" {
-		return report, nil
+		return jsonResult(report)
 	}
 	content := truncateOutput(session.Metadata.Leaf, formatTurnMarkdown(report, session.Metadata), path, "turn", start, limit, 0)
 	return sdk.ToolResult{
@@ -214,7 +214,7 @@ func handleTools(session sessionFile, params map[string]any, format, path string
 	}
 	report := buildToolsReport(session, turn, start, limit)
 	if format == "json" {
-		return report, nil
+		return jsonResult(report)
 	}
 	return sdk.ToolResult{
 		Content: truncateOutput(session.Metadata.Leaf, formatToolsMarkdown(report), path, "tools", start, limit, report.FilesTotal),
@@ -357,7 +357,7 @@ type modelStat struct {
 func handleStats(session sessionFile, format, path string) (any, error) {
 	report := buildStatsReport(session)
 	if format == "json" {
-		return report, nil
+		return jsonResult(report)
 	}
 	return sdk.ToolResult{
 		Content: truncateOutput(session.Metadata.Leaf, formatStatsMarkdown(report), path, "stats", 0, 0, 0),

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
+	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
 
 	"github.com/MichaelKinsy/pigpen/pig-porter/internal/allowlist"
 	"github.com/MichaelKinsy/pigpen/pig-porter/internal/delivery"

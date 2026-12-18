@@ -43,10 +43,7 @@ func run(t *testing.T, params map[string]any) any {
 }
 
 func TestTurnModeJSONReturnsTheWholeTurn(t *testing.T) {
-	report, ok := run(t, map[string]any{"path": writeRichFixture(t), "mode": "turn", "turn": 1, "format": "json"}).(turnReport)
-	if !ok {
-		t.Fatal("result is not a turnReport")
-	}
+	report := decodeReport[turnReport](t, run(t, map[string]any{"path": writeRichFixture(t), "mode": "turn", "turn": 1, "format": "json"}))
 	if report.Turn != 1 || report.TotalTurns != 2 {
 		t.Fatalf("turn/total = %d/%d, want 1/2", report.Turn, report.TotalTurns)
 	}
@@ -113,10 +110,7 @@ func TestTurnModeValidatesTurn(t *testing.T) {
 }
 
 func TestToolsModeCountsCallsResultsErrorsAndFiles(t *testing.T) {
-	report, ok := run(t, map[string]any{"path": writeRichFixture(t), "mode": "tools", "format": "json"}).(toolsReport)
-	if !ok {
-		t.Fatal("result is not a toolsReport")
-	}
+	report := decodeReport[toolsReport](t, run(t, map[string]any{"path": writeRichFixture(t), "mode": "tools", "format": "json"}))
 	byName := map[string]toolUsage{}
 	for _, u := range report.Tools {
 		byName[u.Name] = u
@@ -153,10 +147,7 @@ func TestToolsModeMarkdownAndTurnFilter(t *testing.T) {
 }
 
 func TestStatsModeTotals(t *testing.T) {
-	report, ok := run(t, map[string]any{"path": writeRichFixture(t), "mode": "stats", "format": "json"}).(statsReport)
-	if !ok {
-		t.Fatal("result is not a statsReport")
-	}
+	report := decodeReport[statsReport](t, run(t, map[string]any{"path": writeRichFixture(t), "mode": "stats", "format": "json"}))
 	if report.Turns != 2 || report.Messages != 8 {
 		t.Errorf("turns/messages = %d/%d, want 2/8", report.Turns, report.Messages)
 	}
@@ -232,7 +223,7 @@ func TestTruncationNeverSplitsARune(t *testing.T) {
 	if !utf8.ValidString(res.Content) {
 		t.Fatalf("output is not valid UTF-8: %q", res.Content)
 	}
-	q := run(t, map[string]any{"path": path, "mode": "query", "query": "é", "maxCharsPerItem": 11, "format": "json"}).(queryReport)
+	q := decodeReport[queryReport](t, run(t, map[string]any{"path": path, "mode": "query", "query": "é", "maxCharsPerItem": 11, "format": "json"}))
 	if !utf8.ValidString(q.Hits[0].Excerpt) {
 		t.Fatalf("excerpt is not valid UTF-8: %q", q.Hits[0].Excerpt)
 	}

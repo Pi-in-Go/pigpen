@@ -37,18 +37,20 @@ test('session-ingest, context-info and dev-skills run in a real pig', { skip: !p
     PI_TELEMETRY: '0', PI_OFFLINE: '1', GIT_TERMINAL_PROMPT: '0', GOFLAGS: process.env.GOFLAGS ?? '', GOCACHE: process.env.GOCACHE ?? join(scratch, 'gocache'),
     GOPATH: process.env.GOPATH ?? join(scratch, 'gopath'), GOTOOLCHAIN: 'local' };
 
-  // Scripted provider: the first request calls read_session, the second answers with text.
+  // Each scripted read gets one tool call, then a final text response.
+  let nextRead = { mode: 'stats' };
   const requests = [];
   const server = createServer(async (request, response) => {
     let raw = '';
     for await (const chunk of request) raw += chunk;
     requests.push(JSON.parse(raw));
-    const first = requests.length === 1;
-    const delta = first
-      ? { role: 'assistant', tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: 'read_session', arguments: JSON.stringify({ path: transcript, mode: 'stats' }) } }] }
+    const read = nextRead;
+    nextRead = undefined;
+    const delta = read
+      ? { role: 'assistant', tool_calls: [{ index: 0, id: 'call_' + requests.length, type: 'function', function: { name: 'read_session', arguments: JSON.stringify({ path: transcript, ...read }) } }] }
       : { role: 'assistant', content: 'session read' };
     response.writeHead(200, { 'Content-Type': 'text/event-stream' });
-    for (const choice of [{ delta, finish_reason: null }, { delta: {}, finish_reason: first ? 'tool_calls' : 'stop' }]) {
+    for (const choice of [{ delta, finish_reason: null }, { delta: {}, finish_reason: read ? 'tool_calls' : 'stop' }]) {
       response.write(`data: ${JSON.stringify({ id: 'x', object: 'chat.completion.chunk', created: 1, model: 'fake', choices: [{ index: 0, ...choice }] })}\n\n`);
     }
     response.end('data: [DONE]\n\n');
@@ -87,7 +89,11 @@ test('session-ingest, context-info and dev-skills run in a real pig', { skip: !p
   for (const expected of ['# Session stats', 'turns: 1', 'tokens: in 100, out 20', '$0.0100', 'acme/m-1']) assert.ok(text.includes(expected), `${expected} in:\n${text}`);
 
   // Slash commands answer through UI notifications, which print mode does not show: use RPC.
-  const child = spawn(pig, ['--mode', 'rpc', ...flags], { cwd, env, stdio: ['pipe', 'pipe', 'ignore'] });
+  const reload = join(scratch, 'reload.mjs');
+  writeFileSync(reload, `export default function (pi) {
+    pi.registerCommand('test-reload', { description: 'Reload extensions', handler: async (_, ctx) => { await ctx.reload(); } });
+  }`);
+  const child = spawn(pig, ['--mode', 'rpc', ...flags, '-e', reload], { cwd, env, stdio: ['pipe', 'pipe', 'ignore'] });
   t.after(() => child.kill('SIGKILL'));
   const events = [];
   let buffer = '';
@@ -115,6 +121,37 @@ test('session-ingest, context-info and dev-skills run in a real pig', { skip: !p
   await command('/context-footer on', ['Context footer on']);
   await command('/context-footer off', ['Context footer off']);
   assert.ok(!events.some((event) => event.type === 'extension_ui_request' && event.method === 'notify' && /prompt-edit/.test(event.message)), 'no /prompt-edit');
+
+  // Check what actually reached the model, not the report inside the extension.
+  const readJSON = async (mode) => {
+    const start = events.length;
+    const firstRequest = requests.length;
+    nextRead = { mode, format: 'json', ...(mode === 'query' && { query: 'parser' }) };
+    child.stdin.write(JSON.stringify({ type: 'prompt', message: 'read ' + mode }) + '\n');
+    await t.waitFor(() => assert.ok(events.slice(start).some((e) => e.type === 'agent_end')), { timeout: 30000 });
+    const tool = requests[firstRequest + 1].messages.at(-1);
+    assert.equal(tool.role, 'tool');
+    const report = JSON.parse(typeof tool.content === 'string' ? tool.content : tool.content.map((part) => part.text).join(''));
+    assert.equal(report.mode, mode);
+    assert.equal(report.session.id, 'moved-ext-session-1');
+    return report;
+  };
+  const checkReports = async () => {
+    const toc = await readJSON('toc');
+    assert.equal(toc.totalTurns, 1);
+    assert.equal(toc.items[0].user, 'Add a parser for the flurble format');
+    const query = await readJSON('query');
+    assert.equal(query.totalHits, 1);
+    assert.equal(query.hits[0].role, 'user');
+    assert.match(query.hits[0].excerpt, /parser/);
+  };
+  await checkReports();
+  child.stdin.write(JSON.stringify({ id: 'reload', type: 'prompt', message: '/test-reload' }) + '\n');
+  const reply = () => events.find((e) => e.type === 'response' && e.id === 'reload');
+  await t.waitFor(() => assert.ok(reply()), { timeout: 30000 });
+  assert.equal(reply().success, true, reply().error);
+  assert.ok(!events.some((e) => e.type === 'extension_error'), 'extension reload failed');
+  await checkReports();
   child.kill('SIGKILL');
 
   // The Skills Package: /skill:<name> expands the complete Skill body into the prompt PiG sends.

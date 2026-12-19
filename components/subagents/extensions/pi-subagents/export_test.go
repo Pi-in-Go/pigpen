@@ -60,6 +60,34 @@ func ToolParamNames() []string {
 
 var Refusal = refusal
 
+// The event bridge (event_bridge.go) for the external tests: the two channels a session bridges on, and the link's
+// ends a test drives — a parent listening for its children, a child serving its parent's operations, and a session
+// sending to one of them.
+var (
+	EventToParentChannel    = eventToParentChannel
+	EventToChildChannel     = eventToChildChannel
+	CloseSessionLinkForTest = closeSessionLink
+	SendToChildForTest      = sendToChild
+	ServeParentLinkForTest  = serveParentLink
+)
+
+// The session id a start hook binds (parent.go) — a host test that fires session_start leaves one behind for every
+// test after it, the way it leaves the session directory, so a test reads the id back and puts it where it found it.
+var (
+	ParentSessionIDForTest    = parentSessionIDFor
+	SetParentSessionIDForTest = setParentSessionID
+)
+
+// ListenParentLinkForTest opens a parent link for a session at the agreed path (link.go) and returns how to close it.
+func ListenParentLinkForTest(t *testing.T, session string) func() {
+	t.Helper()
+	l, err := listenParentLink(session)
+	if err != nil {
+		t.Fatalf("listenParentLink(%s): %v", session, err)
+	}
+	return l.close
+}
+
 // StartPaneFake is a scripted herdr-core whose parent terminal is "t1"; it returns its socket and a counter of the calls
 // it got for a method.
 func StartPaneFake(t *testing.T, answer string) (string, func(method string) int) {

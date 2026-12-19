@@ -10,7 +10,9 @@ package pi_subagents
 // Wire: one JSON object per line. The child opens with {"hello":{"session":"<its session id>"}}; every request is
 // {"id":N,"op":"<name>","..."} and its reply is {"id":N,"ok":true} or {"id":N,"ok":false,"error":"..."}. A child
 // with a question (contact.go) opens a SECOND connection to the same socket — never a new filename — with
-// {"question":{"session":"<its session id>","text":"..."}} and reads {"reply":{"text":"..."}} off it.
+// {"question":{"session":"<its session id>","text":"..."}} and reads {"reply":{"text":"..."}} off it. A child with
+// an event to bridge up (event_bridge.go) opens that second connection the same way, with
+// {"event":{"channel":"<name>","data":...}}, and reads {"ok":true} or {"ok":false,"error":"..."} off it.
 
 import (
 	"bufio"
@@ -139,7 +141,8 @@ func (l *parentLink) accept(ln net.Listener) {
 }
 
 // first reads the child's opening line and serves what it names: a hello registers the connection for requests, a
-// question starts the child's mid-run ask (contact.go). Anything else is not this protocol.
+// question starts the child's mid-run ask (contact.go), an event is re-emitted on this session's bus
+// (event_bridge.go). Anything else is not this protocol.
 func (l *parentLink) first(conn net.Conn) {
 	rd := bufio.NewReader(conn)
 	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
@@ -156,6 +159,10 @@ func (l *parentLink) first(conn net.Conn) {
 			Session string `json:"session"`
 			Text    string `json:"text"`
 		} `json:"question"`
+		Event *struct {
+			Channel string `json:"channel"`
+			Data    any    `json:"data"`
+		} `json:"event"`
 	}
 	if json.Unmarshal(line, &open) != nil {
 		conn.Close()
@@ -167,6 +174,8 @@ func (l *parentLink) first(conn net.Conn) {
 		l.question(conn, open.Question.Session, open.Question.Text)
 	case open.Hello != nil && open.Hello.Session != "":
 		l.hello(conn, rd, open.Hello.Session)
+	case open.Event != nil:
+		serveBridgeEvent(conn, open.Event.Channel, open.Event.Data)
 	default:
 		conn.Close()
 	}

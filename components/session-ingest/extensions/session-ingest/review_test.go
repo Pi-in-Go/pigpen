@@ -25,7 +25,7 @@ func writeOneUserMessage(t *testing.T, text string) string {
 func TestQueryFindsMatchesPastMaxCharsPerItem(t *testing.T) {
 	path := writeOneUserMessage(t, strings.Repeat("a", 500)+" needle "+strings.Repeat("b", 500))
 	for _, caseSensitive := range []bool{false, true} {
-		q := run(t, map[string]any{"path": path, "mode": "query", "query": "needle", "caseSensitive": caseSensitive, "maxCharsPerItem": 100, "format": "json"}).(queryReport)
+		q := decodeReport[queryReport](t, run(t, map[string]any{"path": path, "mode": "query", "query": "needle", "caseSensitive": caseSensitive, "maxCharsPerItem": 100, "format": "json"}))
 		if q.TotalHits != 1 {
 			t.Fatalf("caseSensitive=%v: hits = %d, want 1 (the match is at character 501)", caseSensitive, q.TotalHits)
 		}
@@ -42,7 +42,7 @@ func TestQueryFindsMatchesPastMaxCharsPerItem(t *testing.T) {
 // a match offset taken from strings.ToLower(text) is wrong in text itself.
 func TestCaseInsensitiveExcerptUsesOffsetsOfTheOriginalText(t *testing.T) {
 	path := writeOneUserMessage(t, strings.Repeat("İ", 300)+" needle "+strings.Repeat("z", 300))
-	q := run(t, map[string]any{"path": path, "mode": "query", "query": "NEEDLE", "format": "json"}).(queryReport)
+	q := decodeReport[queryReport](t, run(t, map[string]any{"path": path, "mode": "query", "query": "NEEDLE", "format": "json"}))
 	if q.TotalHits != 1 {
 		t.Fatalf("hits = %d, want 1", q.TotalHits)
 	}

@@ -131,7 +131,7 @@ func handleReadSession(ctx sdk.Context, params map[string]any) (any, error) {
 			return nil, sdk.NewToolError(err.Error())
 		}
 		if format == "json" {
-			return report, nil
+			return jsonResult(report)
 		}
 		content := truncateOutput(session.Metadata.Leaf, formatQueryMarkdown(report, width), path, mode, start, limit, report.TotalHits)
 		preview := queryPreview(report)
@@ -148,7 +148,7 @@ func handleReadSession(ctx sdk.Context, params map[string]any) (any, error) {
 	if mode == "slice" {
 		report := buildSliceReport(session, stringListParam(params, "roles"), start, limit)
 		if format == "json" {
-			return report, nil
+			return jsonResult(report)
 		}
 		content := truncateOutput(session.Metadata.Leaf, formatSliceMarkdown(report), path, mode, start, limit, report.FilteredTotal)
 		preview := slicePreview(report)
@@ -156,11 +156,21 @@ func handleReadSession(ctx sdk.Context, params map[string]any) (any, error) {
 	}
 	report := buildTOCReport(session, start, limit)
 	if format == "json" {
-		return report, nil
+		return jsonResult(report)
 	}
 	content := truncateOutput(session.Metadata.Leaf, formatTOCMarkdown(report, width), path, mode, start, limit, report.TotalTurns)
 	preview := tocPreview(report)
 	return sdk.ToolResult{Content: content, Preview: preview}, nil
+}
+
+// PiG reads a tool's text from content, not from arbitrary fields of its wire result.
+// Keep the whole JSON document: Markdown truncation would invalidate it.
+func jsonResult(report any) (sdk.ToolResult, error) {
+	data, err := json.Marshal(report)
+	if err != nil {
+		return sdk.ToolResult{}, sdk.NewToolError(err.Error())
+	}
+	return sdk.ToolResult{Content: string(data)}, nil
 }
 
 type sessionFile struct {

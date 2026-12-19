@@ -58,7 +58,7 @@ func forkedFixture(t *testing.T) string {
 
 func TestForkedSessionShowsOnlyTheActiveBranch(t *testing.T) {
 	path := forkedFixture(t)
-	toc := run(t, map[string]any{"path": path, "mode": "toc", "format": "json"}).(tocReport)
+	toc := decodeReport[tocReport](t, run(t, map[string]any{"path": path, "mode": "toc", "format": "json"}))
 	if toc.TotalTurns != 2 || toc.TotalMessages != 4 {
 		t.Fatalf("turns/messages = %d/%d, want 2/4 (the abandoned branch is not part of the transcript)", toc.TotalTurns, toc.TotalMessages)
 	}
@@ -68,7 +68,7 @@ func TestForkedSessionShowsOnlyTheActiveBranch(t *testing.T) {
 	if len(toc.Events) != 0 {
 		t.Fatalf("events = %+v, want none (the model change is on the abandoned branch)", toc.Events)
 	}
-	slice := run(t, map[string]any{"path": path, "mode": "slice", "format": "json"}).(sliceReport)
+	slice := decodeReport[sliceReport](t, run(t, map[string]any{"path": path, "mode": "slice", "format": "json"}))
 	var texts []string
 	for _, m := range slice.Messages {
 		texts = append(texts, strings.Join(m.Text, ""))
@@ -85,7 +85,7 @@ func TestForkedSessionShowsOnlyTheActiveBranch(t *testing.T) {
 
 func TestForkedSessionSaysHowMuchWasLeftOut(t *testing.T) {
 	path := forkedFixture(t)
-	toc := run(t, map[string]any{"path": path, "mode": "toc", "format": "json"}).(tocReport)
+	toc := decodeReport[tocReport](t, run(t, map[string]any{"path": path, "mode": "toc", "format": "json"}))
 	if toc.Session.OffBranchEntries != 3 {
 		t.Fatalf("OffBranchEntries = %d, want 3 (user, model change, assistant)", toc.Session.OffBranchEntries)
 	}
@@ -103,7 +103,7 @@ func TestForkedSessionSaysHowMuchWasLeftOut(t *testing.T) {
 }
 
 func TestQueryDoesNotFindTextOnAbandonedBranches(t *testing.T) {
-	q := run(t, map[string]any{"path": forkedFixture(t), "mode": "query", "query": "abandoned", "format": "json"}).(queryReport)
+	q := decodeReport[queryReport](t, run(t, map[string]any{"path": forkedFixture(t), "mode": "query", "query": "abandoned", "format": "json"}))
 	if q.TotalHits != 0 {
 		t.Fatalf("hits = %d, want 0", q.TotalHits)
 	}
@@ -118,7 +118,7 @@ func TestLastEntryInTheFileIsTheLeaf(t *testing.T) {
 		userEntry("a5", "a2", "was active"),
 		userEntry("a3", "a2", "now active"),
 	)
-	toc := run(t, map[string]any{"path": path, "mode": "toc", "format": "json"}).(tocReport)
+	toc := decodeReport[tocReport](t, run(t, map[string]any{"path": path, "mode": "toc", "format": "json"}))
 	if toc.TotalTurns != 2 || toc.Items[1].User != "now active" || toc.Session.OffBranchEntries != 1 {
 		t.Fatalf("toc = %+v", toc)
 	}
@@ -132,7 +132,7 @@ func TestEntriesWithoutParentIdAreLinear(t *testing.T) {
 		`{"type":"message","id":"x","message":{"role":"assistant","content":"two"}}`,
 		`{"type":"message","id":"x","message":{"role":"user","content":"three"}}`,
 	)
-	toc := run(t, map[string]any{"path": path, "mode": "toc", "format": "json"}).(tocReport)
+	toc := decodeReport[tocReport](t, run(t, map[string]any{"path": path, "mode": "toc", "format": "json"}))
 	if toc.TotalMessages != 3 || toc.TotalTurns != 2 || toc.Session.OffBranchEntries != 0 {
 		t.Fatalf("toc = %+v", toc)
 	}
@@ -145,7 +145,7 @@ func TestUnknownParentStartsANewRoot(t *testing.T) {
 		userEntry("a1", "", "lost"),
 		userEntry("a2", "ghost", "kept"),
 	)
-	toc := run(t, map[string]any{"path": path, "mode": "toc", "format": "json"}).(tocReport)
+	toc := decodeReport[tocReport](t, run(t, map[string]any{"path": path, "mode": "toc", "format": "json"}))
 	if toc.TotalTurns != 1 || toc.Items[0].User != "kept" || toc.Session.OffBranchEntries != 1 {
 		t.Fatalf("toc = %+v", toc)
 	}
@@ -165,7 +165,7 @@ func compactedFixture(t *testing.T) string {
 
 func TestCompactionStaysInTheTranscript(t *testing.T) {
 	path := compactedFixture(t)
-	slice := run(t, map[string]any{"path": path, "mode": "slice", "format": "json", "roles": []any{"compactionSummary"}}).(sliceReport)
+	slice := decodeReport[sliceReport](t, run(t, map[string]any{"path": path, "mode": "slice", "format": "json", "roles": []any{"compactionSummary"}}))
 	if len(slice.Messages) != 1 {
 		t.Fatalf("compaction messages = %d, want 1", len(slice.Messages))
 	}
@@ -173,7 +173,7 @@ func TestCompactionStaysInTheTranscript(t *testing.T) {
 	if strings.Join(c.Text, "") != "Summary of the old work" || c.TokensBefore != 12345 || c.TurnIndex != 2 || c.MessageIndex != 4 {
 		t.Fatalf("compaction = %+v", c)
 	}
-	toc := run(t, map[string]any{"path": path, "mode": "toc", "format": "json"}).(tocReport)
+	toc := decodeReport[tocReport](t, run(t, map[string]any{"path": path, "mode": "toc", "format": "json"}))
 	if toc.TotalTurns != 3 {
 		t.Fatalf("turns = %d, want 3 (messages before the compaction stay readable)", toc.TotalTurns)
 	}
@@ -187,7 +187,7 @@ func TestCompactionStaysInTheTranscript(t *testing.T) {
 }
 
 func TestCompactionSummaryIsSearchable(t *testing.T) {
-	q := run(t, map[string]any{"path": compactedFixture(t), "mode": "query", "query": "old work", "format": "json"}).(queryReport)
+	q := decodeReport[queryReport](t, run(t, map[string]any{"path": compactedFixture(t), "mode": "query", "query": "old work", "format": "json"}))
 	if q.TotalHits != 1 || q.Hits[0].Role != "compactionSummary" || q.Hits[0].TurnIndex != 2 {
 		t.Fatalf("query = %+v", q)
 	}
@@ -195,7 +195,7 @@ func TestCompactionSummaryIsSearchable(t *testing.T) {
 
 func TestCompactionIsPartOfItsTurnAndCostsMoney(t *testing.T) {
 	path := compactedFixture(t)
-	turn := run(t, map[string]any{"path": path, "mode": "turn", "turn": 2, "format": "json"}).(turnReport)
+	turn := decodeReport[turnReport](t, run(t, map[string]any{"path": path, "mode": "turn", "turn": 2, "format": "json"}))
 	var roles []string
 	for _, m := range turn.Messages {
 		roles = append(roles, m.Role)
@@ -203,7 +203,7 @@ func TestCompactionIsPartOfItsTurnAndCostsMoney(t *testing.T) {
 	if strings.Join(roles, ",") != "user,compactionSummary" {
 		t.Fatalf("turn 2 roles = %v", roles)
 	}
-	stats := run(t, map[string]any{"path": path, "mode": "stats", "format": "json"}).(statsReport)
+	stats := decodeReport[statsReport](t, run(t, map[string]any{"path": path, "mode": "stats", "format": "json"}))
 	if stats.Roles["compactionSummary"] != 1 || stats.Usage.Cost < 0.1499 || stats.Usage.Cost > 0.1501 {
 		t.Fatalf("stats roles=%v cost=%v, want the compaction's own cost (0.05) added to 0.10", stats.Roles, stats.Usage.Cost)
 	}
@@ -219,7 +219,7 @@ func TestBranchSummaryAndCustomMessageAreTranscriptItems(t *testing.T) {
 		`{"type":"label","id":"l1","parentId":"x1","timestamp":"2026-06-01T10:00:05.000Z","targetId":"a1","label":"mark"}`,
 		userEntry("a2", "l1", "next"),
 	)
-	slice := run(t, map[string]any{"path": path, "mode": "slice", "format": "json"}).(sliceReport)
+	slice := decodeReport[sliceReport](t, run(t, map[string]any{"path": path, "mode": "slice", "format": "json"}))
 	var got []string
 	for _, m := range slice.Messages {
 		got = append(got, m.Role+":"+strings.Join(m.Text, ""))
@@ -239,7 +239,7 @@ func TestBashExecutionMessageShowsItsCommandAndOutput(t *testing.T) {
 		userEntry("a1", "", "go"),
 		`{"type":"message","id":"b1","parentId":"a1","timestamp":"2026-06-01T10:00:02.000Z","message":{"role":"bashExecution","command":"ls -la","output":"total 0","exitCode":0}}`,
 	)
-	slice := run(t, map[string]any{"path": path, "mode": "slice", "format": "json", "roles": []any{"bashExecution"}}).(sliceReport)
+	slice := decodeReport[sliceReport](t, run(t, map[string]any{"path": path, "mode": "slice", "format": "json", "roles": []any{"bashExecution"}}))
 	if len(slice.Messages) != 1 || strings.Join(slice.Messages[0].Text, "|") != "$ ls -la|total 0" {
 		t.Fatalf("slice = %+v", slice.Messages)
 	}
@@ -253,7 +253,7 @@ func TestSessionNameAndSideUsageAreReported(t *testing.T) {
 		`{"type":"session_info","id":"i2","parentId":"a1","timestamp":"2026-06-01T10:00:01.500Z","name":"final name"}`,
 		`{"type":"usage","id":"u1","parentId":"i2","timestamp":"2026-06-01T10:00:02.000Z","kind":"cache_warm","provider":"acme","model":"m-1","usage":{"input":7,"output":3,"totalTokens":10,"cost":{"total":0.02}}}`,
 	)
-	stats := run(t, map[string]any{"path": path, "mode": "stats", "format": "json"}).(statsReport)
+	stats := decodeReport[statsReport](t, run(t, map[string]any{"path": path, "mode": "stats", "format": "json"}))
 	if stats.Session.Name != "final name" {
 		t.Fatalf("name = %q, want the latest session_info on the branch", stats.Session.Name)
 	}
@@ -273,7 +273,7 @@ func TestEntryWithoutAMessageBodyKeepsItsChildrenAttached(t *testing.T) {
 		`{"type":"message","id":"broken","parentId":"a1","timestamp":"2026-06-01T10:00:02.000Z"}`,
 		userEntry("a2", "broken", "second"),
 	)
-	toc := run(t, map[string]any{"path": path, "mode": "toc", "format": "json"}).(tocReport)
+	toc := decodeReport[tocReport](t, run(t, map[string]any{"path": path, "mode": "toc", "format": "json"}))
 	if toc.TotalTurns != 2 || toc.Session.OffBranchEntries != 0 {
 		t.Fatalf("toc = %+v, want both turns (the entry between them has no message but is still on the branch)", toc)
 	}
@@ -286,7 +286,7 @@ func TestEventsOnTheActiveBranchAreListedOnce(t *testing.T) {
 		`{"type":"model_change","id":"m1","parentId":"a1","timestamp":"2026-06-01T10:00:02.000Z","provider":"acme","modelId":"m-9"}`,
 		`{"type":"thinking_level_change","id":"t1","parentId":"m1","timestamp":"2026-06-01T10:00:03.000Z","thinkingLevel":"high"}`,
 	)
-	toc := run(t, map[string]any{"path": path, "mode": "toc", "format": "json"}).(tocReport)
+	toc := decodeReport[tocReport](t, run(t, map[string]any{"path": path, "mode": "toc", "format": "json"}))
 	if len(toc.Events) != 2 || toc.Events[0].ModelID != "m-9" || toc.Events[1].ThinkingLevel != "high" {
 		t.Fatalf("events = %+v", toc.Events)
 	}
@@ -311,7 +311,7 @@ func TestTurnMarkdownShowsCompactionAndCustomDetails(t *testing.T) {
 		`{"type":"compaction","id":"c1","parentId":"a1","timestamp":"2026-06-01T10:00:02.000Z","summary":"Gist","firstKeptEntryId":"a1","tokensBefore":777}`,
 		`{"type":"custom_message","id":"k1","parentId":"c1","timestamp":"2026-06-01T10:00:03.000Z","customType":"note","content":"hi","display":true}`,
 	)
-	turn := run(t, map[string]any{"path": path, "mode": "turn", "turn": 1, "format": "json"}).(turnReport)
+	turn := decodeReport[turnReport](t, run(t, map[string]any{"path": path, "mode": "turn", "turn": 1, "format": "json"}))
 	if turn.Messages[1].TokensBefore != 777 || turn.Messages[2].CustomType != "note" {
 		t.Fatalf("turn messages = %+v", turn.Messages)
 	}
@@ -335,25 +335,25 @@ func texts(slice sliceReport) string {
 
 func TestLeafReadsTheAbandonedBranchThatEndsThere(t *testing.T) {
 	path := forkedFixture(t)
-	slice := run(t, map[string]any{"path": path, "mode": "slice", "format": "json", "leaf": "a4"}).(sliceReport)
+	slice := decodeReport[sliceReport](t, run(t, map[string]any{"path": path, "mode": "slice", "format": "json", "leaf": "a4"}))
 	if got := texts(slice); got != "root question|first answer|abandoned question|abandoned answer" {
 		t.Fatalf("slice = %q", got)
 	}
 	if slice.Session.Leaf != "a4" || slice.Session.OffBranchEntries != 2 {
 		t.Fatalf("session = %+v, want leaf a4 and the 2 entries of the active branch left out", slice.Session)
 	}
-	toc := run(t, map[string]any{"path": path, "mode": "toc", "format": "json", "leaf": "a4"}).(tocReport)
+	toc := decodeReport[tocReport](t, run(t, map[string]any{"path": path, "mode": "toc", "format": "json", "leaf": "a4"}))
 	if len(toc.Events) != 1 || toc.Events[0].ModelID != "abandoned-model" {
 		t.Fatalf("events = %+v, want the model change on that branch", toc.Events)
 	}
-	q := run(t, map[string]any{"path": path, "mode": "query", "query": "abandoned", "format": "json", "leaf": "a4"}).(queryReport)
+	q := decodeReport[queryReport](t, run(t, map[string]any{"path": path, "mode": "query", "query": "abandoned", "format": "json", "leaf": "a4"}))
 	if q.TotalHits != 2 {
 		t.Fatalf("hits = %d, want the two abandoned messages", q.TotalHits)
 	}
 }
 
 func TestLeafInTheMiddleOfABranchCutsItThere(t *testing.T) {
-	slice := run(t, map[string]any{"path": forkedFixture(t), "mode": "slice", "format": "json", "leaf": "a2"}).(sliceReport)
+	slice := decodeReport[sliceReport](t, run(t, map[string]any{"path": forkedFixture(t), "mode": "slice", "format": "json", "leaf": "a2"}))
 	if got := texts(slice); got != "root question|first answer" || slice.Session.OffBranchEntries != 5 {
 		t.Fatalf("slice = %q, off branch %d", got, slice.Session.OffBranchEntries)
 	}
@@ -361,7 +361,7 @@ func TestLeafInTheMiddleOfABranchCutsItThere(t *testing.T) {
 
 func TestLeafMayBeAnyEntryNotOnlyAMessage(t *testing.T) {
 	path := compactedFixture(t)
-	slice := run(t, map[string]any{"path": path, "mode": "slice", "format": "json", "leaf": "c1"}).(sliceReport)
+	slice := decodeReport[sliceReport](t, run(t, map[string]any{"path": path, "mode": "slice", "format": "json", "leaf": "c1"}))
 	if len(slice.Messages) != 4 || slice.Messages[3].Role != "compactionSummary" || slice.Session.OffBranchEntries != 2 {
 		t.Fatalf("slice = %+v off %d", slice.Messages, slice.Session.OffBranchEntries)
 	}
@@ -369,9 +369,9 @@ func TestLeafMayBeAnyEntryNotOnlyAMessage(t *testing.T) {
 
 func TestNoLeafOrAnEmptyOneIsTheActiveBranch(t *testing.T) {
 	path := forkedFixture(t)
-	want := texts(run(t, map[string]any{"path": path, "mode": "slice", "format": "json"}).(sliceReport))
+	want := texts(decodeReport[sliceReport](t, run(t, map[string]any{"path": path, "mode": "slice", "format": "json"})))
 	for _, leaf := range []any{"", nil, 7} {
-		got := run(t, map[string]any{"path": path, "mode": "slice", "format": "json", "leaf": leaf}).(sliceReport)
+		got := decodeReport[sliceReport](t, run(t, map[string]any{"path": path, "mode": "slice", "format": "json", "leaf": leaf}))
 		if texts(got) != want || got.Session.Leaf != "" {
 			t.Errorf("leaf %v: %q leaf %q", leaf, texts(got), got.Session.Leaf)
 		}
@@ -403,7 +403,7 @@ func TestTheChosenLeafIsShownAndKeptByTheNextPageHint(t *testing.T) {
 			t.Errorf("missing %q:\n%s", want, md)
 		}
 	}
-	q := run(t, map[string]any{"path": path, "mode": "query", "query": "abandoned", "format": "json", "leaf": "a4"}).(queryReport)
+	q := decodeReport[queryReport](t, run(t, map[string]any{"path": path, "mode": "query", "query": "abandoned", "format": "json", "leaf": "a4"}))
 	if !strings.Contains(q.Hits[0].RetrievalHint, "leaf=a4") {
 		t.Errorf("a retrieval hint must name the leaf: %q", q.Hits[0].RetrievalHint)
 	}

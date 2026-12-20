@@ -7,11 +7,14 @@
 package pi_subagents
 
 import (
+	"bufio"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // setTempDir points every platform's temp lookup at dir: os.TempDir reads TMPDIR on Unix, TMP/TEMP on Windows.
@@ -166,6 +169,14 @@ func TestParentLinkDirVerification(t *testing.T) {
 		if err := ensureParentLinkDir(rt, false); err == nil || !strings.Contains(err.Error(), "unsafe mode") {
 			t.Fatalf("expected dialer check to refuse unsafe mode, got %v", err)
 		}
+		// the two second connections verify the directory before they dial, the way serveParentLink does: an event
+		// push or a question never reaches a socket this session has not checked
+		if err := pushEventToParent("sess-unsafe", "demo:x", nil); err == nil || !strings.Contains(err.Error(), "unsafe mode") {
+			t.Errorf("the event push did not refuse an unsafe directory: %v", err)
+		}
+		if _, err := askParent("sess-unsafe", "child-1", "hi", time.Second); err == nil || !strings.Contains(err.Error(), "unsafe mode") {
+			t.Errorf("the question did not refuse an unsafe directory: %v", err)
+		}
 	})
 	t.Run("refuses symlink dir", func(t *testing.T) {
 		base := t.TempDir()
@@ -181,5 +192,54 @@ func TestParentLinkDirVerification(t *testing.T) {
 		if _, err := listenParentLink("sess-sym"); err == nil || !strings.Contains(err.Error(), "not a real directory") {
 			t.Fatalf("expected symlink refusal, got %v", err)
 		}
+		if err := pushEventToParent("sess-sym", "demo:x", nil); err == nil || !strings.Contains(err.Error(), "not a real directory") {
+			t.Errorf("the event push did not refuse a symlinked directory: %v", err)
+		}
 	})
+}
+
+// TestOpDropsADesyncedChild: a line that is not a reply leaves the op channel holding a stale answer the next request
+// would read as its own, so op closes the connection and forgets it — the child answers "no link to that child" until
+// a later hello replaces it, and no later op reads the desynced stream.
+func TestOpDropsADesyncedChild(t *testing.T) {
+	t.Cleanup(closeSessionLink)
+	startSessionLink("link-desync")
+	path, err := parentLinkPath("link-desync")
+	if err != nil {
+		t.Fatalf("parentLinkPath: %v", err)
+	}
+	conn, err := net.Dial("unix", path)
+	if err != nil {
+		t.Fatalf("dial the link: %v", err)
+	}
+	defer conn.Close()
+	if _, err := conn.Write([]byte(`{"hello":{"session":"child-1"}}` + "\n")); err != nil {
+		t.Fatalf("hello: %v", err)
+	}
+	// a child that answers every request with a line that is not a reply
+	rd := bufio.NewReader(conn)
+	go func() {
+		for {
+			if _, err := rd.ReadBytes('\n'); err != nil {
+				return
+			}
+			_, _ = conn.Write([]byte("not a reply\n"))
+		}
+	}()
+
+	// the first op the registered child answers desyncs the channel, and the caller hears why
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		err = sendToChild("child-1", map[string]any{"op": "ping"})
+		if err != nil && strings.Contains(err.Error(), "malformed") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the desynced reply never reached the caller: %v", err)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err := sendToChild("child-1", map[string]any{"op": "ping"}); err == nil || !strings.Contains(err.Error(), "no link to that child") {
+		t.Fatalf("the desynced child was not dropped: %v", err)
+	}
 }

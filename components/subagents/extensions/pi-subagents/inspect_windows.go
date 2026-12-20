@@ -59,7 +59,9 @@ func windowsTerminalPackagePath() (string, error) {
 			continue
 		}
 		var key syscall.Handle
-		if err := syscall.RegOpenKeyEx(root, syscall.StringToUTF16Ptr(families+`\`+family), 0, keyRead, &key); err != nil {
+		// root is already the families key, so the family opens beneath it by name alone — the full path here would
+		// look for a subkey named families\<family> under families and never find the package.
+		if err := syscall.RegOpenKeyEx(root, syscall.StringToUTF16Ptr(family), 0, keyRead, &key); err != nil {
 			continue
 		}
 		fullName, err := reg_SZ(key, "PackageFullName")

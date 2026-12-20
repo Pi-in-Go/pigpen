@@ -5,8 +5,9 @@ package pi_subagents
 // that the parent session re-emits on its own bus; an emit on `pi-subagents:event-to-child:v1` carries one that every
 // linked child re-emits on its own bus. Both listeners live in every session (extension.go binds them at session
 // start, whether or not there is anything to bridge to), and each drops what it cannot deliver: a session with no
-// parent, a session with no linked children, a link that will not answer. Nothing is queued and nothing is reported —
-// a bridge event is a hint, and its emitter must never wait on the far side.
+// parent, a session with no linked children, a link that will not answer. Nothing is queued and nothing is
+// reported — a bridge event is a hint, and delivery never holds the session that emitted it: the listener returns at
+// once and the send runs on its own (the push, or one per linked child), so two events may arrive in either order.
 //
 // The envelope is strict: a payload that is not an object with a non-empty channel name is dropped rather than
 // forwarded as-is. That is what keeps a bridged event from cycling. Every hop across the link unwraps exactly one
@@ -23,6 +24,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -70,7 +72,9 @@ func bridgeToParent(_ sdk.Context, data any) error {
 	if parent == "" {
 		return nil // this session is not a delegated child: there is no parent bus to reach
 	}
-	_ = pushEventToParent(parent, envelope.Channel, envelope.Data)
+	go func() { // the push is the listener's own work: the emit that brought the event here does not wait on it
+		_ = pushEventToParent(parent, envelope.Channel, envelope.Data)
+	}()
 	return nil
 }
 
@@ -87,12 +91,17 @@ func bridgeToChildren(_ sdk.Context, data any) error {
 }
 
 // pushEventToParent opens the child's event connection to the parent's link, sends one contained event, and waits for
-// the parent's ack — the shape of askParent (contact.go) with no answer to wait for: the ack is the answer. The dial
-// retries because the parent's link may still be starting, exactly as serveParentLink's does.
+// the parent's ack — the shape of askParent (contact.go) with no answer to wait for: the ack is the answer. It dials
+// only a directory it has verified (link.go's rule for both ends: a squatted or symlinked path is not this link), and
+// the dial retries because the parent's link may still be starting, exactly as serveParentLink's does. The caller runs
+// it on its own goroutine, so its worst case — the retries, then the ack timeout — is its own.
 func pushEventToParent(parentSession, channel string, data any) error {
 	path, err := parentLinkPath(parentSession)
 	if err != nil {
 		return err
+	}
+	if err := ensureParentLinkDir(filepath.Dir(path), false); err != nil {
+		return err // refuse to dial a socket outside a verified per-user 0700 directory
 	}
 	var conn net.Conn
 	for try := 0; try < 5 && conn == nil; try++ {
@@ -111,6 +120,7 @@ func pushEventToParent(parentSession, channel string, data any) error {
 	if err != nil {
 		return err
 	}
+	_ = conn.SetWriteDeadline(time.Now().Add(linkAckTimeout))
 	if _, err := conn.Write(append(open, '\n')); err != nil {
 		return err
 	}
@@ -154,8 +164,9 @@ func serveBridgeEvent(conn net.Conn, channel string, data any) {
 	_, _ = conn.Write(append(out, '\n'))
 }
 
-// broadcastEventToChildren re-emits one contained event on every linked child's bus over the op channel. A child that
-// will not answer (its link dropped with the run) costs the others nothing and is skipped: the error is the drop.
+// broadcastEventToChildren re-emits one contained event on every linked child's bus over the op channel. Each child
+// is sent on its own: one that will not answer (its link dropped with the run) costs the others nothing, and the
+// session that emitted the event never waits on any of them — the error is the drop.
 func broadcastEventToChildren(channel string, data any) {
 	sessionLinkMu.Lock()
 	l := sessionLink
@@ -169,12 +180,10 @@ func broadcastEventToChildren(channel string, data any) {
 		sessions = append(sessions, session)
 	}
 	l.mu.Unlock()
-	if len(sessions) == 0 {
-		return
-	}
-	request := map[string]any{"op": "event", "channel": channel, "data": data}
 	for _, session := range sessions {
-		_ = l.op(session, request)
+		go func(session string) { // one request at a time per child (link.go's op channel) is inside l.op
+			_ = l.op(session, map[string]any{"op": "event", "channel": channel, "data": data})
+		}(session)
 	}
 }
 

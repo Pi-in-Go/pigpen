@@ -60,7 +60,8 @@ own bus (a child's push rides a second connection on the link's socket, the way 
 `pi-subagents:event-to-child:v1` carries one that every linked child re-emits on its own bus. Both channels exist in
 every session: one with no parent, or with no children linked, drops what it cannot deliver without reporting it, and so
 does a payload that is not `{channel, data}` — every hop unwraps exactly one layer, which is what keeps a bridged event
-from coming back around.
+from coming back around. Delivery is asynchronous and best-effort: the emit never waits on the far side, and two
+bridged events may arrive in either order.
 
 Thirteen agents ship with the package (the original's `scout`, `worker`, `reviewer`, ...). `PIG_SUBAGENT_PIG_BINARY` names the pig
 to start for a child; otherwise the pig running this extension, then a `pig` beside this program, then `PATH`. A child gets the

@@ -265,6 +265,38 @@ func TestReplyAcceptsTheChildSessionLabel(t *testing.T) {
 	_ = run
 }
 
+// The notification falls back to the child's own session id when no run pins it (runLabelForSession): the run has
+// settled, or none ever pinned the session, and the parked question is still answered by that id. With no question
+// waiting it says so — not that a run was not found, which is what the id never was.
+func TestReplyAnswersASessionWithNoRun(t *testing.T) {
+	fleet.reset()
+	t.Cleanup(fleet.reset)
+	startSessionLink("parent-f")
+	t.Cleanup(closeSessionLink)
+
+	conn := dialQuestion(t, "parent-f", "child-f", "still there?")
+	defer conn.Close()
+	waitParked(t, "child-f")
+
+	// no run pins child-f: the id is the session's own, and it answers the question directly
+	if _, err := actions["reply"].run(sdkContext(), map[string]any{"id": "child-f", "message": "yes"}); err != nil {
+		t.Fatalf("reply by a session with no run: %v", err)
+	}
+	line, err := bufio.NewReader(conn).ReadBytes('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(line), `"text":"yes"`) {
+		t.Errorf("the wire reply: %s", line)
+	}
+
+	// a session with nothing parked reports the question, not a missing run
+	_, err = actions["reply"].run(sdkContext(), map[string]any{"id": "child-f", "message": "again"})
+	if err == nil || !strings.Contains(err.Error(), "no question from that child is waiting for a reply") {
+		t.Errorf("without a parked question: %v", err)
+	}
+}
+
 func TestQuestionNotificationCarriesTheQuestionAndTheCall(t *testing.T) {
 	fleet.reset()
 	t.Cleanup(fleet.reset)

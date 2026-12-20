@@ -63,6 +63,24 @@ func dispatchBus(t *testing.T, h *Host, channel string, data any) string {
 	return ""
 }
 
+// waitForEmit waits for the extension to emit on channel — delivery across the link is asynchronous (event_bridge.go
+// never holds the session that emitted) — and returns the payload it carried.
+func waitForEmit(t *testing.T, h *Host, channel string) map[string]any {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, call := range h.CallsTo("events.emit") {
+			if call.Args["channel"] == channel {
+				payload, _ := call.Args["json"].(map[string]any)
+				return payload
+			}
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("nothing was re-emitted on %q", channel)
+	return nil
+}
+
 // TestBridgeListenersSubscribeAndRelease: every session carries the pair — bound at session start, released at
 // shutdown — whether or not it has a parent or children to bridge to.
 func TestBridgeListenersSubscribeAndRelease(t *testing.T) {
@@ -121,15 +139,7 @@ func TestBridgeEventReachesTheParentBus(t *testing.T) {
 	}); failure != "" {
 		t.Fatalf("the to-parent listener failed: %s", failure)
 	}
-	var got map[string]any
-	for _, call := range h.CallsTo("events.emit") {
-		if call.Args["channel"] == "demo:ping" {
-			got, _ = call.Args["json"].(map[string]any)
-		}
-	}
-	if got == nil {
-		t.Fatalf("the contained event never reached the parent bus: %#v", h.CallsTo("events.emit"))
-	}
+	got := waitForEmit(t, h, "demo:ping")
 	sub.Eq(t, got, map[string]any{"n": float64(1)}, "the payload re-emitted on the parent bus")
 }
 

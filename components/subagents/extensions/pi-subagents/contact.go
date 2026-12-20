@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -100,14 +101,17 @@ func (l *parentLink) question(conn net.Conn, session, text string) {
 		return
 	}
 	l.mu.Lock()
-	if old := l.questions[session]; old != nil {
-		// the child timed out on an earlier question and asked again: release the old waiter
+	old := l.questions[session]
+	l.questions[session] = conn
+	l.mu.Unlock()
+	if old != nil {
+		// the child timed out on an earlier question and asked again: release the old waiter, outside the lock — a
+		// write to a child that stopped reading must not hold every other question behind it
 		out, _ := json.Marshal(map[string]any{"error": "a newer question replaced this one"})
+		_ = old.SetWriteDeadline(time.Now().Add(linkAckTimeout))
 		_, _ = old.Write(append(out, '\n'))
 		_ = old.Close()
 	}
-	l.questions[session] = conn
-	l.mu.Unlock()
 	notifyQuestion(session, text)
 }
 
@@ -155,6 +159,9 @@ func askParent(parentSession, ownSession, text string, wait time.Duration) (stri
 	if err != nil {
 		return "", err
 	}
+	if err := ensureParentLinkDir(filepath.Dir(path), false); err != nil {
+		return "", err // refuse to dial a socket outside a verified per-user 0700 directory
+	}
 	var conn net.Conn
 	for try := 0; try < 5 && conn == nil; try++ {
 		c, err := net.DialTimeout("unix", path, 2*time.Second)
@@ -172,6 +179,7 @@ func askParent(parentSession, ownSession, text string, wait time.Duration) (stri
 	if err != nil {
 		return "", err
 	}
+	_ = conn.SetWriteDeadline(time.Now().Add(linkAckTimeout))
 	if _, err := conn.Write(append(q, '\n')); err != nil {
 		return "", err
 	}
@@ -238,16 +246,31 @@ func init() {
 	// in the control actions' order: the target, then the message.
 	registerAction("reply", []string{"id", "runId", "message"}, func(_ sdk.Context, params map[string]any) (any, error) {
 		run, msg := controlTarget(params, "reply")
+		message, _ := params["message"].(string)
 		if msg != "" {
-			// the notification names the run, but falls back to the child's session when no run pins it
-			if sid, _ := params["id"].(string); sid != "" {
+			sid, _ := params["id"].(string)
+			if sid == "" {
+				sid, _ = params["runId"].(string)
+			}
+			if sid != "" {
 				run = runBySession(sid)
 			}
 			if run == nil {
+				// The notification names the run, falling back to the child's own session id when no run pins it
+				// (runLabelForSession): that id answers the parked question with no run behind it — the run settled, or
+				// none ever pinned the session — and it is not a run id, so reply tries it before it reports the run
+				// missing.
+				if sid != "" {
+					if _, isRun := runNumberOf(sid); !isRun && jsTrim(message) != "" {
+						if err := answerQuestion(sid, message); err != nil {
+							return nil, sdk.NewToolError(fmt.Sprintf("Reply to session %s: %s.", sid, err.Error()))
+						}
+						return controlOK(fmt.Sprintf("Reply delivered to session %s.", sid)), nil
+					}
+				}
 				return nil, sdk.NewToolError(msg)
 			}
 		}
-		message, _ := params["message"].(string)
 		if jsTrim(message) == "" {
 			return nil, sdk.NewToolError("action='reply' requires message.")
 		}

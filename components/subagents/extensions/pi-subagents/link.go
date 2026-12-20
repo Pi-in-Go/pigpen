@@ -191,7 +191,11 @@ func (l *parentLink) hello(conn net.Conn, rd *bufio.Reader, session string) {
 	l.mu.Unlock()
 }
 
-// op sends one operation to the named child and waits for its reply.
+// op sends one operation to the named child and waits for its reply. A write that fails, a reply that never comes
+// (the ack timeout) and a line that is not a reply all leave this end holding a stream the next request cannot read
+// its own answer off — so the connection is closed and forgotten, and the child is "no link to that child" until a
+// later hello replaces it. A refusal (a well-formed {"ok":false}) is an answer, not a failure: the channel is still
+// in step and stays.
 func (l *parentLink) op(session string, request map[string]any) error {
 	l.mu.Lock()
 	c := l.conns[session]
@@ -209,10 +213,12 @@ func (l *parentLink) op(session string, request map[string]any) error {
 	}
 	_ = c.conn.SetDeadline(time.Now().Add(linkAckTimeout))
 	if _, err := c.conn.Write(append(line, '\n')); err != nil {
+		l.drop(session, c)
 		return err
 	}
 	reply, err := c.rd.ReadBytes('\n')
 	if err != nil {
+		l.drop(session, c)
 		return err
 	}
 	var r struct {
@@ -220,6 +226,7 @@ func (l *parentLink) op(session string, request map[string]any) error {
 		Error string `json:"error"`
 	}
 	if json.Unmarshal(reply, &r) != nil {
+		l.drop(session, c)
 		return errors.New("a malformed reply came back on the link")
 	}
 	if !r.OK {
@@ -229,6 +236,18 @@ func (l *parentLink) op(session string, request map[string]any) error {
 		return errors.New("the child refused the operation")
 	}
 	return nil
+}
+
+// drop closes a connection that can no longer be read in step and forgets it, when it is still the session's: a later
+// hello may already have replaced it, and that one stays. The caller holds c.mu, so a concurrent op on the same child
+// waits and then finds no link — which is the truth, rather than a stream whose replies have shifted by one.
+func (l *parentLink) drop(session string, c *linkConn) {
+	l.mu.Lock()
+	if l.conns[session] == c {
+		delete(l.conns, session)
+	}
+	l.mu.Unlock()
+	_ = c.conn.Close()
 }
 
 // serveParentLink dials the parent session's link and serves its operations until either end goes away. apply performs

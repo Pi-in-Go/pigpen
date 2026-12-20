@@ -160,17 +160,59 @@ func ParseCommandArgs(s string) []string {
 	return args
 }
 
-var digitsRE = regexp.MustCompile(`\$(\d+)`)
+var substituteArgsRE = regexp.MustCompile(`\$\{(\d+|ARGUMENTS|@):-([^}]*)\}|\$\{@:(\d+)(?::(\d+))?\}|\$(ARGUMENTS|@|\d+)`)
 
-// SubstituteArgs replaces $1.. and $@.
+// SubstituteArgs expands $1.., ${N:-default}, ${@:-default}, ${ARGUMENTS:-default},
+// ${@:N}, ${@:N:L}, $ARGUMENTS, and $@ in a single left-to-right pass so inserted
+// argument values are never re-scanned (matching PiG's SubstitutePromptArgs).
 func SubstituteArgs(content string, args []string) string {
-	result := strings.ReplaceAll(content, "$@", strings.Join(args, " "))
-	return digitsRE.ReplaceAllStringFunc(result, func(m string) string {
-		n, err := strconv.Atoi(m[1:])
-		if err != nil || n-1 < 0 || n-1 >= len(args) {
-			return ""
+	allArgs := strings.Join(args, " ")
+	return substituteArgsRE.ReplaceAllStringFunc(content, func(match string) string {
+		m := substituteArgsRE.FindStringSubmatch(match)
+		defaultTarget, defaultValue := m[1], m[2]
+		sliceStart, sliceLength := m[3], m[4]
+		simple := m[5]
+
+		if defaultTarget != "" {
+			var value string
+			if defaultTarget == "@" || defaultTarget == "ARGUMENTS" {
+				value = allArgs
+			} else if n, err := strconv.Atoi(defaultTarget); err == nil && n >= 1 && n <= len(args) {
+				value = args[n-1]
+			}
+			if value == "" {
+				return defaultValue
+			}
+			return value
 		}
-		return args[n-1]
+
+		if sliceStart != "" {
+			start, _ := strconv.Atoi(sliceStart)
+			start-- // 1-indexed -> 0-indexed
+			if start < 0 {
+				start = 0
+			}
+			if start >= len(args) {
+				return ""
+			}
+			if sliceLength != "" {
+				length, _ := strconv.Atoi(sliceLength)
+				end := len(args)
+				if length < len(args)-start {
+					end = start + length
+				}
+				return strings.Join(args[start:end], " ")
+			}
+			return strings.Join(args[start:], " ")
+		}
+
+		if simple == "ARGUMENTS" || simple == "@" {
+			return allArgs
+		}
+		if n, err := strconv.Atoi(simple); err == nil && n >= 1 && n <= len(args) {
+			return args[n-1]
+		}
+		return ""
 	})
 }
 

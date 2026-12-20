@@ -24,6 +24,34 @@ func TestSlashCommands(t *testing.T) {
 			t.Errorf("got %q", got)
 		}
 	})
+	t.Run("substituteArgs: supports $ARGUMENTS, ${:-default}, ${@:N}, ${@:N:L}, and single-pass expansion", func(t *testing.T) {
+		cases := []struct {
+			name string
+			tmpl string
+			args []string
+			want string
+		}{
+			{"issue 102 echo with args", "Echo: [$ARGUMENTS] [$@] [$1] [${1:-none}]", []string{"hello", "world"}, "Echo: [hello world] [hello world] [hello] [hello]"},
+			{"issue 102 echo empty", "Echo: [$ARGUMENTS] [$@] [$1] [${1:-none}]", nil, "Echo: [] [] [] [none]"},
+			{"default on missing and empty", "${1:-d1}|${2:-d2}|${3:-d3}", []string{"a", ""}, "a|d2|d3"},
+			{"all args default", "${@:-all}|${ARGUMENTS:-all2}", nil, "all|all2"},
+			{"all args default non-empty", "${@:-all}|${ARGUMENTS:-all2}", []string{"x", "y"}, "x y|x y"},
+			{"slice from N", "${@:2}|${@:0}|${@:9}", []string{"a", "b", "c"}, "b c|a b c|"},
+			{"slice from N length L", "${@:2:1}|${@:2:99}|${@:3:0}|${@:0:2}", []string{"a", "b", "c"}, "b|b c||a b"},
+			{"single pass does not rescan args", "$ARGUMENTS|$@|$1", []string{"$1", "$ARGUMENTS"}, "$1 $ARGUMENTS|$1 $ARGUMENTS|$1"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				if got := SubstituteArgs(tc.tmpl, tc.args); got != tc.want {
+					t.Errorf("SubstituteArgs(%q, %q) = %q, want %q", tc.tmpl, tc.args, got, tc.want)
+				}
+			})
+		}
+		cmds := []FileSlashCommand{{Name: "echo", Description: "echo", Content: "Echo: [$ARGUMENTS] [$@] [$1] [${1:-none}]", Source: "(user)"}}
+		if got, want := ExpandSlashCommand("/echo hello world", cmds), "Echo: [hello world] [hello world] [hello] [hello]"; got != want {
+			t.Errorf("ExpandSlashCommand = %q, want %q", got, want)
+		}
+	})
 	tw(t, "unit/slash-commands", "expandSlashCommand: expands known command", func(t *testing.T) {
 		cmds := []FileSlashCommand{{Name: "hello", Description: "(user)", Content: "Say hi to $1", Source: "(user)"}}
 		for in, want := range map[string]string{"/hello world": "Say hi to world", "/unknown world": "/unknown world", "not a command": "not a command"} {

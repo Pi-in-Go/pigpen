@@ -78,11 +78,14 @@ type runRecord struct {
 	ctrlMu     sync.Mutex
 	terminated bool
 	endIntent  runState // the state a terminated step takes: statePaused (interrupt, steer), stateStopped (stop) or stateFailed (deadline)
-	// the launch options the call set (runopts.go): the run's deadline, the checkpoint lead before it, and where the
-	// answer is persisted. All guarded by ctrlMu, all set before the run starts.
+	// the launch options the call set (runopts.go): the run's deadline, the checkpoint lead before it, where the
+	// answer is persisted, and how it returns (inline or file-only). All guarded by ctrlMu, all set before the run
+	// starts — except forkSessionID, which fork.go sets before the launch goroutine reads it.
 	timeoutMs       int
 	checkpointMs    int
 	outputPath      string
+	answerMode      string
+	forkSessionID   string
 	deadlineAt      time.Time
 	deadlineArmed   bool
 	deadlineStopped bool
@@ -1063,7 +1066,10 @@ func statusRunText(r *runRecord) string {
 	} else {
 		lines = append(lines, fmt.Sprintf(`Transcript: subagent({ action: "status", id: "%s", index: 0, view: "transcript" })`, r.id))
 	}
-	if session := runSessionFile(r); session != "" {
+	// resume continues the launch's pinned session (its guard reads the launch's dir/id, not a step's file): a pane
+	// child's session lives on the step and resume refuses it, so the hint offers only what the action accepts
+	_, dir, id := r.getLaunch()
+	if dir != "" && id != "" {
 		if len(r.steps) == 1 {
 			lines = append(lines, fmt.Sprintf(`Revive: subagent({ action: "resume", id: "%s", message: "..." })`, r.id))
 		} else {
@@ -1184,16 +1190,6 @@ func outputTail(output string, lines int) []string {
 	return out
 }
 
-// runSessionFile is the first session file a run's children have.
-func runSessionFile(r *runRecord) string {
-	for _, s := range r.steps {
-		if s.session != "" {
-			return s.session
-		}
-	}
-	return ""
-}
-
 // sortedIDs is the runs' ids, oldest first (used by error messages).
 func sortedIDs(runs []*runRecord) []string {
 	ids := make([]string, 0, len(runs))
@@ -1208,7 +1204,13 @@ func sortedIDs(runs []*runRecord) []string {
 
 func init() {
 	// `subagent({ action: "status" })` is the views' text surface; the original's run-status.ts serves it.
-	registerAction("status", []string{"id", "runId", "view", "index", "lines"}, func(_ sdk.Context, params map[string]any) (any, error) {
+	// `includeProgress` reaches status as it reaches every action: the original's shared params schema accepts it
+	// (its schemas.ts) and its run-status.ts reads nothing of it — only the execution path fills details.progress
+	// (subagent-executor.ts). Status validates it as the run path does and returns no progress, as the original does.
+	registerAction("status", []string{"id", "runId", "view", "index", "lines", "includeProgress"}, func(_ sdk.Context, params map[string]any) (any, error) {
+		if _, msg := includeProgressParam(params); msg != "" {
+			return nil, sdk.NewToolError(msg)
+		}
 		text, mode, errMsg := statusView(params)
 		if errMsg != "" {
 			return nil, sdk.NewToolError(errMsg)

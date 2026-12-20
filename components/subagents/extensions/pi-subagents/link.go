@@ -8,7 +8,11 @@ package pi_subagents
 // routes each operation to the right child.
 //
 // Wire: one JSON object per line. The child opens with {"hello":{"session":"<its session id>"}}; every request is
-// {"id":N,"op":"<name>","..."} and its reply is {"id":N,"ok":true} or {"id":N,"ok":false,"error":"..."}.
+// {"id":N,"op":"<name>","..."} and its reply is {"id":N,"ok":true} or {"id":N,"ok":false,"error":"..."}. A child
+// with a question (contact.go) opens a SECOND connection to the same socket — never a new filename — with
+// {"question":{"session":"<its session id>","text":"..."}} and reads {"reply":{"text":"..."}} off it. A child with
+// an event to bridge up (event_bridge.go) opens that second connection the same way, with
+// {"event":{"channel":"<name>","data":...}}, and reads {"ok":true} or {"ok":false,"error":"..."} off it.
 
 import (
 	"bufio"
@@ -78,10 +82,11 @@ type linkConn struct {
 
 // parentLink is a session's end of the link.
 type parentLink struct {
-	mu    sync.Mutex
-	ln    net.Listener
-	path  string
-	conns map[string]*linkConn // by the child's own session id
+	mu        sync.Mutex
+	ln        net.Listener
+	path      string
+	conns     map[string]*linkConn // by the child's own session id
+	questions map[string]net.Conn  // a child's parked question connection, by its session id (contact.go)
 }
 
 // listenParentLink starts the session's link at the agreed path.
@@ -99,7 +104,7 @@ func listenParentLink(sessionID string) (*parentLink, error) {
 		return nil, fmt.Errorf("the parent link cannot listen at %s: %w", path, err)
 	}
 	_ = os.Chmod(path, 0o600) // the link is this user's
-	l := &parentLink{ln: ln, path: path, conns: map[string]*linkConn{}}
+	l := &parentLink{ln: ln, path: path, conns: map[string]*linkConn{}, questions: map[string]net.Conn{}}
 	go l.accept(ln)
 	return l, nil
 }
@@ -108,7 +113,8 @@ func (l *parentLink) close() {
 	l.mu.Lock()
 	ln := l.ln
 	conns := l.conns
-	l.ln, l.conns = nil, map[string]*linkConn{}
+	questions := l.questions
+	l.ln, l.conns, l.questions = nil, map[string]*linkConn{}, map[string]net.Conn{}
 	l.mu.Unlock()
 	if ln != nil {
 		_ = ln.Close()
@@ -116,6 +122,9 @@ func (l *parentLink) close() {
 	os.Remove(l.path)
 	for _, c := range conns {
 		_ = c.conn.Close()
+	}
+	for _, c := range questions {
+		_ = c.Close()
 	}
 }
 
@@ -127,12 +136,14 @@ func (l *parentLink) accept(ln net.Listener) {
 		if err != nil {
 			return
 		}
-		go l.hello(conn)
+		go l.first(conn)
 	}
 }
 
-// hello reads the child's first line, which names it, and keeps the connection for requests.
-func (l *parentLink) hello(conn net.Conn) {
+// first reads the child's opening line and serves what it names: a hello registers the connection for requests, a
+// question starts the child's mid-run ask (contact.go), an event is re-emitted on this session's bus
+// (event_bridge.go). Anything else is not this protocol.
+func (l *parentLink) first(conn net.Conn) {
 	rd := bufio.NewReader(conn)
 	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
 	line, err := rd.ReadBytes('\n')
@@ -140,25 +151,51 @@ func (l *parentLink) hello(conn net.Conn) {
 		conn.Close()
 		return
 	}
-	var h struct {
-		Hello struct {
+	var open struct {
+		Hello *struct {
 			Session string `json:"session"`
 		} `json:"hello"`
+		Question *struct {
+			Session string `json:"session"`
+			Text    string `json:"text"`
+		} `json:"question"`
+		Event *struct {
+			Channel string `json:"channel"`
+			Data    any    `json:"data"`
+		} `json:"event"`
 	}
-	if json.Unmarshal(line, &h) != nil || h.Hello.Session == "" {
+	if json.Unmarshal(line, &open) != nil {
 		conn.Close()
 		return
 	}
 	_ = conn.SetReadDeadline(time.Time{})
+	switch {
+	case open.Question != nil:
+		l.question(conn, open.Question.Session, open.Question.Text)
+	case open.Hello != nil && open.Hello.Session != "":
+		l.hello(conn, rd, open.Hello.Session)
+	case open.Event != nil:
+		serveBridgeEvent(conn, open.Event.Channel, open.Event.Data)
+	default:
+		conn.Close()
+	}
+}
+
+// hello registers the connection for requests, replacing an earlier one for the same child (a later turn reconnects).
+func (l *parentLink) hello(conn net.Conn, rd *bufio.Reader, session string) {
 	l.mu.Lock()
-	if old := l.conns[h.Hello.Session]; old != nil {
+	if old := l.conns[session]; old != nil {
 		_ = old.conn.Close() // a later turn of the same child replaces its link
 	}
-	l.conns[h.Hello.Session] = &linkConn{conn: conn, rd: rd}
+	l.conns[session] = &linkConn{conn: conn, rd: rd}
 	l.mu.Unlock()
 }
 
-// op sends one operation to the named child and waits for its reply.
+// op sends one operation to the named child and waits for its reply. A write that fails, a reply that never comes
+// (the ack timeout) and a line that is not a reply all leave this end holding a stream the next request cannot read
+// its own answer off — so the connection is closed and forgotten, and the child is "no link to that child" until a
+// later hello replaces it. A refusal (a well-formed {"ok":false}) is an answer, not a failure: the channel is still
+// in step and stays.
 func (l *parentLink) op(session string, request map[string]any) error {
 	l.mu.Lock()
 	c := l.conns[session]
@@ -176,10 +213,12 @@ func (l *parentLink) op(session string, request map[string]any) error {
 	}
 	_ = c.conn.SetDeadline(time.Now().Add(linkAckTimeout))
 	if _, err := c.conn.Write(append(line, '\n')); err != nil {
+		l.drop(session, c)
 		return err
 	}
 	reply, err := c.rd.ReadBytes('\n')
 	if err != nil {
+		l.drop(session, c)
 		return err
 	}
 	var r struct {
@@ -187,6 +226,7 @@ func (l *parentLink) op(session string, request map[string]any) error {
 		Error string `json:"error"`
 	}
 	if json.Unmarshal(reply, &r) != nil {
+		l.drop(session, c)
 		return errors.New("a malformed reply came back on the link")
 	}
 	if !r.OK {
@@ -196,6 +236,18 @@ func (l *parentLink) op(session string, request map[string]any) error {
 		return errors.New("the child refused the operation")
 	}
 	return nil
+}
+
+// drop closes a connection that can no longer be read in step and forgets it, when it is still the session's: a later
+// hello may already have replaced it, and that one stays. The caller holds c.mu, so a concurrent op on the same child
+// waits and then finds no link — which is the truth, rather than a stream whose replies have shifted by one.
+func (l *parentLink) drop(session string, c *linkConn) {
+	l.mu.Lock()
+	if l.conns[session] == c {
+		delete(l.conns, session)
+	}
+	l.mu.Unlock()
+	_ = c.conn.Close()
 }
 
 // serveParentLink dials the parent session's link and serves its operations until either end goes away. apply performs

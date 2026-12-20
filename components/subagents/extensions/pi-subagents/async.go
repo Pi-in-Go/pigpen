@@ -7,6 +7,7 @@ package pi_subagents
 
 import (
 	"fmt"
+	"os"
 	"regexp"
 	"strings"
 	"sync"
@@ -75,7 +76,10 @@ func startAsyncRunOn(run *runRecord, cwd string, a *AgentConfig, task, model str
 // notifyTurnEnd delivers the completion notification once the run has settled (every turn terminal): whichever turn's
 // goroutine returns last sees the settled run and delivers the last turn's outcome exactly once (run.noticeSent). A
 // turn that queued the next one stays quiet for it, and a steered turn's answer is delivered as its steer reply.
+// Every turn end also repaints the widget: the ticker idles when nothing is live, so a settle that only woke the
+// ticker would leave the finished run showing "active now".
 func notifyTurnEnd(run *runRecord) {
+	fleet.changed()
 	fleet.mu.Lock()
 	for _, s := range run.steps {
 		if s.state == stateRunning || s.state == stateQueued {
@@ -118,26 +122,37 @@ func notifyTurnEnd(run *runRecord) {
 		preview: completionPreview(preview),
 		session: last.sessionPath(),
 	}
-	n.display = n.kind == "Detached foreground task" || n.status != "completed" || n.info != "" // its sendCompletion
-	// display rule, plus a steer reply: the model asked for that answer
+	// The port renders every completion notice in the transcript (a divergence from the original's sendCompletion
+	// display rule, which keeps a plain background success out of it): each background completion shows as the compact
+	// ● line notifyRenderer draws.
+	n.display = true
 	completions.deliver(n)
 }
 
 // steerMessage delivers the model's message to a run's child (the original's steer action). A child reached over the
 // parent link (link.go) receives it in its running turn — the host queues it at the next safe point, so the turn is
 // never interrupted and nothing in flight is lost. mode "follow_up" always queues the message for the run's next turn
-// instead; so does a steer the link cannot deliver. The receipt states which happened, as the original's does.
-func steerMessage(run *runRecord, message, mode string) string {
+// instead; so does a steer the link cannot deliver. The receipt states which happened, as the original's does. A run
+// that can neither be reached now nor continued later (no pinned session — a pane child, an in-memory run) is refused
+// up front: a queued message there could only fail when it drained, overwriting the completion notice on the way.
+func steerMessage(run *runRecord, message, mode string) (string, error) {
 	var undelivered error
 	if mode != "follow_up" {
 		if sid := run.runningChildSession(); sid != "" {
 			if err := sendToChild(sid, map[string]any{"op": "steer", "message": message}); err == nil {
 				run.markSteerReply()
-				return steeringReceipt(message, fmt.Sprintf("Steering delivered for run %s: the message joins its running turn at the next safe point; the turn is not interrupted.", run.id))
+				return steeringReceipt(message, fmt.Sprintf("Steering delivered for run %s: the message joins its running turn at the next safe point; the turn is not interrupted.", run.id)), nil
 			} else {
 				undelivered = err // the queued receipt below says the link could not deliver it, and why
 			}
 		}
+	}
+	_, dir, id := run.getLaunch()
+	if dir == "" || id == "" {
+		if undelivered != nil {
+			return "", fmt.Errorf("Run '%s' has no child session file to steer: the link could not deliver it: %v", run.id, undelivered)
+		}
+		return "", fmt.Errorf("Run '%s' has no child session file to steer.", run.id)
 	}
 	if run.queueSteer(message) {
 		go drainSteers(run)
@@ -150,7 +165,7 @@ func steerMessage(run *runRecord, message, mode string) string {
 	if undelivered != nil {
 		body += fmt.Sprintf(" The link could not deliver it: %v.", undelivered)
 	}
-	return steeringReceipt(message, body)
+	return steeringReceipt(message, body), nil
 }
 
 // drainSteers runs steer messages queued behind the current turn as further turns (the original's follow-up turns) and
@@ -203,16 +218,29 @@ func steeringReceipt(message, receipt string) string {
 }
 
 // resumeRun starts a follow-up run on the stopped one's session (the original's resume: a new run id per pass).
-func resumeRun(old *runRecord, message string) *runRecord {
+// The call's deadline options arm as at launch, but with no default: the original's resume path resolves no launch
+// timeout (it returns before resolveSingleAgentLaunchTimeout), so a resumed run without `timeoutMs` runs unbounded.
+// The revived run keeps the old run's output file — the original's foregroundContract?.output ??
+// recoveryDescriptor?.outputPath — so its answer persists where the original run's did. cwd is the effective cwd the
+// resume action resolved: the old run's recorded one, or the call's when it recorded none (the original's
+// effectiveCwd = target.cwd ?? requestCwd).
+func resumeRun(old *runRecord, message string, timeoutMs, checkpointMs int, cwd string) *runRecord {
 	base, dir, id := old.getLaunch()
 	req := continuationRequest(base, message)
-	run := fleet.beginRun("single", old.name, message, old.cwd)
+	if cwd != old.cwd {
+		req.Cwd = cwd // only ever fills the empty case: a run that recorded a cwd keeps launching there
+	}
+	run := fleet.beginRun("single", old.name, message, cwd)
 	run.setResumedFrom(old.id)
 	run.setLaunch(req, dir, id)
+	run.setLaunchOptions(timeoutMs, checkpointMs, old.outputFile())
+	run.setOutputMode(old.outputMode())
 	run.setTurnNotice("Background task")
+	run.armDeadline()
 	run.beginSteerPump()
 	st := run.addStep(old.name, message, old.lastThinking())
 	go func() {
+		defer run.stopDeadline() // a settled resumed run keeps no timer, as a launched run does not
 		_, _ = runStep(run.currentDone(), run, st, req, nil)
 		drainSteers(run)
 	}()
@@ -259,7 +287,10 @@ func controlTarget(params map[string]any, action string) (*runRecord, string) {
 
 func init() {
 	// The control actions (the original's run-status and control channels). Each one refuses what it cannot run.
-	registerAction("stop", []string{"id", "runId"}, func(_ sdk.Context, params map[string]any) (any, error) {
+	// `message` is accepted and read by nothing: the original's shared params schema carries it on every action (its
+	// schemas.ts describes it as resume/steer guidance) and its stopAsyncRun takes no message — stop ignores it, so the
+	// port ignores it too, and the key never falls through to the install refusal.
+	registerAction("stop", []string{"id", "runId", "message"}, func(_ sdk.Context, params map[string]any) (any, error) {
 		run, msg := controlTarget(params, "stop")
 		if msg != "" {
 			return nil, sdk.NewToolError(msg)
@@ -293,16 +324,48 @@ func init() {
 		if !run.isLive() {
 			return nil, sdk.NewToolError(fmt.Sprintf("Async run '%s' is not running or queued and cannot be steered.", run.id))
 		}
-		return controlOK(steerMessage(run, jsTrim(message), steerMode(params))), nil
+		receipt, err := steerMessage(run, jsTrim(message), steerMode(params))
+		if err != nil {
+			return nil, sdk.NewToolError(err.Error())
+		}
+		return controlOK(receipt), nil
 	})
-	registerAction("resume", []string{"id", "runId", "message"}, func(_ sdk.Context, params map[string]any) (any, error) {
-		run, msg := controlTarget(params, "resume")
+	registerAction("resume", []string{"id", "runId", "message", "task", "timeoutMs", "maxRuntimeMs", "checkpointBeforeDeadlineMs", "model", "cwd"}, func(ctx sdk.Context, params map[string]any) (any, error) {
+		// the original's order in resumeAsyncRun: the follow-up, then the deadline, then the model refusal, and only
+		// then the run it resumes — its own test resumes a missing id with an over-long timeout and expects the
+		// timeout error, so every input is read before the target is looked up.
+		message, _ := params["message"].(string)
+		if params["message"] == nil { // the original's message ?? task: a nullish message falls back, an empty one does not
+			message, _ = params["task"].(string)
+		}
+		if jsTrim(message) == "" {
+			return nil, sdk.NewToolError("action='resume' requires message.")
+		}
+		timeoutMs := 0 // no default: the original's resume path applies no launch timeout
+		if has(params, "timeoutMs") || has(params, "maxRuntimeMs") {
+			var msg string
+			timeoutMs, msg = runTimeoutParam(params)
+			if msg != "" {
+				return nil, sdk.NewToolError(msg)
+			}
+		}
+		checkpointMs, msg := checkpointParam(params)
 		if msg != "" {
 			return nil, sdk.NewToolError(msg)
 		}
-		message, _ := params["message"].(string)
-		if jsTrim(message) == "" {
-			return nil, sdk.NewToolError("Resume requires message.")
+		outputMode := ""
+		if has(params, "outputMode") { // validated with the other inputs, applied to the revived run below
+			outputMode, msg = outputModeParam(params)
+			if msg != "" {
+				return nil, sdk.NewToolError(msg)
+			}
+		}
+		if has(params, "model") { // the original refuses the override with this text, not with a port refusal
+			return nil, sdk.NewToolError("action='resume' reuses the persisted child model and does not accept a model override.")
+		}
+		run, msg := controlTarget(params, "resume")
+		if msg != "" {
+			return nil, sdk.NewToolError(msg)
 		}
 		if run.isLive() {
 			return nil, sdk.NewToolError(fmt.Sprintf("Async run '%s' is still running; steer it or stop it first.", run.id))
@@ -316,7 +379,26 @@ func init() {
 			// pane children and in-memory runs carry none
 			return nil, sdk.NewToolError(fmt.Sprintf("Run '%s' has no child session file to resume.", run.id))
 		}
-		next := resumeRun(run, message)
+		// The effective cwd (the original's effectiveCwd = target.cwd ?? requestCwd): the run's recorded cwd wins and is
+		// checked before the revival (its validateResumeCwd, with its text — the same check that turns a moved project
+		// into one clear line instead of a child that cannot start); the call's `cwd` is the revived run's only when the
+		// run recorded none, and then preflighted as any launch (its preflightLaunchCwd).
+		effective := run.cwd
+		if effective != "" {
+			if st, err := os.Stat(effective); err != nil || !st.IsDir() {
+				return nil, sdk.NewToolError(fmt.Sprintf("Async run '%s' required cwd does not exist: %s", run.id, effective))
+			}
+		} else if requested, _ := params["cwd"].(string); requested != "" {
+			cwd, err := resolveRunCwd(ctx.Cwd(), requested)
+			if err != nil {
+				return nil, sdk.NewToolError(err.Error())
+			}
+			effective = cwd
+		}
+		next := resumeRun(run, jsTrim(message), timeoutMs, checkpointMs, effective)
+		if outputMode != "" {
+			next.setOutputMode(outputMode)
+		}
 		return controlOK(followUpStartedMessage(next.id)), nil
 	})
 }

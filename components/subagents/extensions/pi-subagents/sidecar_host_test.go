@@ -9,7 +9,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
+
+	sub "github.com/MichaelKinsy/pigpen/pi-subagents"
 )
 
 // resumeSidecar is a sidecar as a recovered session writes it: one paused run with its child session pinned and its
@@ -72,6 +76,73 @@ func widgetRows(t *testing.T, h *Host, key string) []string {
 		t.Fatalf("the %s widget was never set", key)
 	}
 	return rows
+}
+
+// TestResumeCwdWhenTheRunRecordedNone covers resume's `cwd` as the original's requestCwd (its effectiveCwd =
+// target.cwd ?? requestCwd): a restored run that recorded no cwd runs where the call asks, and a directory that is
+// not there is refused with the original's launch preflight text before any child starts.
+func TestResumeCwdWhenTheRunRecordedNone(t *testing.T) {
+	// an own child capture: the shared fake appends from the child's goroutine, so this test reads its records through
+	// its own mutex and waits on a signal instead of polling the shared slice
+	var mu sync.Mutex
+	var got []sub.ChildRequest
+	launched := make(chan struct{}, 4)
+	sub.SetRunChild(t, func(_ <-chan struct{}, req sub.ChildRequest) (sub.ChildResult, error) {
+		mu.Lock()
+		got = append(got, req)
+		mu.Unlock()
+		launched <- struct{}{}
+		return sub.ChildResult{Stdout: "ok"}, nil
+	})
+	// the same restored run without its recorded cwd: the child request's (last in its object) and the run's
+	noCwd := strings.Replace(resumeSidecar, ",\n        \"cwd\": \"C:/work/dialogs\"", "", 1)
+	noCwd = strings.Replace(noCwd, "      \"cwd\": \"C:/work/dialogs\",\n", "", 1)
+	if strings.Contains(noCwd, "C:/work/dialogs") {
+		t.Fatal("the fixture still records a cwd")
+	}
+	cwd := tmp(t)
+	sessions := tmp(t)
+	writeFile(t, filepath.Join(sessions, "s1.subagents.json"), noCwd)
+	session := "s1"
+	h := StartHost(t, Extension(), HostOptions{Cwd: cwd, Mode: "rpc", OnCallValue: func(method string, args map[string]any) (any, string) {
+		switch method {
+		case "getSessionFile":
+			return map[string]any{"sessionFile": filepath.Join(sessions, session+".jsonl")}, ""
+		case "sessionRead":
+			switch args["method"] {
+			case "getSessionDir":
+				return sessions, ""
+			case "getSessionId":
+				return session, ""
+			}
+		}
+		return map[string]any{}, ""
+	}})
+	h.Fire("session_start", map[string]any{"reason": "resume"})
+
+	// the call's cwd is the revived run's, because the run recorded none
+	asked := tmp(t)
+	_, failure := h.Tool("subagent", map[string]any{"action": "resume", "id": "run-7", "message": "continue in the new tree", "cwd": asked})
+	eq(t, failure, "", "resume with a cwd")
+	select {
+	case <-launched:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the revived child never ran")
+	}
+	mu.Lock()
+	last := got[len(got)-1]
+	started := len(got)
+	mu.Unlock()
+	eq(t, last.Cwd, asked, "the revived child runs where the call asked")
+
+	// a cwd that is not there is refused with the original's preflight text, and no child starts
+	_, failure = h.Tool("subagent", map[string]any{"action": "resume", "id": "run-7", "message": "again", "cwd": filepath.Join(cwd, "not-there-yet")})
+	if !strings.Contains(failure, "Subagent launch aborted: cwd does not exist: "+filepath.Join(cwd, "not-there-yet")) {
+		t.Errorf("resume with a missing cwd: %q", failure)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	eq(t, len(got), started, "no child started")
 }
 
 func TestResumeReattachesTheFleet(t *testing.T) {

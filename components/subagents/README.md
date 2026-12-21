@@ -56,12 +56,16 @@ original); then:
 
 Two event-bus channels bridge the sessions of the parent link (event_bridge.go): an emit on
 `pi-subagents:event-to-parent:v1` carries a contained event `{channel, data}` that this session's parent re-emits on its
-own bus (a child's push rides a second connection on the link's socket, the way a question does), and an emit on
-`pi-subagents:event-to-child:v1` carries one that every linked child re-emits on its own bus. Both channels exist in
-every session: one with no parent, or with no children linked, drops what it cannot deliver without reporting it, and so
-does a payload that is not `{channel, data}` — every hop unwraps exactly one layer, which is what keeps a bridged event
-from coming back around. Delivery is asynchronous and best-effort: the emit never waits on the far side, and two
-bridged events may arrive in either order.
+own bus, and an emit on `pi-subagents:event-to-child:v1` carries one that every linked child re-emits on its own bus.
+Each child opens one persistent, full-duplex event connection after its control connection starts; events use bounded
+per-direction queues rather than a new connection or goroutine per event. Both channels exist in every session: one
+with no parent, no linked children, or no established event connection drops what it cannot deliver without reporting
+it, and so does a payload that is not `{channel, data}` — every hop unwraps exactly one layer, which keeps a bridged
+event from coming back around. Delivery is asynchronous and best-effort: the emit never waits on the far side, there
+are no event acknowledgements, delivery retries, or replays, a full queue drops the new event, and a broken
+connection drops queued and in-flight events. The transport reconnects with backoff and a fresh queue so later events
+can proceed. Events on one connection are queued in order; different children are independent. Consumers that need
+recovery should use their own acknowledgements, sequence numbers, snapshots, or other loss-tolerant protocol.
 
 Thirteen agents ship with the package (the original's `scout`, `worker`, `reviewer`, ...). `PIG_SUBAGENT_PIG_BINARY` names the pig
 to start for a child; otherwise the pig running this extension, then a `pig` beside this program, then `PATH`. A child gets the

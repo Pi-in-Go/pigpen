@@ -2,6 +2,7 @@ package frontend
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
@@ -62,5 +63,34 @@ func TestLateSessionFileGoesAheadOfTheTranscript(t *testing.T) {
 	ops := h.applyFrameOps(fe.Frame{SessionFile: &file})
 	if len(ops) != 1 || ops[0].([]any)[0] != "add" || ops[0].([]any)[1] != "pig.session" || ops[0].([]any)[3] != "n.x" {
 		t.Fatalf("late session file = %#v", ops)
+	}
+}
+
+// Resuming the pane after Tern restarts is PiG's report (OSC 7577), one
+// command per process: the member writes none, whatever its environment
+// holds, when the session file is named, changes or goes.
+func TestMemberLeavesProgramResumeToPiG(t *testing.T) {
+	h := readyEnv(t, map[string]string{"OSC7577_TOKEN": "dummy-token-replace-me", "HOME": "/home/u"})
+	a, none := "/sessions/a.jsonl", ""
+	// Apply directly: the harness's helpers take the output they read.
+	for _, frame := range []fe.Frame{
+		{SessionFile: &a}, {SessionFile: &none}, {SessionFile: &a},
+		{Ops: []fe.Op{footerOp(fe.Insert, fe.Footer{Cwd: "~/src", Model: "m"})}},
+	} {
+		if err := h.session.Apply(frame); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.session.Suspend()
+	h.session.Resume()
+	if err := h.session.Close(); err != nil {
+		t.Fatal(err)
+	}
+	out := h.out.take()
+	if !strings.Contains(out, "\x1b]7;file://") || !strings.Contains(out, "/sessions/a.jsonl") {
+		t.Fatalf("the output lacks the directory report or the session node: %q", out)
+	}
+	if strings.Contains(out, "\x1b]7577;") {
+		t.Fatalf("the member wrote a program resume report: %q", out)
 	}
 }

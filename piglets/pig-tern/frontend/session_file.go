@@ -7,6 +7,14 @@ import "github.com/stencil-hq/tern/sdk/go/tern"
 // surface (a Tern plugin, Carly's Lua) finds it by id without knowing the
 // process behind the pane: its href is the file, and it has none while the
 // session is not persisted. The node draws nothing.
+//
+// The node is for readers of the surface only. Bringing the pane back in
+// this session after Tern restarts is PiG's own work: it reports its resume
+// command to Tern's daemon with OSC 7577, authenticated by the token Tern
+// put in OSC7577_TOKEN, which PiG takes out of the environment before the
+// member opens. The member has no token and must report nothing there: Tern
+// keeps one command per process, so a report from the member would replace
+// PiG's.
 
 // sessionNodeID is the id of that node, and sessionRole its role.
 const (

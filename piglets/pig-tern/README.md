@@ -47,6 +47,7 @@ The member draws only when all of these hold. Otherwise it declines and PiG uses
 | Clicks on an extension's view | PiG's terminal click, with the view path, the clicked list item and the click count (so a double click counts), reaches the extension's component as a mouse click does in PiG's own renderer |
 | Footer folder | a path span that opens in Tern's Files pane on click |
 | Working directory | OSC 7 with the session's directory whenever it changes, so links, the Files pane and new splits start where PiG works |
+| Resume after a Tern restart | nothing of the member's: PiG itself reports `pig-tern --session <id>` and the session's directory to Tern through the Program Resume Protocol (OSC 7577), and Tern's daemon runs that command again in the pane after a restart or a reboot. See [Resume after a Tern restart](#resume-after-a-tern-restart) |
 | File paths on tool cards | the path of a Read, Edit or Write card links to the file, so ⌘-click opens it in Tern |
 | PiG's theme | PiG picks a light or dark theme from Tern's appearance, so switching Tern's appearance switches PiG's theme |
 | Contrast | an extension view's theme overrides are corrected as Tern corrects a palette: text reads at least 4.5:1 (3:1 for muted, dim and border tokens) on every Tern surface it can land on, in light and dark, so a theme made for a dark terminal stays readable on Tern's light surface |
@@ -60,6 +61,15 @@ Keys still reach PiG directly, so a picker or prefs sheet behaves like PiG's own
 The surface opens as a chat session (`chat: true`) and marks its pieces with Tern's chat parts (`chatPart` on prompts, replies, thoughts and the working row; `composerPart` on the editor, model, thinking level and usage), so Tern draws the transcript in the user's Chat style (Reader, Spine or Console) and treats the pane as an agent: its tab wears the agent icon, and the Agents widget, `cx.agents` and Carly reach it. Because the editor takes `send`, they can prompt PiG. A prompt that arrives while PiG cannot take input, for example during first-time setup, waits until it can.
 
 Frames respect Tern's credits. Tern acknowledges no frame while a pane is hidden, so PiG's startup fits in two frames and later frames wait until the pane shows: an agent started in a background tab still receives its prompt.
+
+## Resume after a Tern restart
+
+A pane that ran `pig-tern` comes back in the same PiG session after Tern's daemon restarts or the machine reboots. PiG does this, not the member: Tern sets `OSC7577_TOKEN` for the first process of a pane, PiG takes it out of the environment at startup (so the member and extensions never see it) and reports its resume command with OSC 7577 once the session has a file, and again when the session changes. Tern keeps the command while PiG runs, or when PiG ended less than two seconds before the daemon did, and drops it when the user quits.
+
+- The reported program is the Piglet's name, `pig-tern`, not the path it was started from. Put the Binary on `PATH` under that name: one started as `./pig-tern`, or renamed, is not found when Tern runs the command again.
+- Stock `pig --piglet pig-tern` reports `pig --session <id>` without `--piglet`, so it comes back in the same session drawn by PiG's ANSI renderer.
+- A session that is not persisted (`--no-session`, or before the first message) reports nothing, and the pane comes back as a shell.
+- The surface Tern saved stays in the scrollback, closed and read-only; the resumed PiG opens a new one below it.
 
 ## Trial: omp's role vocabulary
 

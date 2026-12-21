@@ -187,7 +187,7 @@ func TestApplyHonorsCreditsAndFoldsWhileWaiting(t *testing.T) {
 	want := jsonOps(t,
 		[]any{"set", "dock.editor", map[string]any{"placeholder": "d"}},
 		[]any{"text", "dock.editor", "replace", "xy"},
-		[]any{"add", "n.m", "main", nil, map[string]any{"id": "n.m", "k": "md", "p": map[string]any{"text": "a", "stream": true, "role": "pig.assistant"}}},
+		[]any{"add", "n.m", "main", nil, map[string]any{"id": "n.m", "k": "md", "p": map[string]any{"text": "a", "stream": true, "role": "pig.assistant", "chatPart": "reply"}}},
 		[]any{"text", "n.m", "append", "bcd"},
 	)
 	if !reflect.DeepEqual(ops, want) {

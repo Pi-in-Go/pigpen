@@ -8,8 +8,8 @@
     {
       "name": "tern-sdk",
       "authors": ["Stencil Labs, Inc."],
-      "url": "https://github.com/stencil-hq/tern-sdk",
-      "revision": "25444b122bfb8b9fe01829e3fde16d5f74791474",
+      "url": "https://github.com/stencil-hq/tern/tree/main/sdk/go/tern",
+      "revision": "e7f8ef39ec36463e5a1c3f9675108e52e11e5ccd",
       "license": "MIT",
       "licenseFile": "licenses/tern-sdk-LICENSE",
       "attributionFile": "CREDITS.md"

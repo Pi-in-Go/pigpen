@@ -58,13 +58,13 @@ func (s *session) workingElement(id string, working fe.Working, startedAt time.T
 			Size:    ui.SizeSM,
 		}
 		return ui.Row{
-			Common:   ui.Common{Key: id, Role: "pig.working"},
+			Common:   ui.Common{Key: id, Role: "pig.working", Props: map[string]any{"chatPart": "working"}},
 			Align:    ui.AlignCenter,
 			Gap:      ui.GapSM,
 			Children: []tern.Element{indicator, ui.Row{Common: ui.Common{Key: "fill", Grow: 1}}, stop},
 		}
 	}
-	common := ui.Common{Key: id, Role: "pig.working"}
+	common := ui.Common{Key: id, Role: "pig.working", Props: map[string]any{"chatPart": "working"}}
 	if spinnerless(working) {
 		return ui.Text{Common: common, Text: h.text}
 	}
@@ -181,11 +181,18 @@ func footerHot(footer fe.Footer) (slots [footerSlots]hot, statuses []hot) {
 // A click on the model runs PiG's /model and one on the effort glyph runs
 // /thinking, through run (see runCommand), so their pickers open as when
 // typed.
+// footerParts names the footer segments Tern reads as composer parts, so
+// cx.agents and the phone know PiG's model, thinking level and usage.
+var footerParts = map[string]string{"model": "model", "effort": "effort", "usage": "usage"}
+
 func footerElement(id string, footer fe.Footer, ompRoles bool, run func(command string)) tern.Element {
 	slots, statuses := footerHot(footer)
 	wide := &ui.Bounds{W: ui.Ch(12)}
 	common := func(key string, h hot) ui.Common {
 		c := ui.Common{Key: key, Tone: h.tone, Hidden: h.hidden}
+		if part := footerParts[key]; part != "" {
+			c.Props = map[string]any{"composerPart": part}
+		}
 		if ompRoles {
 			c.Role = footerRoles[key]
 		}

@@ -886,6 +886,12 @@ func (s *session) setRows(rows int) bool {
 	return changed
 }
 
+// composerProps marks PiG's editor as the prompt composer, Tern's part for
+// the field that takes prompts (docs/src/protocol/documents.md): Carly,
+// plugins (cx.agents) and agent blocks send prompts only to a field inside
+// one.
+var composerProps = map[string]any{"composerPart": "composer"}
+
 // element describes a node's view, without handlers. clicks reports whether
 // the elements of the node's view take clicks, as PiG's clicks on the node.
 func (s *session) element(e *entry, clicks bool) tern.Element {
@@ -898,7 +904,7 @@ func (s *session) element(e *entry, clicks bool) tern.Element {
 		if s.ompRoles {
 			return s.ompComposerElement(e, n, clicks)
 		}
-		return ui.Editor{Common: ui.Common{Key: e.id}, Field: ui.Field{Placeholder: ui.T(n.Placeholder), Sendable: n.Sendable}}
+		return ui.Editor{Common: ui.Common{Key: e.id, Props: composerProps}, Field: ui.Field{Placeholder: ui.T(n.Placeholder), Sendable: n.Sendable}}
 	case fe.Working:
 		if s.ompRoles {
 			return s.ompWorkingElement(e.id, n, e.startedAt)

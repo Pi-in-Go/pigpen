@@ -858,11 +858,12 @@ func parseCommaInt(s string) int {
 // Tern's chat styles reach the md only as that col's child.
 func markdownNode(id string, md fe.MarkdownText, ompRoles bool) tern.WireNode {
 	if md.Role == fe.RoleUser {
-		role := "pig.user"
+		props := map[string]any{"role": "pig.user", "tone": "user", "chatPart": "prompt"}
 		if ompRoles {
-			role = "omp.user"
+			// omp's role says the part itself (Tern reads the dialect).
+			props = map[string]any{"role": "omp.user", "tone": "user"}
 		}
-		return tern.WireNode{ID: id, K: tern.KindCard, P: map[string]any{"role": role, "tone": "user"}, C: []tern.WireNode{
+		return tern.WireNode{ID: id, K: tern.KindCard, P: props, C: []tern.WireNode{
 			{ID: id + ".md", K: tern.KindMd, P: map[string]any{"text": md.Text}},
 		}}
 	}
@@ -871,7 +872,7 @@ func markdownNode(id string, md fe.MarkdownText, ompRoles bool) tern.WireNode {
 			{ID: id + ".md", K: tern.KindMd, P: map[string]any{"text": md.Text, "stream": md.Streaming}},
 		}}
 	}
-	return tern.WireNode{ID: id, K: tern.KindMd, P: map[string]any{"text": md.Text, "stream": md.Streaming, "role": "pig.assistant"}}
+	return tern.WireNode{ID: id, K: tern.KindMd, P: map[string]any{"text": md.Text, "stream": md.Streaming, "role": "pig.assistant", "chatPart": "reply"}}
 }
 
 // thinkingNode draws a thinking run as a muted collapsible card around its
@@ -884,7 +885,7 @@ func thinkingNode(id string, thinking fe.Thinking, ompRoles bool) tern.WireNode 
 		props := map[string]any{"head": "Thinking", "role": "omp.thinking", "collapsible": true, "collapsed": thinking.Hidden}
 		return tern.WireNode{ID: id, K: tern.KindSection, P: props, C: []tern.WireNode{md}}
 	}
-	props := map[string]any{"head": "Thinking", "role": "pig.thinking", "tone": "muted", "collapsible": true, "collapsed": thinking.Hidden}
+	props := map[string]any{"head": "Thinking", "role": "pig.thinking", "chatPart": "thought", "tone": "muted", "collapsible": true, "collapsed": thinking.Hidden}
 	return tern.WireNode{ID: id, K: tern.KindCard, P: props, C: []tern.WireNode{md}}
 }
 

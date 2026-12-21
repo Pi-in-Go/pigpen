@@ -40,7 +40,7 @@ func TestEditorIsAFocusedTernEditor(t *testing.T) {
 	if len(ops) != 4 || ops[0].([]any)[0] != "add" || ops[0].([]any)[1] != "dock.editor" || ops[0].([]any)[2] != "dock" {
 		t.Fatalf("insert = %#v", ops)
 	}
-	if n := node(ops, "dock.editor"); n["k"] != "editor" || !reflect.DeepEqual(props(n), map[string]any{"key": "editor", "placeholder": "Ask"}) {
+	if n := node(ops, "dock.editor"); n["k"] != "editor" || !reflect.DeepEqual(props(n), map[string]any{"composerPart": "composer", "key": "editor", "placeholder": "Ask"}) {
 		t.Fatalf("editor node = %#v", n)
 	}
 	want := jsonOps(t,
@@ -114,7 +114,7 @@ func TestWorkingIsATernSpinner(t *testing.T) {
 	h := ready(t)
 	working := fe.Working{Kind: fe.WorkingAgent, Message: "Working", Interval: 80}
 	ops := h.applyOps(workingOp(fe.Insert, working))
-	if n := node(ops, "dock.working"); len(ops) != 1 || n["k"] != "spinner" || !reflect.DeepEqual(props(n), map[string]any{"key": "working", "style": "braille", "label": "Working", "role": "pig.working"}) {
+	if n := node(ops, "dock.working"); len(ops) != 1 || n["k"] != "spinner" || !reflect.DeepEqual(props(n), map[string]any{"key": "working", "style": "braille", "label": "Working", "chatPart": "working", "role": "pig.working"}) {
 		t.Fatalf("insert = %#v", ops)
 	}
 	renders := h.session.renders
@@ -137,7 +137,7 @@ func TestWorkingIsATernSpinner(t *testing.T) {
 	working = fe.Working{Kind: fe.WorkingAgent, Message: "Working", Frames: []string{}}
 	ops = h.applyOps(workingOp(fe.Update, working))
 	if len(ops) != 2 || ops[0].([]any)[0] != "del" || ops[1].([]any)[4].(map[string]any)["k"] != "text" ||
-		!reflect.DeepEqual(props(node(ops, "dock.working")), map[string]any{"key": "working", "role": "pig.working", "text": "Working"}) {
+		!reflect.DeepEqual(props(node(ops, "dock.working")), map[string]any{"key": "working", "chatPart": "working", "role": "pig.working", "text": "Working"}) {
 		t.Fatalf("no spinner = %#v", ops)
 	}
 	working.Message = "Waiting"
@@ -273,10 +273,10 @@ func TestFooterIsATernStatusStrip(t *testing.T) {
 		"branch":   {"icon": "branch", "text": "main", "priority": 5},
 		"session":  {"icon": "message", "priority": 3, "hidden": true},
 		"status.0": {"text": "lint ok", "priority": 2},
-		"usage":    {"side": "right", "text": "↑1.3k ↓340 R900 W10 CH60.0% $0.013 (sub)", "priority": 6},
+		"usage":    {"composerPart": "usage", "side": "right", "text": "↑1.3k ↓340 R900 W10 CH60.0% $0.013 (sub)", "priority": 6},
 		"context":  {"side": "right", "text": "25.0%/200k (auto)", "priority": 8},
 		"xp":       {"side": "right", "text": "xp", "tone": "warning", "priority": 1, "hidden": true},
-		"model": {"side": "right", "icon": "model", "text": "(anthropic) claude • high → haiku • low", "priority": 9, "min": map[string]any{"w": "12ch"},
+		"model": {"composerPart": "model", "side": "right", "icon": "model", "text": "(anthropic) claude • high → haiku • low", "priority": 9, "min": map[string]any{"w": "12ch"},
 			"title": "Select model (/model)", "actions": map[string]any{"click": "click"}},
 	} {
 		want["key"] = id
@@ -288,7 +288,7 @@ func TestFooterIsATernStatusStrip(t *testing.T) {
 		t.Fatalf("meter = %#v", doc["dock.footer.context.meter"])
 	}
 	if effort := node(ops, "dock.footer.model.effort"); effort["k"] != "effort" || !reflect.DeepEqual(doc["dock.footer.model.effort"],
-		map[string]any{"key": "effort", "level": "high", "title": "Thinking level (/thinking)", "actions": map[string]any{"click": "click"}}) {
+		map[string]any{"composerPart": "effort", "key": "effort", "level": "high", "title": "Thinking level (/thinking)", "actions": map[string]any{"click": "click"}}) {
 		t.Fatalf("effort = %#v", doc["dock.footer.model.effort"])
 	}
 }

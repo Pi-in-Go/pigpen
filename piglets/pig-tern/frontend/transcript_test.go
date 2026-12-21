@@ -47,7 +47,7 @@ func TestAssistantMarkdownStreamsByAppend(t *testing.T) {
 	}
 	insert := md("Looking", true)
 	insert.Kind = fe.Insert
-	want := jsonOps(t, []any{"add", "n.n1.0", "main", nil, map[string]any{"id": "n.n1.0", "k": "md", "p": map[string]any{"text": "Looking", "stream": true, "role": "pig.assistant"}}})
+	want := jsonOps(t, []any{"add", "n.n1.0", "main", nil, map[string]any{"id": "n.n1.0", "k": "md", "p": map[string]any{"text": "Looking", "stream": true, "role": "pig.assistant", "chatPart": "reply"}}})
 	if ops := h.applyOps(insert); !reflect.DeepEqual(ops, want) {
 		t.Fatalf("insert = %#v", ops)
 	}
@@ -231,7 +231,7 @@ func TestFinalNodesSettle(t *testing.T) {
 		[]any{"settle", "n.b.0"},
 		[]any{"set", "n.b.1", map[string]any{"status": "done", "badges": []any{map[string]any{"text": "done", "tone": "success"}}}},
 		[]any{"settle", "n.b.1"},
-		[]any{"add", "n.m", "main", nil, map[string]any{"id": "n.m", "k": "card", "p": map[string]any{"role": "pig.user", "tone": "user"}, "c": []any{map[string]any{"id": "n.m.md", "k": "md", "p": map[string]any{"text": "Next"}}}}},
+		[]any{"add", "n.m", "main", nil, map[string]any{"id": "n.m", "k": "card", "p": map[string]any{"role": "pig.user", "tone": "user", "chatPart": "prompt"}, "c": []any{map[string]any{"id": "n.m.md", "k": "md", "p": map[string]any{"text": "Next"}}}}},
 		[]any{"settle", "n.m"},
 		[]any{"settle", "n.l"},
 	)
@@ -299,7 +299,7 @@ func TestEvictedNodesGetNoOps(t *testing.T) {
 		user(fe.Update, "c", 2, "three more"),
 	)
 	want := jsonOps(t,
-		[]any{"add", "n.x", "main", "n.c", map[string]any{"id": "n.x", "k": "card", "p": map[string]any{"role": "pig.user", "tone": "user"}, "c": []any{map[string]any{"id": "n.x.md", "k": "md", "p": map[string]any{"text": "first"}}}}},
+		[]any{"add", "n.x", "main", "n.c", map[string]any{"id": "n.x", "k": "card", "p": map[string]any{"role": "pig.user", "tone": "user", "chatPart": "prompt"}, "c": []any{map[string]any{"id": "n.x.md", "k": "md", "p": map[string]any{"text": "first"}}}}},
 		[]any{"settle", "n.x"},
 		[]any{"text", "n.c.md", "append", " more"},
 		[]any{"settle", "n.c"},

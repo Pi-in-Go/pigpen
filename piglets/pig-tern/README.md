@@ -2,7 +2,7 @@
 
 PiG drawn natively in [Tern](https://stencil.so/tern). Run directly in a Tern pane, PiG's interactive mode becomes a Tern Surface Protocol surface: messages render as Markdown, tool calls as tool cards, edits as diffs, selectors as pickers, settings as a prefs sheet, and the input editor as a Tern editor. Outside Tern, PiG draws as usual.
 
-**Needs PiG 0.5.3 or later (the member requires SDK v0.5.3).** The Piglet fills the frontend slot (`slots.frontend`, PiG D91) and the member uses PiG's component kit and extension mouse delivery (D103), all in PiG's SDK since 0.5.0. Pigpen builds and tests it on PiG 0.5.3, its pinned release. PiG 0.4.1 rejects `slots.frontend`.
+**Needs a PiG whose frontend SDK is newer than any release.** The Piglet fills the frontend slot (`slots.frontend`, PiG D91) and the member uses PiG's component kit and extension mouse delivery (D103), all in PiG's SDK since 0.5.0. The omp look and the library hooks also read frontend SDK additions that PiG 0.9.5, the newest release, does not carry (queued messages, the structured autocomplete, the hardware cursor session), so the member builds against a PiG source checkout that has them.
 
 **Source only, not a published release.** No release Binary is published. A frontend member is fused into a Piglet Binary, so build one with the reviewed PiG (set `PIG_SOURCE_ROOT` to a git checkout of it):
 
@@ -10,10 +10,10 @@ PiG drawn natively in [Tern](https://stencil.so/tern). Run directly in a Tern pa
 npm run stage
 pig piglet validate dist/staged/piglets/pig-tern/piglet.yaml
 PIG_SOURCE_ROOT=/path/to/pig-git-checkout \
-  pig piglet build dist/staged/piglets/pig-tern/piglet.yaml --format binary --out ./pig-tern
+  pig piglet build dist/staged/piglets/pig-tern/piglet.yaml --format binary --targets darwin/arm64 --out ./pig-tern
 ```
 
-Then run `./pig-tern` in a Tern pane. Building needs a Go toolchain, not Node.js. The member links Stencil's Go SDK for Tern (`github.com/stencil-hq/tern-sdk/go/tern`), a module outside PiG, so the build needs network access to the Go module proxy or a Go module cache that already holds `tern-sdk` `v0.2.1-0.20261123044329-25444b122bfb` and its `golang.org/x` requirements. See the root [release blockers](../../RELEASE-BLOCKERS.md).
+Pass the `--targets` your machine needs (`darwin/arm64`, `linux/amd64`, ...). Then run `./pig-tern` in a Tern pane. Building needs a Go toolchain, not Node.js. The member links Stencil's Go SDK for Tern (`github.com/stencil-hq/tern/sdk/go/tern`), a module outside PiG, so the build needs network access to the Go module proxy or a Go module cache that already holds it at `v1.0.1` and its `golang.org/x` requirements. See the root [release blockers](../../RELEASE-BLOCKERS.md).
 
 ## When it draws natively
 
@@ -57,7 +57,7 @@ The member draws only when all of these hold. Otherwise it declines and PiG uses
 
 Keys still reach PiG directly, so a picker or prefs sheet behaves like PiG's own selector; Tern's pointer events on it become the same actions.
 
-The surface opens as a chat session (`chat: true`), so Tern draws the transcript in the user's Chat style (Reader, Spine or Console) and treats the pane as an agent: its tab wears the agent icon, and the Agents widget, `cx.agents` and Carly reach it. Because the editor takes `send`, they can prompt PiG. A prompt that arrives while PiG cannot take input, for example during first-time setup, waits until it can.
+The surface opens as a chat session (`chat: true`) and marks its pieces with Tern's chat parts (`chatPart` on prompts, replies, thoughts and the working row; `composerPart` on the editor, model, thinking level and usage), so Tern draws the transcript in the user's Chat style (Reader, Spine or Console) and treats the pane as an agent: its tab wears the agent icon, and the Agents widget, `cx.agents` and Carly reach it. Because the editor takes `send`, they can prompt PiG. A prompt that arrives while PiG cannot take input, for example during first-time setup, waits until it can.
 
 Frames respect Tern's credits. Tern acknowledges no frame while a pane is hidden, so PiG's startup fits in two frames and later frames wait until the pane shows: an agent started in a background tab still receives its prompt.
 
@@ -134,4 +134,4 @@ func Frontend() fe.Frontend {
 
 ## Credits
 
-The composition and the frontend member are MIT, Michael Kinsy. The member is built on **tern-sdk**, Stencil's official Go SDK for Tern (`github.com/stencil-hq/tern-sdk/go/tern` at commit `25444b122bfb` of 2026-11-23, the newest of its `main`, 16 commits after its last tag v0.2.0; MIT, © Stencil Labs, Inc., <https://github.com/stencil-hq/tern-sdk>). A Binary that fuses the member redistributes it; see [CREDITS.md](CREDITS.md) and [licenses/tern-sdk-LICENSE](licenses/tern-sdk-LICENSE).
+The composition and the frontend member are MIT, Michael Kinsy. The member is built on **Stencil's official Go SDK for Tern** (`github.com/stencil-hq/tern/sdk/go/tern` v1.0.1, in Tern's repository; MIT, © Stencil Labs, Inc., <https://github.com/stencil-hq/tern/tree/main/sdk>). A Binary that fuses the member redistributes it; see [CREDITS.md](CREDITS.md) and [licenses/tern-sdk-LICENSE](licenses/tern-sdk-LICENSE).

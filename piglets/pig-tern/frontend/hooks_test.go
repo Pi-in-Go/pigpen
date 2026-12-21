@@ -335,13 +335,14 @@ func TestStructuredTranscriptNodesToastAssistantTurnAndFormCard(t *testing.T) {
 
 	// AssistantTurn assertions.
 	at := node(ops, "n.turn1")
-	if at == nil || at["k"] != tern.KindCol || props(at)["role"] != "pig.assistant" {
+	if at == nil || at["k"] != tern.KindCol || props(at)["role"] != "pig.assistant" || props(at)["chatPart"] != "reply" {
 		t.Fatalf("assistant turn = %#v", at)
 	}
-	if th := node(ops, "n.turn1.th"); th == nil || th["k"] != tern.KindCard {
+	// The parts keep PiG's ids (reply.go).
+	if th := node(ops, "n.th"); th == nil || th["k"] != tern.KindSection || props(th)["chatPart"] != "thought" {
 		t.Fatalf("assistant turn thinking = %#v", th)
 	}
-	if md := node(ops, "n.turn1.md"); md == nil || md["k"] != tern.KindMd || props(md)["text"] != "Done." {
+	if md := node(ops, "n.md"); md == nil || md["k"] != tern.KindMd || props(md)["text"] != "Done." {
 		t.Fatalf("assistant turn md = %#v", md)
 	}
 	if usage := node(ops, "n.turn1.usage"); usage == nil || usage["k"] != tern.KindText || props(usage)["role"] != "pig.turn.usage" {

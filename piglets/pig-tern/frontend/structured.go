@@ -10,13 +10,6 @@ import (
 	"github.com/stencil-hq/tern/sdk/go/tern/ui"
 )
 
-// StructuredTranscript opts into PiG's additive D91 structured transcript nodes
-// when requested via Options.StructuredTranscript. Sessions without it set
-// return the zero value so existing flat-stream behaviour stays unchanged.
-func (s *session) StructuredTranscript() fe.StructuredTranscriptOptions {
-	return s.structuredTranscript
-}
-
 // toastNode maps a fe.Toast to a native TSP toast node.
 func toastNode(id string, t fe.Toast) tern.WireNode {
 	text := strings.TrimSpace(stripANSI(t.Text))
@@ -48,93 +41,6 @@ func toastNode(id string, t fe.Toast) tern.WireNode {
 		props["hidden"] = true
 	}
 	return tern.WireNode{ID: id, K: tern.KindToast, P: props}
-}
-
-// assistantTurnNode maps a fe.AssistantTurn to a col[pig.assistant] holding
-// its ordered Thinking/Markdown parts, optional terminal error notice, and
-// optional per-turn usage footer.
-func (s *session) assistantTurnNode(id string, turn fe.AssistantTurn) tern.WireNode {
-	children := make([]tern.WireNode, 0, len(turn.Parts)+2)
-	for i, part := range turn.Parts {
-		pid := part.ID
-		if pid == "" {
-			pid = fmt.Sprintf("%d", i)
-		}
-		childID := id + "." + pid
-		switch {
-		case part.Thinking != nil:
-			children = append(children, thinkingNode(childID, *part.Thinking, s.ompRoles))
-		case part.Markdown != nil:
-			children = append(children, tern.WireNode{
-				ID: childID,
-				K:  tern.KindMd,
-				P: map[string]any{
-					"text":   part.Markdown.Text,
-					"stream": part.Markdown.Streaming,
-				},
-			})
-		}
-	}
-	if len(turn.TerminalError) > 0 {
-		errText := strings.TrimSpace(stripANSI(strings.Join(turn.TerminalError, "\n")))
-		if errText != "" {
-			children = append(children, tern.WireNode{
-				ID: id + ".error",
-				K:  tern.KindToast,
-				P: map[string]any{
-					"role": "pig.assistant.error",
-					"tone": string(ui.ToneError),
-					"text": errText,
-				},
-			})
-		}
-	}
-	if turn.TurnUsage != nil && !turn.Streaming {
-		u := turn.TurnUsage
-		total := u.Input + u.CacheWrite + u.Output
-		if total > 0 || u.Cost > 0 || u.Duration > 0 {
-			rec := TurnUsageRecord{
-				Input:      u.Input,
-				Output:     u.Output,
-				CacheRead:  u.CacheRead,
-				CacheWrite: u.CacheWrite,
-				Cost:       u.Cost,
-				ElapsedMs:  u.Duration.Milliseconds(),
-			}
-			text, title := ompFormatTurnUsage(rec)
-			children = append(children, tern.WireNode{
-				ID: id + ".usage",
-				K:  tern.KindText,
-				P: map[string]any{
-					"role":  "pig.turn.usage",
-					"title": title,
-					"spans": []any{map[string]any{"t": text, "s": "muted"}},
-				},
-			})
-		}
-	}
-	if s.assistantTurnFooter != nil {
-		if footerNode, ok := s.assistantTurnFooter(AssistantTurnContext{
-			ID:        id,
-			Turn:      turn,
-			Footer:    s.footer,
-			HasFooter: s.hasFooter,
-		}); ok && footerNode.K != "" {
-			if footerNode.ID == "" {
-				footerNode.ID = id + ".footer"
-			}
-			children = append(children, footerNode)
-		}
-	}
-	role := "pig.assistant"
-	if s.ompRoles {
-		role = "omp.assistant"
-	}
-	props := map[string]any{"role": role}
-	if len(children) == 0 {
-		props["hidden"] = true
-	}
-	return tern.WireNode{ID: id, K: tern.KindCol, P: props, C: children}
 }
 
 // formCardState tracks live user edits for an active inline fe.FormCard in

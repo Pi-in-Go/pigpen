@@ -67,13 +67,22 @@ type mainEntry struct {
 	// shellMemo caches the last computed shell presentation for a bash ToolCard
 	// so repeated re-renders with identical inputs avoid re-running the parser.
 	shellMemo *ompShellMemo
+	// turnTail is what the reply sent for an AssistantTurn holds after its
+	// parts (reply.go).
+	turnTail []tern.WireNode
 }
 
 // textRef is the boxed TSP id that streamed assistant text patches: the
-// node itself, or its md child in the omp role trial (markdownNode).
+// last part of a reply (turnRef), or for a flat message the node itself,
+// or its md child in the omp role trial (markdownNode).
 func (s *session) textRef(id string, node fe.Node) any {
-	if md, ok := node.(fe.MarkdownText); ok && s.ompRoles && md.Role != fe.RoleUser {
-		return id + ".md"
+	switch n := node.(type) {
+	case fe.AssistantTurn:
+		return turnRef(id, n)
+	case fe.MarkdownText:
+		if s.ompRoles && n.Role != fe.RoleUser {
+			return id + ".md"
+		}
 	}
 	return id
 }
@@ -263,13 +272,15 @@ func (s *session) settle(e *mainEntry, at int) {
 	s.queue(tern.OpSettle(e.id))
 }
 
-// final reports whether PiG is done with a transcript node: a message or a
-// thinking run that stopped streaming, a tool call that ended, and lines
+// final reports whether PiG is done with a transcript node: a reply, a
+// message or a thinking run that stopped streaming, a tool call that ended, and lines
 // another node follows (PiG redraws the last ones, such as a loader). PiG
 // may still change a final node (a fold, a late result, a new width); the
 // patch then clears the hint and the node settles again.
 func final(node fe.Node, last bool) bool {
 	switch n := node.(type) {
+	case fe.AssistantTurn:
+		return !n.Streaming
 	case fe.MarkdownText:
 		return !n.Streaming
 	case fe.Thinking:
@@ -278,8 +289,6 @@ func final(node fe.Node, last bool) bool {
 		return n.Status == fe.ToolDone || n.Status == fe.ToolError || n.Status == fe.ToolCancelled
 	case fe.Toast:
 		return true
-	case fe.AssistantTurn:
-		return !n.Streaming
 	case fe.FormCard:
 		return false
 	default:
@@ -307,6 +316,9 @@ func (s *session) evict(ids []string) {
 func (s *session) patchMain(e *mainEntry, prev, next fe.Node) bool {
 	id := e.id
 	switch n := next.(type) {
+	case fe.AssistantTurn:
+		p, ok := prev.(fe.AssistantTurn)
+		return ok && s.patchTurn(e, p, n)
 	case fe.MarkdownText:
 		p, ok := prev.(fe.MarkdownText)
 		if !ok || p.Role != n.Role {
@@ -542,6 +554,8 @@ func (s *session) mainNode(id string, node fe.Node) tern.WireNode {
 func (s *session) mainNodeFor(e *mainEntry, node fe.Node) tern.WireNode {
 	id := e.id
 	switch n := node.(type) {
+	case fe.AssistantTurn:
+		return s.turnNode(e, n)
 	case fe.Thinking:
 		if s.ompRoles {
 			return s.ompThinkingNode(id, n, e.startedAt, e.endedAt, e.thinkingCollapsed)
@@ -576,8 +590,6 @@ func (s *session) mainNodeFor(e *mainEntry, node fe.Node) tern.WireNode {
 			}
 		}
 		return toastNode(id, n)
-	case fe.AssistantTurn:
-		return s.assistantTurnNode(id, n)
 	case fe.FormCard:
 		return s.formCardNode(id, n)
 	case fe.Lines:

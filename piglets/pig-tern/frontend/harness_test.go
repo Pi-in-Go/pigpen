@@ -57,9 +57,11 @@ type harness struct {
 	sends     []string
 	actions   []fe.Action
 	clicks    []fe.Click
-	timeout   func()
-	syncs     int
-	resized   int
+	// interrupts counts PiG's Interrupt calls.
+	interrupts int
+	timeout    func()
+	syncs      int
+	resized    int
 }
 
 func newHarness(t *testing.T) *harness {
@@ -81,6 +83,11 @@ func newHarnessEnv(t *testing.T, vars map[string]string) *harness {
 	origSend := env.Send
 	origAct := env.Act
 	origClick := env.Click
+	origInterrupt := env.Interrupt
+	env.Interrupt = func() {
+		origInterrupt()
+		h.record(func() { h.interrupts++ })
+	}
 	env.Fallback = func(reason string) {
 		origFallback(reason)
 		h.record(func() { h.fallbacks = append(h.fallbacks, reason) })

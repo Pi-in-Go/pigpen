@@ -56,13 +56,14 @@ type entry struct {
 
 // rawProps are the props of a dock node sent as raw ops.
 type rawProps struct {
-	// text is the editor's, the dock lines' or a spinnerless indicator's
-	// text, cursor the editor's cursor, and ghost the editor's inline ghost.
+	// text is the editor's or the dock lines' text, cursor the editor's
+	// cursor, and ghost the editor's inline ghost.
 	text   string
 	cursor int
 	ghost  string
-	// hot are the dock lines' or the spinner's other props.
-	hot             hot
+	// hot are the dock lines' other props, or the working label's props.
+	hot hot
+	// A picker's rows and query.
 	items           []any
 	order, current  []string
 	selected, query string
@@ -909,7 +910,11 @@ func (s *session) element(e *entry, clicks bool) tern.Element {
 		if s.ompRoles {
 			return s.ompWorkingElement(e.id, n, e.startedAt)
 		}
-		return s.workingElement(e.id, n, e.startedAt)
+		var stop func()
+		if clicks && s.env.Interrupt != nil {
+			stop = s.interrupt
+		}
+		return s.workingElement(e.id, n, e.startedAt, stop)
 	case fe.Footer:
 		filtered := s.filterFooter(n)
 		if s.ompRoles {

@@ -11,14 +11,22 @@ import (
 	"time"
 )
 
-// workingElement draws PiG's working indicator as a Tern spinner labeled with
-// its message. Tern animates the spinner, so PiG's ticks send nothing. Tern
-// spinners have fixed styles: PiG's default frames are Tern's braille, and an
-// extension's own frames draw as braille too; an extension that hides the
-// spinner (no frames) leaves its message as text. The retry countdown takes
-// the warning tone that PiG draws it in. Later changes of the label (or
-// text) and tone are raw props (see queueWorking).
-func (s *session) workingElement(id string, working fe.Working, startedAt time.Time) tern.Element {
+// workingElement draws PiG's working indicator as the dock row Tern reads
+// as a running turn (chatPart "working"): a spinner, PiG's message as the
+// label child, and a Stop button while PiG can abort what runs. Tern
+// animates the spinner, so PiG's ticks send nothing. Tern spinners have
+// fixed styles: PiG's default frames are Tern's braille, and an extension's
+// own frames draw as braille too; an extension that hides the spinner (no
+// frames) leaves the label alone. The retry countdown takes the warning
+// tone that PiG draws it in. Later changes of the message and tone go to
+// the label as raw props (see queueWorking).
+//
+// Options.WorkingRenderer draws the indicator in its place. The omp look
+// has a row of its own (ompWorkingElement).
+//
+// stop is the button's click, or nil for a row without one: the mirrored
+// dock of a fullscreen overlay takes no clicks of its own.
+func (s *session) workingElement(id string, working fe.Working, startedAt time.Time, stop func()) tern.Element {
 	if s.workingRenderer != nil {
 		var interruptFn func()
 		if working.Interruptible && s.env.Interrupt != nil {
@@ -34,45 +42,23 @@ func (s *session) workingElement(id string, working fe.Working, startedAt time.T
 		}
 	}
 	h := workingHot(working)
-	if working.Interruptible && s.env.Interrupt != nil {
-		var indicator tern.Element
-		if spinnerless(working) {
-			indicator = ui.Text{Common: ui.Common{Key: "label"}, Text: h.text}
-		} else {
-			indicator = ui.Spinner{
-				Common: ui.Common{Key: "label", Tone: h.tone},
-				Style:  ui.SpinnerBraille,
-				Label:  ui.T(h.text),
-			}
-		}
-		stop := ui.Button{
-			Common: ui.Common{
-				Key:     "stop",
-				Role:    "pig.working.stop",
-				Title:   "Stop (esc)",
-				OnClick: func(*tern.Action) { s.interrupt() },
-			},
-			Text:    "Stop",
-			Keys:    []string{"escape"},
-			Variant: ui.ButtonQuiet,
-			Size:    ui.SizeSM,
-		}
-		return ui.Row{
-			Common:   ui.Common{Key: id, Role: "pig.working", Props: map[string]any{"chatPart": "working"}},
-			Align:    ui.AlignCenter,
-			Gap:      ui.GapSM,
-			Children: []tern.Element{indicator, ui.Row{Common: ui.Common{Key: "fill", Grow: 1}}, stop},
-		}
+	children := make([]tern.Element, 0, 4)
+	if !spinnerless(working) {
+		children = append(children, ui.Spinner{Common: ui.Common{Key: "spinner"}, Style: ui.SpinnerBraille})
 	}
-	common := ui.Common{Key: id, Role: "pig.working", Props: map[string]any{"chatPart": "working"}}
-	if spinnerless(working) {
-		return ui.Text{Common: common, Text: h.text}
+	children = append(children, ui.Text{Common: ui.Common{Key: "label", Role: "pig.working.label", Tone: h.tone}, Text: h.text})
+	if working.Interruptible && stop != nil {
+		button := ui.Button{Common: ui.Common{Key: "stop", Role: "pig.working.stop", Title: "Stop (esc)"}, Text: "Stop", Keys: []string{"esc"}, Variant: ui.ButtonQuiet, Size: ui.SizeSM}
+		button.OnClick = func(*tern.Action) { stop() }
+		// The filler takes the row's free width, so the button sits at its end.
+		children = append(children, ui.Row{Common: ui.Common{Key: "fill", Grow: 1}}, button)
 	}
-	common.Tone = h.tone
-	return ui.Spinner{Common: common, Style: ui.SpinnerBraille, Label: ui.T(h.text)}
+	return ui.Row{Common: ui.Common{Key: id, Role: "pig.working", Props: map[string]any{"chatPart": "working"}}, Gap: ui.GapSM, Children: children}
 }
 
-// interrupt calls Env.Interrupt if the session is active.
+// interrupt stops what PiG works on, from a Stop control, through the path
+// Escape takes while PiG works (Env.Interrupt): PiG does nothing with it
+// once idle.
 func (s *session) interrupt() {
 	s.mu.Lock()
 	ok := !s.closed && !s.fellBack
@@ -97,8 +83,8 @@ func workingHot(working fe.Working) hot {
 	return h
 }
 
-// queueWorking queues a change of the indicator's message, as the spinner's
-// label or the text, and of its tone. A fresh indicator's view holds them.
+// queueWorking queues a change of the indicator's message and tone, on
+// the row's label. A fresh indicator's view holds them.
 func (s *session) queueWorking(e *entry, working fe.Working, fresh bool) {
 	if s.ompRoles {
 		s.queueOmpWorking(e, working, fresh)
@@ -109,19 +95,11 @@ func (s *session) queueWorking(e *entry, working fe.Working, fresh bool) {
 		return
 	}
 	h := workingHot(working)
-	targetID := e.tid
-	if working.Interruptible && s.env.Interrupt != nil {
-		targetID = e.tid + ".label"
+	if fresh {
+		e.raw.hot = h
+		return
 	}
-	switch {
-	case fresh:
-		e.raw.text, e.raw.hot = h.text, h
-	case spinnerless(working):
-		s.patchText(targetID, e.raw.text, h.text)
-		e.raw.text = h.text
-	default:
-		s.setProps(targetID, "label", &e.raw.hot, h)
-	}
+	s.setProps(e.tid+".label", "text", &e.raw.hot, h)
 }
 
 // The footer's segments and glyphs with raw props, and their keys under

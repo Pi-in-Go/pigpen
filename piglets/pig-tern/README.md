@@ -29,13 +29,13 @@ The member draws only when all of these hold. Otherwise it declines and PiG uses
 | PiG | Tern |
 | --- | --- |
 | User messages | a card around an `md` node |
-| Assistant messages | `md` nodes; streamed text arrives as appends |
-| Thinking | a collapsible card that follows PiG's thinking toggle |
+| Assistant messages | one reply per message: a `col` holding its thinking and its `md` text in order, with its tool calls after it; streamed text arrives as appends. A message that was aborted or failed is marked `interrupted` and ends in PiG's error line |
+| Thinking | a collapsible `section` inside its reply that follows PiG's thinking toggle, live while it streams |
 | Tool calls | collapsible `tool` nodes with name, target, status (including cancelled), a toned status badge, elapsed time and output; JSON output renders as a foldable `json` node (or `tree` when `json` is absent) and the output of a successful `ls`, `find` or `tree` as a `tree` node. A collapsed card shows the last 5 lines of plain output and the first 10 of a JSON value or tree |
 | Edit results | `diff` nodes inside the tool card, with the added and removed line counts |
 | `/session` | a `stats` strip of headline figures and a `table` with `MeterCell` and `SparkCell` shares and splits |
 | Input editor | an `editor` node with `edit`, `undo` and `send`, without PiG's border lines; it reports `sendable` when PiG can take a prompt |
-| Working indicator | a `spinner` above the editor that Tern animates, so spinner ticks send no frames; a retry countdown has the warning tone |
+| Working indicator | a row above the editor with a `spinner` that Tern animates, so spinner ticks send no frames, and PiG's message; a retry countdown has the warning tone. While PiG can abort what runs, the row ends in a Stop button that interrupts it, as Escape does |
 | Working and idle state | OSC 9;4 terminal progress while PiG works, repeated every second, and cleared when it stops, so Tern's agent list and `cx.agents:wait` see a working PiG whatever PiG's `showTerminalProgress` setting says |
 | Program status | PiG's OSC 7501 reports (working, blocked with the dialog's title, done, error, idle) go to Tern as PiG writes them. Tern's pane icon, inbox and banners follow PiG, and Tern asks before closing the pane only while PiG works or waits for you |
 | Footer | a `status` strip: directory, branch, session name, token usage and cost, context with a `meter` (warning above 70%, error above 90%), model with an `effort` for the thinking level, and extension statuses. A click on the model opens PiG's `/model` picker and one on the effort glyph its `/thinking` picker, while PiG is idle |

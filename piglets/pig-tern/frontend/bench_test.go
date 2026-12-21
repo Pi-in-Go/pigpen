@@ -120,6 +120,37 @@ func BenchmarkStreamingToken100(b *testing.B)   { benchmarkStreamingToken(b, 100
 func BenchmarkStreamingToken2000(b *testing.B)  { benchmarkStreamingToken(b, 2000) }
 func BenchmarkStreamingToken10000(b *testing.B) { benchmarkStreamingToken(b, 10000) }
 
+// One streaming token of a reply: the last part of the streaming assistant
+// turn, after a finished thought, grows by one word.
+func BenchmarkStreamingTurnToken(b *testing.B) {
+	const messages = 2000
+	s, out := openBench(b, messages)
+	turn := func(text string) fe.Op {
+		return fe.Op{Kind: fe.Update, Region: fe.RegionMain, ID: "turn", Index: messages + 1, Node: fe.AssistantTurn{Streaming: true, Parts: []fe.AssistantPart{
+			{ID: "turn.0", Thinking: &fe.Thinking{Text: "Read the file first."}},
+			{ID: "turn.1", Markdown: &fe.MarkdownText{Role: fe.RoleAssistant, Text: text, Streaming: true}},
+		}}}
+	}
+	insert := turn("Start")
+	insert.Kind = fe.Insert
+	if err := s.Apply(fe.Frame{Ops: []fe.Op{insert}}); err != nil {
+		b.Fatal(err)
+	}
+	bytes0, writes0 := out.bytes.Load(), out.writes.Load()
+	n := 5
+	b.ReportAllocs()
+	for b.Loop() {
+		n += 4
+		if n > len(streamText) {
+			n = 5
+		}
+		if err := s.Apply(fe.Frame{Ops: []fe.Op{turn(streamText[:n])}}); err != nil {
+			b.Fatal(err)
+		}
+	}
+	report(b, out, bytes0, writes0)
+}
+
 // A keystroke in the editor: a dock-only change.
 func BenchmarkEditorKeystroke(b *testing.B) {
 	s, out := openBench(b, 2000)

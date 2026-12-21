@@ -824,7 +824,7 @@ func TestNonOmpRolesFullFrameUnchanged(t *testing.T) {
 	if ti := node(ops, "n.ti.view.0"); ti == nil || ti["k"] != "image" || props(ti)["role"] != nil {
 		t.Fatalf("omp-off view image tool = %#v", ti)
 	}
-	if w := node(ops, "dock.working"); w["k"] != "spinner" || props(w)["role"] != "pig.working" || props(w)["style"] != "braille" {
+	if w := node(ops, "dock.working"); w["k"] != "row" || props(w)["role"] != "pig.working" || props(node(ops, "dock.working.spinner"))["style"] != "braille" {
 		t.Fatalf("working = %#v", w)
 	}
 	if ed := node(ops, "dock.editor"); ed["k"] != "editor" || props(ed)["role"] != nil || props(ed)["placeholder"] != "Ask" {

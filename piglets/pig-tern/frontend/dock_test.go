@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"math"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
+	"github.com/stencil-hq/tern/sdk/go/tern"
 )
 
 func editorOp(kind fe.OpKind, editor fe.Editor) fe.Op {
@@ -105,17 +107,23 @@ func TestEditorEventsBecomeEditorActions(t *testing.T) {
 	}
 }
 
-// The working indicator is a Tern spinner labeled with PiG's message: a new
-// message is one set of the label, an unchanged indicator (PiG's spinner
-// ticks) sends no frame, a retry takes the warning tone, an extension that
-// hides the spinner leaves text, and the end of work deletes the node. Only
-// a change between spinner and text renders.
-func TestWorkingIsATernSpinner(t *testing.T) {
+// The working indicator is the dock row Tern reads as a running turn: a
+// Tern spinner and PiG's message as its label. A new message is one set of
+// the label, an unchanged indicator (PiG's spinner ticks) sends no frame, a
+// retry takes the warning tone, an extension that hides the spinner leaves
+// the label, and the end of work deletes the row. Only a change of the
+// row's children renders.
+func TestWorkingIsATernRow(t *testing.T) {
 	h := ready(t)
 	working := fe.Working{Kind: fe.WorkingAgent, Message: "Working", Interval: 80}
 	ops := h.applyOps(workingOp(fe.Insert, working))
-	if n := node(ops, "dock.working"); len(ops) != 1 || n["k"] != "spinner" || !reflect.DeepEqual(props(n), map[string]any{"key": "working", "style": "braille", "label": "Working", "chatPart": "working", "role": "pig.working"}) {
-		t.Fatalf("insert = %#v", ops)
+	want := jsonOps(t, []any{"add", "dock.working", "dock", nil, map[string]any{"id": "dock.working", "k": "row",
+		"p": map[string]any{"key": "working", "gap": "sm", "chatPart": "working", "role": "pig.working"}, "c": []any{
+			map[string]any{"id": "dock.working.spinner", "k": "spinner", "p": map[string]any{"key": "spinner", "style": "braille"}},
+			map[string]any{"id": "dock.working.label", "k": "text", "p": map[string]any{"key": "label", "role": "pig.working.label", "text": "Working"}},
+		}}})
+	if !reflect.DeepEqual(ops, want) {
+		t.Fatalf("insert =\n%#v\nwant\n%#v", ops, want)
 	}
 	renders := h.session.renders
 	h.apply(workingOp(fe.Update, working))
@@ -123,11 +131,11 @@ func TestWorkingIsATernSpinner(t *testing.T) {
 		t.Fatalf("an unchanged indicator sent %#v", got)
 	}
 	working.Message = "Reading \x1b[1mfiles\x1b[22m"
-	if ops := h.applyOps(workingOp(fe.Update, working)); !reflect.DeepEqual(ops, jsonOps(t, []any{"set", "dock.working", map[string]any{"label": "Reading files"}})) {
+	if ops := h.applyOps(workingOp(fe.Update, working)); !reflect.DeepEqual(ops, jsonOps(t, []any{"set", "dock.working.label", map[string]any{"text": "Reading files"}})) {
 		t.Fatalf("message = %#v", ops)
 	}
 	working = fe.Working{Kind: fe.WorkingRetry, Message: "Retrying (1/3) in 2s... (escape to cancel)"}
-	want := jsonOps(t, []any{"set", "dock.working", map[string]any{"label": "Retrying (1/3) in 2s... (escape to cancel)", "tone": "warning"}})
+	want = jsonOps(t, []any{"set", "dock.working.label", map[string]any{"text": "Retrying (1/3) in 2s... (escape to cancel)", "tone": "warning"}})
 	if ops := h.applyOps(workingOp(fe.Update, working)); !reflect.DeepEqual(normalized(t, ops), normalized(t, want)) {
 		t.Fatalf("retry = %#v", ops)
 	}
@@ -135,17 +143,54 @@ func TestWorkingIsATernSpinner(t *testing.T) {
 		t.Fatalf("label and tone changes rendered %d times", h.session.renders-renders)
 	}
 	working = fe.Working{Kind: fe.WorkingAgent, Message: "Working", Frames: []string{}}
-	ops = h.applyOps(workingOp(fe.Update, working))
-	if len(ops) != 2 || ops[0].([]any)[0] != "del" || ops[1].([]any)[4].(map[string]any)["k"] != "text" ||
-		!reflect.DeepEqual(props(node(ops, "dock.working")), map[string]any{"key": "working", "chatPart": "working", "role": "pig.working", "text": "Working"}) {
-		t.Fatalf("no spinner = %#v", ops)
+	doc := shownBy(ops)
+	doc.Apply(h.applyOps(workingOp(fe.Update, working)))
+	if _, spinner := doc["dock.working.spinner"]; spinner || doc["dock.working.label"]["text"] != "Working" || doc["dock.working.label"]["tone"] != nil {
+		t.Fatalf("no spinner = %#v", doc)
 	}
 	working.Message = "Waiting"
-	if ops := h.applyOps(workingOp(fe.Update, working)); !reflect.DeepEqual(ops, jsonOps(t, []any{"text", "dock.working", "replace", "Waiting"})) {
+	if ops := h.applyOps(workingOp(fe.Update, working)); !reflect.DeepEqual(ops, jsonOps(t, []any{"set", "dock.working.label", map[string]any{"text": "Waiting"}})) {
 		t.Fatalf("text = %#v", ops)
 	}
 	if ops := h.applyOps(fe.Op{Kind: fe.Remove, Region: fe.RegionDock, ID: "working"}); !reflect.DeepEqual(ops, jsonOps(t, []any{"del", "dock.working"})) {
 		t.Fatalf("remove = %#v", ops)
+	}
+}
+
+// While PiG can abort what runs, the working row ends in a Stop button
+// whose click interrupts PiG, as Escape does; the button goes when PiG no
+// longer can, and a click that arrives after is no interrupt of its own.
+func TestWorkingStopInterruptsPiG(t *testing.T) {
+	// The omp look has a working row of its own (omp_working.go).
+	for _, vars := range []map[string]string{nil} {
+		h := readyEnv(t, vars)
+		working := fe.Working{Kind: fe.WorkingAgent, Message: "Working", Interruptible: true}
+		ops := h.applyOps(workingOp(fe.Insert, working))
+		row := node(ops, "dock.working")
+		kids := row["c"].([]any)
+		stop := kids[len(kids)-1].(map[string]any)
+		want := map[string]any{"key": "stop", "role": "pig.working.stop", "title": "Stop (esc)", "text": "Stop", "keys": []any{"esc"},
+			"variant": "quiet", "size": "sm", "actions": map[string]any{"click": "click"}}
+		if props(row)["chatPart"] != "working" || len(kids) != 4 || stop["id"] != "dock.working.stop" || stop["k"] != "button" || !reflect.DeepEqual(props(stop), want) {
+			t.Fatalf("%v: working = %#v", vars, ops)
+		}
+		click := func() int {
+			h.event(`{"ev":"action","sf":"pig","id":"dock.working.stop","act":"click"}`)
+			h.synced()
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			return h.interrupts
+		}
+		if n := click(); n != 1 {
+			t.Fatalf("%v: interrupts after a click = %d", vars, n)
+		}
+		working.Interruptible = false
+		if ops := h.applyOps(workingOp(fe.Update, working)); len(opsOn(ops, "dock.working.stop")) != 1 || node(ops, "dock.working.stop") != nil {
+			t.Fatalf("%v: no longer interruptible = %#v", vars, ops)
+		}
+		if n := click(); n != 1 {
+			t.Fatalf("%v: interrupts after the button went = %d", vars, n)
+		}
 	}
 }
 
@@ -155,7 +200,7 @@ func TestWorkingIsATernSpinner(t *testing.T) {
 func TestRemovedNodesTakeTheirWaitingRawOps(t *testing.T) {
 	for _, change := range []fe.Op{
 		{Kind: fe.Remove, Region: fe.RegionDock, ID: "working"},
-		workingOp(fe.Update, fe.Working{Kind: fe.WorkingAgent, Message: "Waiting", Frames: []string{}}),
+		{Kind: fe.Update, Region: fe.RegionDock, ID: "working", Node: fe.Lines{Lines: []string{"Waiting"}}},
 	} {
 		h := ready(t)
 		working := fe.Working{Kind: fe.WorkingAgent, Message: "Working"}
@@ -165,14 +210,20 @@ func TestRemovedNodesTakeTheirWaitingRawOps(t *testing.T) {
 		h.session.mu.Unlock()
 		working.Message = "Reading"
 		h.apply(workingOp(fe.Update, working), editorOp(fe.Update, fe.Editor{Text: "x", Cursor: 1}))
+		h.session.mu.Lock()
+		waiting := slices.ContainsFunc(h.session.pending, func(op tern.Op) bool { return op[1] == "dock.working.label" })
+		h.session.mu.Unlock()
+		if !waiting {
+			t.Fatalf("%v: no raw op on the label waits", change.Kind)
+		}
 		h.apply(change)
 		h.session.mu.Lock()
 		h.session.credits = 64
 		h.session.mu.Unlock()
 		ops := h.applyOps()
 		for _, op := range ops {
-			if o := op.([]any); o[0] == "set" && o[1] == "dock.working" {
-				t.Fatalf("%v: a raw op on the old spinner went out: %#v", change.Kind, ops)
+			if o := op.([]any); o[0] == "set" && o[1] == "dock.working.label" {
+				t.Fatalf("%v: a raw op on the old label went out: %#v", change.Kind, ops)
 			}
 		}
 		if doc := shownBy(ops); doc["dock.editor"]["text"] != "x" {

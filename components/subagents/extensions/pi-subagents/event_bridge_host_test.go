@@ -81,6 +81,17 @@ func waitForEmit(t *testing.T, h *Host, channel string) map[string]any {
 	return nil
 }
 
+func waitForEventLink(t *testing.T, ready func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for !ready() {
+		if time.Now().After(deadline) {
+			t.Fatal("the persistent event connection never started")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
 // TestBridgeListenersSubscribeAndRelease: every session carries the pair — bound at session start, released at
 // shutdown — whether or not it has a parent or children to bridge to.
 func TestBridgeListenersSubscribeAndRelease(t *testing.T) {
@@ -115,7 +126,7 @@ func TestBridgeListenersSubscribeAndRelease(t *testing.T) {
 	}
 }
 
-// TestBridgeEventReachesTheParentBus: an emit on the to-parent channel unwraps, rides the link on a second
+// TestBridgeEventReachesTheParentBus: an emit on the to-parent channel unwraps, rides the persistent event
 // connection, and lands as the contained event re-emitted on the parent's bus — the session's own bus in this test,
 // which is what makes the assertion direct. A payload that is not an envelope never leaves the session.
 func TestBridgeEventReachesTheParentBus(t *testing.T) {
@@ -126,6 +137,7 @@ func TestBridgeEventReachesTheParentBus(t *testing.T) {
 	t.Cleanup(sub.CloseSessionLinkForTest)
 	h := bridgeHost(t, "bridge-child")
 	h.Fire("session_start", map[string]any{"reason": "startup"})
+	waitForEventLink(t, func() bool { return sub.ParentEventLinkReadyForTest("bridge-up") })
 
 	if failure := dispatchBus(t, h, sub.EventToParentChannel, "not an envelope"); failure != "" {
 		t.Fatalf("the to-parent listener failed: %s", failure)
@@ -144,8 +156,8 @@ func TestBridgeEventReachesTheParentBus(t *testing.T) {
 }
 
 // TestBridgeEventReachesEveryLinkedChild: an emit on the to-child channel unwraps and reaches every linked child on
-// the op channel, each of which re-emits the contained event on its own bus. Children attach as runs start, so the
-// listener decides by what is linked now, and a payload that is not an envelope reaches no child at all.
+// its persistent event connection, each of which re-emits the contained event on its own bus. Children attach as runs
+// start, so the listener decides by what is linked now, and a payload that is not an envelope reaches no child at all.
 func TestBridgeEventReachesEveryLinkedChild(t *testing.T) {
 	isolateBridgeSession(t)
 	t.Setenv("PIG_PARENT_SESSION", "") // this session is the parent: it has no parent bus to bridge up to
@@ -168,21 +180,9 @@ func TestBridgeEventReachesEveryLinkedChild(t *testing.T) {
 			return nil
 		})
 	}
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		connected := 0
-		for _, child := range children {
-			if sub.SendToChildForTest(child, map[string]any{"op": "ping"}) == nil {
-				connected++
-			}
-		}
-		if connected == len(children) {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the children never connected to the parent link: %d/%d", connected, len(children))
-		}
-		time.Sleep(2 * time.Millisecond)
+	for _, child := range children {
+		child := child
+		waitForEventLink(t, func() bool { return sub.ChildEventLinkReadyForTest(child) })
 	}
 
 	if failure := dispatchBus(t, h, sub.EventToChildChannel, map[string]any{

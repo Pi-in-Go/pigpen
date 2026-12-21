@@ -287,8 +287,6 @@ func final(node fe.Node, last bool) bool {
 		return !n.Streaming
 	case fe.ToolCard:
 		return n.Status == fe.ToolDone || n.Status == fe.ToolError || n.Status == fe.ToolCancelled
-	case fe.Toast:
-		return true
 	case fe.FormCard:
 		return false
 	default:
@@ -589,7 +587,7 @@ func (s *session) mainNodeFor(e *mainEntry, node fe.Node) tern.WireNode {
 				return mapped
 			}
 		}
-		return toastNode(id, n)
+		return noticeNode(id, n)
 	case fe.FormCard:
 		return s.formCardNode(id, n)
 	case fe.Lines:
@@ -630,6 +628,23 @@ func (s *session) mainNodeFor(e *mainEntry, node fe.Node) tern.WireNode {
 	default:
 		return tern.WireNode{ID: id, K: tern.KindAnsi, P: map[string]any{"text": "", "hidden": true}}
 	}
+}
+
+// noticeNode draws one of PiG's notices, a status, warning or error of its
+// own or an extension's notify, as its styled lines, marked as Tern's
+// notice part (docs/src/protocol/documents.md, "Chat capabilities"): a
+// notice is no turn of the chat, so it keeps the composer's seat over an
+// empty transcript. It is not Tern's toast kind, which shows for two
+// seconds over the window: PiG's notices stay in the transcript.
+// Options.ToastMapper draws a notice in its place.
+func noticeNode(id string, toast fe.Toast) tern.WireNode {
+	lines := toast.Lines
+	if len(lines) == 0 && toast.Text != "" {
+		lines = strings.Split(toast.Text, "\n")
+	}
+	node := linesNode(id, lines)
+	node.P["chatPart"] = "notice"
+	return node
 }
 
 // linesNode draws ANSI lines; PiG spacers become hidden nodes, because Tern

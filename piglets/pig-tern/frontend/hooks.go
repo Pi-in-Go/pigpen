@@ -312,7 +312,8 @@ type FormCardRenderer struct {
 
 // ToastMapper maps a PiG fe.Toast to a custom TSP node (for example rendering a
 // compaction notice as a tern.KindRule divider). Return ok == false to fall
-// back to pig-tern's built-in toast node.
+// back to pig-tern's built-in notice: the toast's lines in the transcript,
+// marked as Tern's notice part.
 type ToastMapper func(id string, toast fe.Toast) (tern.WireNode, bool)
 
 // AssistantTurnContext carries the inputs available when building an optional

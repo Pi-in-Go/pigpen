@@ -327,9 +327,9 @@ func TestStructuredTranscriptNodesToastAssistantTurnAndFormCard(t *testing.T) {
 		}},
 	)
 
-	// Toast assertions.
+	// A toast is a notice that stays in the transcript, not Tern's toast kind.
 	tn := node(ops, "n.toast1")
-	if tn == nil || tn["k"] != tern.KindToast || props(tn)["role"] != "pig.toast" || props(tn)["tone"] != "warning" || props(tn)["text"] != "Rate limit approaching" || props(tn)["sub"] != "provider" {
+	if tn == nil || tn["k"] != tern.KindAnsi || props(tn)["chatPart"] != "notice" || props(tn)["text"] != "Rate limit approaching" {
 		t.Fatalf("toast node = %#v", tn)
 	}
 

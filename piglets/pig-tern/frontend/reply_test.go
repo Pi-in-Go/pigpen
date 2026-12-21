@@ -20,11 +20,12 @@ func markdownPart(id, text string, streaming bool) fe.AssistantPart {
 	return fe.AssistantPart{ID: id, Markdown: &fe.MarkdownText{Role: fe.RoleAssistant, Text: text, Streaming: streaming}}
 }
 
-// The member asks PiG for one node per assistant message.
+// The member asks PiG for one node per assistant message, and for its
+// notices as toasts.
 func TestSessionAsksForAssistantTurns(t *testing.T) {
 	var s fe.Session = newSession(fe.Env{Getenv: func(string) string { return "" }})
 	structured, ok := s.(fe.StructuredTranscriptSession)
-	if !ok || structured.StructuredTranscript() != (fe.StructuredTranscriptOptions{AssistantTurns: true}) {
+	if !ok || structured.StructuredTranscript() != (fe.StructuredTranscriptOptions{AssistantTurns: true, Toasts: true}) {
 		t.Fatalf("structured transcript = %#v, %v", structured, ok)
 	}
 }

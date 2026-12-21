@@ -387,7 +387,7 @@ type Options struct {
 	// events in RegionMain while keeping submit/cancel on Env.SubmitForm.
 	FormCardRenderer *FormCardRenderer
 	// ToastMapper customises how fe.Toast nodes render in RegionMain. Returning
-	// ok=false falls back to pig-tern's built-in toast node.
+	// ok=false falls back to pig-tern's built-in notice.
 	ToastMapper ToastMapper
 	// AssistantTurnFooter builds an optional custom TSP node appended as a child
 	// of fe.AssistantTurn nodes in RegionMain. Returning ok=false appends none.
@@ -412,8 +412,10 @@ type Options struct {
 	// Returning ok=false keeps pig-tern's built-in ANSI lines rendering.
 	DockLinesMapper DockLinesMapper
 	// StructuredTranscript opts into PiG's additive D91 structured transcript
-	// nodes (Toast, AssistantTurn, FormCard). Zero value keeps the default flat
-	// node stream unchanged.
+	// nodes (Toast, AssistantTurn, FormCard). Without Omp the member always
+	// asks for AssistantTurn and Toast, which it draws as Tern's reply and
+	// notice parts; AssistantTurns set here adds a finished turn's usage line
+	// to its reply. With Omp the zero value keeps the flat node stream.
 	StructuredTranscript fe.StructuredTranscriptOptions
 }
 

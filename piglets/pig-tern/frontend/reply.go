@@ -35,13 +35,20 @@ import (
 var _ fe.StructuredTranscriptSession = (*session)(nil)
 
 // StructuredTranscript asks PiG for one AssistantTurn per assistant
-// message, beside what Options.StructuredTranscript asks for. The omp look
-// draws the flat nodes in omp's shapes, so it asks only for what the
-// options name.
+// message, and for its notices as Toast nodes rather than as the lines of
+// their text, so a notice can say what it is to Tern (noticeNode), beside
+// what Options.StructuredTranscript asks for. The omp look draws the flat
+// nodes in omp's shapes, so it asks only for what the options name.
+//
+// It does not ask for inline form cards unless the options do. A FormCard
+// hands the whole form to the frontend, which must then own every answer,
+// the step and the text of each free-text field until it submits them;
+// without the option PiG asks a form's fields one dialog at a time, and
+// each of those is an ask (ask.go).
 func (s *session) StructuredTranscript() fe.StructuredTranscriptOptions {
 	opts := s.structuredTranscript
 	if !s.ompRoles {
-		opts.AssistantTurns = true
+		opts.AssistantTurns, opts.Toasts = true, true
 	}
 	return opts
 }

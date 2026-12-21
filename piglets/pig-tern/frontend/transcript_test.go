@@ -518,3 +518,28 @@ func TestSessionInfoDrawsNoTokenSparkBeforeAnyTokens(t *testing.T) {
 		t.Fatalf("with tokens: spark rows = %v, want Messages.0 and Tokens.2", got)
 	}
 }
+
+// The session asks PiG for its notices as toasts, not for form cards, and
+// draws one as its styled lines marked as Tern's notice part; one without
+// lines draws its text. It stays in the transcript, so it is no toast node.
+func TestNoticesAreNoticeParts(t *testing.T) {
+	h := ready(t)
+	if got := h.session.StructuredTranscript(); got != (fe.StructuredTranscriptOptions{AssistantTurns: true, Toasts: true}) {
+		t.Fatalf("structured transcript = %#v", got)
+	}
+	ops := h.applyOps(
+		fe.Op{Kind: fe.Insert, Region: fe.RegionMain, ID: "w", Index: 0, Node: fe.Toast{Level: fe.ToastWarning, Text: "No model", Lines: []string{"\x1b[33mWarning: No model\x1b[39m"}}},
+		fe.Op{Kind: fe.Insert, Region: fe.RegionMain, ID: "i", Index: 1, Node: fe.Toast{Level: fe.ToastInfo, Text: "Saved"}},
+	)
+	want := jsonOps(t,
+		[]any{"add", "n.w", "main", nil, map[string]any{"id": "n.w", "k": "ansi", "p": map[string]any{"text": "\x1b[33mWarning: No model\x1b[39m", "hidden": false, "chatPart": "notice"}}},
+		[]any{"add", "n.i", "main", nil, map[string]any{"id": "n.i", "k": "ansi", "p": map[string]any{"text": "Saved", "hidden": false, "chatPart": "notice"}}},
+	)
+	if len(ops) < 2 || !reflect.DeepEqual(ops[:2], want) {
+		t.Fatalf("notices = %#v", ops)
+	}
+	ops = h.applyOps(fe.Op{Kind: fe.Update, Region: fe.RegionMain, ID: "i", Index: 1, Node: fe.Toast{Level: fe.ToastInfo, Text: "Saved twice"}})
+	if len(ops) != 1 || ops[0].([]any)[1] != "n.i" {
+		t.Fatalf("update = %#v", ops)
+	}
+}

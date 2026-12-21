@@ -10,39 +10,6 @@ import (
 	"github.com/stencil-hq/tern/sdk/go/tern/ui"
 )
 
-// toastNode maps a fe.Toast to a native TSP toast node.
-func toastNode(id string, t fe.Toast) tern.WireNode {
-	text := strings.TrimSpace(stripANSI(t.Text))
-	if text == "" && len(t.Lines) > 0 {
-		parts := make([]string, 0, len(t.Lines))
-		for _, line := range t.Lines {
-			if s := strings.TrimSpace(stripANSI(line)); s != "" {
-				parts = append(parts, s)
-			}
-		}
-		text = strings.Join(parts, " ")
-	}
-	props := map[string]any{
-		"text": text,
-		"role": "pig.toast",
-	}
-	switch t.Level {
-	case fe.ToastError:
-		props["tone"] = string(ui.ToneError)
-	case fe.ToastWarning:
-		props["tone"] = string(ui.ToneWarning)
-	default:
-		props["tone"] = string(ui.ToneInfo)
-	}
-	if src := strings.TrimSpace(t.Source); src != "" {
-		props["sub"] = src
-	}
-	if text == "" {
-		props["hidden"] = true
-	}
-	return tern.WireNode{ID: id, K: tern.KindToast, P: props}
-}
-
 // formCardState tracks live user edits for an active inline fe.FormCard in
 // RegionMain so Submit/Cancel actions resolve via Env.SubmitForm.
 type formCardState struct {

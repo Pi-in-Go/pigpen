@@ -461,9 +461,9 @@ func TestToastMapperAndAssistantTurnFooterHooks(t *testing.T) {
 	if comp == nil || comp["k"] != tern.KindRule || terntest.StringProp(comp, "role") != "custom.compaction" || terntest.StringProp(comp, "label") != "Compacted 12 messages" {
 		t.Fatalf("compaction toast = %#v", comp)
 	}
-	// Non-matching toast fell back to default KindToast.
+	// Non-matching toast fell back to the default notice.
 	other := terntest.NodeByID(ops, "n.t_other")
-	if other == nil || other["k"] != tern.KindToast || terntest.StringProp(other, "role") != "pig.toast" || terntest.StringProp(other, "tone") != "warning" {
+	if other == nil || other["k"] != tern.KindAnsi || terntest.StringProp(other, "chatPart") != "notice" || terntest.StringProp(other, "text") != "Retrying" {
 		t.Fatalf("default toast = %#v", other)
 	}
 	// AssistantTurn has custom footer child alongside default markdown & usage.

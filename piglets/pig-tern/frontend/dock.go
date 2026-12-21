@@ -57,10 +57,12 @@ type entry struct {
 // rawProps are the props of a dock node sent as raw ops.
 type rawProps struct {
 	// text is the editor's or the dock lines' text, cursor the editor's
-	// cursor, and ghost the editor's inline ghost.
-	text   string
-	cursor int
-	ghost  string
+	// cursor, and ghost the editor's inline ghost. pending reports the
+	// editor's tone "pending".
+	text    string
+	cursor  int
+	ghost   string
+	pending bool
 	// hot are the dock lines' other props, or the working label's props.
 	hot hot
 	// A picker's rows and query.
@@ -152,6 +154,7 @@ func (s *session) applyDock(op fe.Op) {
 					s.syncOmpEditorGhost()
 				}
 			}
+			s.queueStoppable()
 		}
 		return
 	}
@@ -350,7 +353,11 @@ func (s *session) restructured(e *entry, prev, next fe.Node, rows pickerRows) bo
 		return !ok || p.Placeholder != n.Placeholder || p.Sendable != n.Sendable
 	case fe.Working:
 		p, ok := prev.(fe.Working)
-		if !ok || spinnerless(p) != spinnerless(n) || p.Interruptible != n.Interruptible {
+		if !ok || spinnerless(p) != spinnerless(n) {
+			return true
+		}
+		// The omp look's row and a custom renderer's hold a Stop of their own.
+		if (s.ompRoles || s.workingRenderer != nil) && p.Interruptible != n.Interruptible {
 			return true
 		}
 		if !s.ompRoles && s.workingRenderer != nil && (p.Message != n.Message || p.Kind != n.Kind || !p.StartedAt.Equal(n.StartedAt)) {
@@ -474,6 +481,9 @@ func (s *session) rebuild(e *entry, prev fe.Node, restructure bool) {
 			view.Handlers = e.handlers
 		}
 		if _, isEditor := e.node.(fe.Editor); isEditor && s.ompRoles {
+			// Tern's Stop acts on the composer, which is omp's column here;
+			// the field inside it holds the editor's handlers.
+			view.Handlers.OnAction = map[string]func(*tern.Action){"interrupt": func(*tern.Action) { s.interrupt() }}
 			cp := view
 			s.lastEditorView = &cp
 		}
@@ -547,6 +557,7 @@ func (s *session) rebuild(e *entry, prev fe.Node, restructure bool) {
 			s.queue(tern.OpFocus(""))
 		}
 	}
+	s.queueStoppable()
 }
 
 // buildNode builds el and its children into nodes, which a render takes as
@@ -910,11 +921,7 @@ func (s *session) element(e *entry, clicks bool) tern.Element {
 		if s.ompRoles {
 			return s.ompWorkingElement(e.id, n, e.startedAt)
 		}
-		var stop func()
-		if clicks && s.env.Interrupt != nil {
-			stop = s.interrupt
-		}
-		return s.workingElement(e.id, n, e.startedAt, stop)
+		return s.workingElement(e.id, n, e.startedAt)
 	case fe.Footer:
 		filtered := s.filterFooter(n)
 		if s.ompRoles {
@@ -1085,7 +1092,8 @@ func (s *session) queueEditor(e *entry, editor fe.Editor, fresh bool) {
 // editorHandlers turn Tern's native editing, undo key and sends on the
 // editor into PiG's editor actions. An edit computed against other text than
 // the editor's is dropped. A click that asks for the keys gets them back,
-// since the editor is the only field.
+// since the editor is the only field. Tern's Stop, which acts on the
+// composer, interrupts PiG.
 func (s *session) editorHandlers(e *entry) tern.Handlers {
 	return tern.Handlers{
 		OnEdit: func(ev *tern.Edit) {
@@ -1112,5 +1120,6 @@ func (s *session) editorHandlers(e *entry) tern.Handlers {
 			s.queue(tern.OpFocus(s.editorInputID(e)))
 			_ = s.flushLocked()
 		},
+		OnAction: map[string]func(*tern.Action){"interrupt": func(*tern.Action) { s.interrupt() }},
 	}
 }

@@ -157,40 +157,44 @@ func TestWorkingIsATernRow(t *testing.T) {
 	}
 }
 
-// While PiG can abort what runs, the working row ends in a Stop button
-// whose click interrupts PiG, as Escape does; the button goes when PiG no
-// longer can, and a click that arrives after is no interrupt of its own.
-func TestWorkingStopInterruptsPiG(t *testing.T) {
-	// The omp look has a working row of its own (omp_working.go).
-	for _, vars := range []map[string]string{nil} {
-		h := readyEnv(t, vars)
-		working := fe.Working{Kind: fe.WorkingAgent, Message: "Working", Interruptible: true}
-		ops := h.applyOps(workingOp(fe.Insert, working))
-		row := node(ops, "dock.working")
-		kids := row["c"].([]any)
-		stop := kids[len(kids)-1].(map[string]any)
-		want := map[string]any{"key": "stop", "role": "pig.working.stop", "title": "Stop (esc)", "text": "Stop", "keys": []any{"esc"},
-			"variant": "quiet", "size": "sm", "actions": map[string]any{"click": "click"}}
-		if props(row)["chatPart"] != "working" || len(kids) != 4 || stop["id"] != "dock.working.stop" || stop["k"] != "button" || !reflect.DeepEqual(props(stop), want) {
-			t.Fatalf("%v: working = %#v", vars, ops)
-		}
-		click := func() int {
-			h.event(`{"ev":"action","sf":"pig","id":"dock.working.stop","act":"click"}`)
-			h.synced()
-			h.mu.Lock()
-			defer h.mu.Unlock()
-			return h.interrupts
-		}
-		if n := click(); n != 1 {
-			t.Fatalf("%v: interrupts after a click = %d", vars, n)
-		}
-		working.Interruptible = false
-		if ops := h.applyOps(workingOp(fe.Update, working)); len(opsOn(ops, "dock.working.stop")) != 1 || node(ops, "dock.working.stop") != nil {
-			t.Fatalf("%v: no longer interruptible = %#v", vars, ops)
-		}
-		if n := click(); n != 1 {
-			t.Fatalf("%v: interrupts after the button went = %d", vars, n)
-		}
+// Tern's own Stop is the composer's: while PiG can abort what runs, the
+// editor, which is the composer, has the tone "pending" that Tern reads as
+// a running turn, and the "interrupt" action Tern's Stop sends it
+// interrupts PiG, as Escape does. The working row holds no button of its
+// own. The tone goes when PiG no longer can abort or stops working, and an
+// editor added again while PiG works takes it again.
+func TestTernStopInterruptsPiG(t *testing.T) {
+	h := ready(t)
+	doc := shownBy(h.applyOps(editorOp(fe.Insert, fe.Editor{Sendable: true})))
+	if tone, ok := doc["dock.editor"]["tone"]; ok {
+		t.Fatalf("idle editor tone = %v", tone)
+	}
+	working := fe.Working{Kind: fe.WorkingAgent, Message: "Working"}
+	ops := h.applyOps(workingOp(fe.Insert, working))
+	if row := node(ops, "dock.working"); len(row["c"].([]any)) != 2 || len(opsOn(ops, "dock.editor")) != 0 {
+		t.Fatalf("working that cannot be aborted = %#v", ops)
+	}
+	working.Interruptible = true
+	if ops := h.applyOps(workingOp(fe.Update, working)); !reflect.DeepEqual(ops, jsonOps(t, []any{"set", "dock.editor", map[string]any{"tone": "pending"}})) {
+		t.Fatalf("interruptible = %#v", ops)
+	}
+	h.event(`{"ev":"action","sf":"pig","id":"dock.editor","act":"interrupt"}`)
+	h.synced()
+	h.mu.Lock()
+	interrupts := h.interrupts
+	h.mu.Unlock()
+	if interrupts != 1 {
+		t.Fatalf("interrupts after Tern's Stop = %d", interrupts)
+	}
+	// An editor that comes back while PiG works is a running composer again.
+	h.applyOps(fe.Op{Kind: fe.Remove, Region: fe.RegionDock, ID: "editor"})
+	doc = shownBy(h.applyOps(editorOp(fe.Insert, fe.Editor{Sendable: true})))
+	if doc["dock.editor"]["tone"] != "pending" {
+		t.Fatalf("editor added while PiG works = %#v", doc["dock.editor"])
+	}
+	want := jsonOps(t, []any{"del", "dock.working"}, []any{"set", "dock.editor", map[string]any{"tone": nil}})
+	if ops := h.applyOps(fe.Op{Kind: fe.Remove, Region: fe.RegionDock, ID: "working"}); !reflect.DeepEqual(ops, want) {
+		t.Fatalf("end of work = %#v", ops)
 	}
 }
 

@@ -412,24 +412,23 @@ func TestNativeAutocompleteOverlay(t *testing.T) {
 	}
 }
 
-func TestWorkingStopControlCallsInterrupt(t *testing.T) {
+// Tern's Stop is the composer's: the working row holds no control of its
+// own, and the "interrupt" action Tern sends the editor reaches
+// Env.Interrupt.
+func TestTernStopCallsInterrupt(t *testing.T) {
 	h, interrupts, _ := readyWithOpts(t, Options{})
-	ops := h.applyOps(fe.Op{
-		Kind:   fe.Insert,
-		Region: fe.RegionDock,
-		ID:     "working",
-		Index:  0,
-		Node:   fe.Working{Kind: fe.WorkingAgent, Message: "Thinking", Interruptible: true},
-	})
+	ops := h.applyOps(
+		fe.Op{Kind: fe.Insert, Region: fe.RegionDock, ID: "working", Index: 0, Node: fe.Working{Kind: fe.WorkingAgent, Message: "Thinking", Interruptible: true}},
+		fe.Op{Kind: fe.Insert, Region: fe.RegionDock, ID: "editor", Index: 1, Node: fe.Editor{Sendable: true}},
+	)
 	row := node(ops, "dock.working")
-	if row == nil || row["k"] != tern.KindRow || props(row)["role"] != "pig.working" {
+	if row == nil || row["k"] != tern.KindRow || props(row)["role"] != "pig.working" || node(ops, "dock.working.stop") != nil {
 		t.Fatalf("interruptible working row = %#v", row)
 	}
-	stop := node(ops, "dock.working.stop")
-	if stop == nil || stop["k"] != tern.KindButton || props(stop)["role"] != "pig.working.stop" {
-		t.Fatalf("stop button = %#v", stop)
+	if doc := shownBy(ops); doc["dock.editor"]["tone"] != "pending" {
+		t.Fatalf("composer while PiG can abort = %#v", doc["dock.editor"])
 	}
-	h.event(`{"ev":"action","sf":"pig","id":"dock.working.stop","act":"click"}`)
+	h.event(`{"ev":"action","sf":"pig","id":"dock.editor","act":"interrupt"}`)
 	h.synced()
 	h.mu.Lock()
 	got := *interrupts

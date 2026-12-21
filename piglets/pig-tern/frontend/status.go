@@ -6,27 +6,27 @@ import (
 	"github.com/stencil-hq/tern/sdk/go/tern/ui"
 	"math"
 	"math/bits"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 )
 
 // workingElement draws PiG's working indicator as the dock row Tern reads
-// as a running turn (chatPart "working"): a spinner, PiG's message as the
-// label child, and a Stop button while PiG can abort what runs. Tern
-// animates the spinner, so PiG's ticks send nothing. Tern spinners have
-// fixed styles: PiG's default frames are Tern's braille, and an extension's
-// own frames draw as braille too; an extension that hides the spinner (no
-// frames) leaves the label alone. The retry countdown takes the warning
-// tone that PiG draws it in. Later changes of the message and tone go to
-// the label as raw props (see queueWorking).
+// as a running turn (chatPart "working"): a spinner and PiG's message as
+// the label child. Tern animates the spinner, so PiG's ticks send nothing.
+// Tern spinners have fixed styles: PiG's default frames are Tern's braille,
+// and an extension's own frames draw as braille too; an extension that
+// hides the spinner (no frames) leaves the label alone. The retry countdown
+// takes the warning tone that PiG draws it in. Later changes of the message
+// and tone go to the label as raw props (see queueWorking).
 //
 // Options.WorkingRenderer draws the indicator in its place. The omp look
 // has a row of its own (ompWorkingElement).
 //
-// stop is the button's click, or nil for a row without one: the mirrored
-// dock of a fullscreen overlay takes no clicks of its own.
-func (s *session) workingElement(id string, working fe.Working, startedAt time.Time, stop func()) tern.Element {
+// The row holds no Stop of its own: Tern's Stop is the composer's (see
+// queueStoppable), and its styles hide a working row's.
+func (s *session) workingElement(id string, working fe.Working, startedAt time.Time) tern.Element {
 	if s.workingRenderer != nil {
 		var interruptFn func()
 		if working.Interruptible && s.env.Interrupt != nil {
@@ -42,23 +42,51 @@ func (s *session) workingElement(id string, working fe.Working, startedAt time.T
 		}
 	}
 	h := workingHot(working)
-	children := make([]tern.Element, 0, 4)
+	children := make([]tern.Element, 0, 2)
 	if !spinnerless(working) {
 		children = append(children, ui.Spinner{Common: ui.Common{Key: "spinner"}, Style: ui.SpinnerBraille})
 	}
 	children = append(children, ui.Text{Common: ui.Common{Key: "label", Role: "pig.working.label", Tone: h.tone}, Text: h.text})
-	if working.Interruptible && stop != nil {
-		button := ui.Button{Common: ui.Common{Key: "stop", Role: "pig.working.stop", Title: "Stop (esc)"}, Text: "Stop", Keys: []string{"esc"}, Variant: ui.ButtonQuiet, Size: ui.SizeSM}
-		button.OnClick = func(*tern.Action) { stop() }
-		// The filler takes the row's free width, so the button sits at its end.
-		children = append(children, ui.Row{Common: ui.Common{Key: "fill", Grow: 1}}, button)
-	}
 	return ui.Row{Common: ui.Common{Key: id, Role: "pig.working", Props: map[string]any{"chatPart": "working"}}, Gap: ui.GapSM, Children: children}
 }
 
-// interrupt stops what PiG works on, from a Stop control, through the path
-// Escape takes while PiG works (Env.Interrupt): PiG does nothing with it
-// once idle.
+// queueStoppable queues the composer's tone when it changed: "pending"
+// exactly while PiG shows a working indicator it can abort. Tern reads that
+// tone on the node with composerPart "composer", PiG's editor, as a turn
+// that runs (app/tern-surface/src/agents.rs), and its Stop then sends the
+// editor the action "interrupt" (see interrupt). An editor draws the same
+// with the tone. Like the editor's text, it is a raw prop: a fresh editor's
+// view holds none.
+//
+// The omp look's composer is a column that holds the tone in its view
+// while PiG works (ompComposerElement), so nothing is queued for it.
+func (s *session) queueStoppable() {
+	if s.ompRoles {
+		return
+	}
+	stoppable := slices.ContainsFunc(s.dock, func(e *entry) bool {
+		working, ok := e.node.(fe.Working)
+		return ok && working.Interruptible
+	})
+	for _, e := range s.dock {
+		if _, ok := e.node.(fe.Editor); ok && e.raw.pending != stoppable {
+			e.raw.pending = stoppable
+			s.queue(tern.OpSet(e.tid, map[string]any{"tone": nullable(pendingTone(stoppable))}))
+		}
+	}
+}
+
+// pendingTone is the composer's tone while a turn runs, or none.
+func pendingTone(stoppable bool) string {
+	if stoppable {
+		return string(ui.TonePending)
+	}
+	return ""
+}
+
+// interrupt stops what PiG works on, from Tern's Stop or a Stop control of
+// the omp look or a custom working row, through the path Escape takes while
+// PiG works (Env.Interrupt): PiG does nothing with it once idle.
 func (s *session) interrupt() {
 	s.mu.Lock()
 	ok := !s.closed && !s.fellBack

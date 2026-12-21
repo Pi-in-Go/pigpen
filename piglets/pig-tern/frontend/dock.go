@@ -16,7 +16,8 @@ import (
 // derived from keys (PiG's ids, so the editor is "dock.editor"), and routes
 // Tern's events on a node to its handlers. A selector or the settings that
 // take the editor's place in the dock draw as a sheet in the layer, over
-// the transcript, after the overlays.
+// the transcript, after the overlays, but the dialog PiG is blocked on,
+// which stays in the dock as an ask (ask.go).
 //
 // A node's view is built when it is added, with every prop, and again only
 // when its structure (its kind, children and fixed props) changes. The props
@@ -52,6 +53,9 @@ type entry struct {
 	catalog  pickerCatalog
 	ompModel *ompModelPickerState
 	editing  string
+	// ask is the kind of ask a selector draws as in the dock, or "" for
+	// its picker sheet (askOf).
+	ask string
 }
 
 // rawProps are the props of a dock node sent as raw ops.
@@ -166,6 +170,7 @@ func (s *session) applyDock(op fe.Op) {
 	e := s.dock[at]
 	prev := e.node
 	e.node = op.Node
+	e.ask = s.askOf(prev, op.Node, e.ask)
 	s.dockNodeChanged(e, prev, op.Node)
 	s.rebuild(e, prev, false)
 }
@@ -322,10 +327,15 @@ func (s *session) dockNodeChanged(e *entry, prev, next fe.Node) {
 				} else {
 					e.tid = "dock.above." + e.id
 				}
+			case fe.Selector:
+				// An ask takes the editor's slot of omp's dock (ompView).
+				e.tid = "dock.editor." + e.id
 			}
 		}
 		if isLayerNode(next) {
-			e.tid = "layer." + e.id
+			if e.inLayer() {
+				e.tid = "layer." + e.id
+			}
 			if s.textDialog != nil {
 				s.cancelActiveTextDialogLocked(true)
 			}
@@ -397,6 +407,9 @@ func (s *session) restructured(e *entry, prev, next fe.Node, rows pickerRows) bo
 		return false
 	case fe.Selector:
 		p, ok := prev.(fe.Selector)
+		if e.ask != "" {
+			return !ok || !sameAsk(p, n)
+		}
 		return !ok || rows.tree != e.tree || !samePickerShell(p, n)
 	case fe.Settings:
 		p, ok := prev.(fe.Settings)
@@ -419,7 +432,7 @@ func (s *session) restructured(e *entry, prev, next fe.Node, rows pickerRows) bo
 func (s *session) rebuild(e *entry, prev fe.Node, restructure bool) {
 	var rows pickerRows
 	sel, isSelector := e.node.(fe.Selector)
-	if isSelector {
+	if isSelector && e.ask == "" {
 		rows = rowsOf(sel, &e.raw)
 	}
 	fresh := false
@@ -544,7 +557,9 @@ func (s *session) rebuild(e *entry, prev fe.Node, restructure bool) {
 			s.queue(tern.OpFocus(""))
 		}
 	case fe.Selector:
-		s.queuePicker(e, sel, rows, fresh)
+		if e.ask == "" {
+			s.queuePicker(e, sel, rows, fresh)
+		}
 		if fresh {
 			s.queue(tern.OpFocus(""))
 		}
@@ -643,7 +658,7 @@ func (s *session) view() tern.View {
 	queuedNode, hasQueued := s.queuedMessagesNode()
 	headerInserted := false
 	for _, e := range s.dock {
-		if isLayerNode(e.node) {
+		if e.inLayer() {
 			layer = append(layer, e.view)
 			continue
 		}
@@ -728,8 +743,13 @@ func (s *session) ompView() tern.View {
 		if _, isFooter := e.node.(fe.Footer); isFooter && s.ompFooterSuppressed() {
 			continue
 		}
-		if isLayerNode(e.node) {
+		if e.inLayer() {
 			layer = append(layer, e.view)
+			continue
+		}
+		if e.ask != "" {
+			// The dialog PiG is blocked on asks where the editor was (ask.go).
+			editorChildren = append(editorChildren, e.view)
 			continue
 		}
 		if e.id == "dock" && e.ompDockWidgets != nil {
@@ -929,6 +949,9 @@ func (s *session) element(e *entry, clicks bool) tern.Element {
 		}
 		return footerElement(e.id, filtered, false, s.runCommand)
 	case fe.Selector:
+		if e.ask != "" {
+			return s.askElement(e.id, n, e.ask)
+		}
 		if s.ompRoles {
 			return s.ompPickerElement(e.id, n, e.tree)
 		}
@@ -1027,6 +1050,10 @@ func (s *session) handlers(e *entry, node fe.Node) tern.Handlers {
 	case fe.Editor:
 		return s.editorHandlers(e)
 	case fe.Selector:
+		if e.ask != "" {
+			// An ask's buttons and questionnaire carry their own.
+			return tern.Handlers{}
+		}
 		return s.pickerHandlers(e.id)
 	case fe.Settings:
 		return s.prefsHandlers(e.id)

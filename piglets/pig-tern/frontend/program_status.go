@@ -15,6 +15,9 @@ import (
 // banners carry a blocked report's question, a finished turn can post a
 // system notification, and closing the pane asks first only while the
 // last state is working or blocked.
+//
+// The session also keeps what a blocked report says PiG waits on, so the
+// dialog that asks it draws as an ask (ask.go).
 var _ fe.ProgramStatusSession = (*session)(nil)
 
 // ProgramStatus writes PiG's report to the terminal as PiG would write it
@@ -29,6 +32,7 @@ func (s *session) ProgramStatus(report string) {
 	if s.closed || s.fellBack {
 		return
 	}
+	s.blocked = parseBlocked(report)
 	_, _ = io.WriteString(s.out, report)
 }
 

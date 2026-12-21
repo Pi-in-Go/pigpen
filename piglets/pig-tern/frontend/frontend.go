@@ -591,6 +591,8 @@ type session struct {
 	footer        fe.Footer
 	hasFooter     bool
 	toolsExpanded bool
+	// blocked is what PiG's program status says it waits on (ask.go).
+	blocked blocked
 	// frame, whether the DA1 answer the hello asked for is still owed, and
 	// whether the pane is hidden (another tab shows). Frames are counted
 	// from the session's first; frameBase is the count before the surface's

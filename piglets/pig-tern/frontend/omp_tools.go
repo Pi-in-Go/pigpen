@@ -1667,8 +1667,74 @@ func ompDiffProps(diffText, diffPath string) map[string]any {
 		props["hunks"] = hunks
 		return props
 	}
+	if hunks := parseCompactDiffHunks(diffText); len(hunks) > 0 {
+		props["hunks"] = hunks
+		return props
+	}
 	props["text"] = diffText
 	return props
+}
+
+// compactDiffRowRe is a row of omp's numbered diff, the form its edit tools
+// return: a marker, the line's number, a bar, the text (`+12|  flush(2);`).
+var compactDiffRowRe = regexp.MustCompile(`(?s)^([+\- ])\s*(\d+)\|(.*)$`)
+
+// parseCompactDiffHunks converts omp's numbered diff into Tern's `hunks`, so
+// the diff draws with Tern's own line numbers instead of showing the `N|`
+// prefixes as text. A jump in the numbers, a blank row or a `...` row starts
+// a new hunk. It returns nil unless every other row is a numbered row, so
+// text in another form is never cut.
+// upstream: packages/tui/src/text/diff.ts (parseCompactDiff)
+func parseCompactDiffHunks(diffText string) []any {
+	var hunks []any
+	var lines []string
+	changed := false
+	oldStart, newStart, nextOld, nextNew := 1, 1, 1, 1
+	closeHunk := func() {
+		if changed {
+			hunks = append(hunks, map[string]any{"oldStart": oldStart, "newStart": newStart, "lines": lines})
+		}
+		lines, changed = nil, false
+	}
+	for line := range strings.SplitSeq(strings.ReplaceAll(diffText, "\r\n", "\n"), "\n") {
+		m := compactDiffRowRe.FindStringSubmatch(line)
+		if m == nil || (m[1] == " " && (m[3] == "..." || m[3] == "…")) {
+			if m == nil {
+				if t := strings.TrimSpace(line); t != "" && t != "..." && t != "…" {
+					return nil
+				}
+			}
+			closeHunk()
+			continue
+		}
+		marker, content := m[1], m[3]
+		number, err := strconv.Atoi(m[2])
+		if err != nil {
+			return nil
+		}
+		expected := nextOld
+		if marker == "+" {
+			expected = nextNew
+		}
+		if number != expected {
+			closeHunk()
+			nextOld += number - expected
+			nextNew += number - expected
+		}
+		if len(lines) == 0 {
+			oldStart, newStart = nextOld, nextNew
+		}
+		if marker != "+" {
+			nextOld++
+		}
+		if marker != "-" {
+			nextNew++
+		}
+		changed = changed || marker != " "
+		lines = append(lines, marker+content)
+	}
+	closeHunk()
+	return hunks
 }
 
 // parseUnifiedDiffHunks converts unified diff text (`@@ -a[,b] +c[,d] @@`)

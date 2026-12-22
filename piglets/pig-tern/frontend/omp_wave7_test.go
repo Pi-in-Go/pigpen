@@ -666,3 +666,28 @@ func TestOmpEditHeadReadsTheSloppyForm(t *testing.T) {
 		t.Errorf("hashline delete: head = %+v", got)
 	}
 }
+
+// omp's edit tools return a numbered diff (`+2|text`). The omp look sends it
+// to Tern as hunks, as omp does, so the numbers are Tern's gutter and not text.
+func TestOmpNumberedDiffBecomesHunks(t *testing.T) {
+	got := ompDiffProps(" 1|function drain() {\n-2|  flush(1);\n+2|  flush(2);\n 3|}\n...\n 40|tail\n-41|a|b\n+41|c", "src/queue.ts")
+	want := []any{
+		map[string]any{"oldStart": 1, "newStart": 1, "lines": []string{" function drain() {", "-  flush(1);", "+  flush(2);", " }"}},
+		map[string]any{"oldStart": 40, "newStart": 40, "lines": []string{" tail", "-a|b", "+c"}},
+	}
+	if !reflect.DeepEqual(got["hunks"], want) || got["text"] != nil || got["path"] != "src/queue.ts" {
+		t.Fatalf("numbered diff props = %#v", got)
+	}
+	// An insertion moves the new side on: the next hunk's starts differ.
+	ins := ompDiffProps("+5|new\n 5|old\n...\n 20|x\n-21|y", "")
+	if hs, _ := ins["hunks"].([]any); len(hs) != 2 || hs[1].(map[string]any)["oldStart"] != 20 || hs[1].(map[string]any)["newStart"] != 21 {
+		t.Fatalf("insertion hunks = %#v", ins)
+	}
+	// Text in another form stays text; a unified diff still parses as before.
+	if got := ompDiffProps("+2|x\nsomething else", ""); got["hunks"] != nil || got["text"] != "+2|x\nsomething else" {
+		t.Fatalf("mixed text = %#v", got)
+	}
+	if got := ompDiffProps("@@ -1,1 +1,1 @@\n-old\n+new\n", ""); got["hunks"] == nil {
+		t.Fatalf("unified diff = %#v", got)
+	}
+}

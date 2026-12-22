@@ -30,6 +30,9 @@ type ompEditSection struct {
 // quotes, and records `REM` (delete) and `MV <dest>` (rename) directives.
 func parseOmpEditSections(input string) []ompEditSection {
 	input = strings.TrimPrefix(input, "\uFEFF")
+	if sloppy := parseOmpSloppyEditSections(input); len(sloppy) > 0 {
+		return sloppy
+	}
 	var sections []ompEditSection
 	var current *ompEditSection
 	for line := range strings.SplitSeq(input, "\n") {
@@ -48,6 +51,31 @@ func parseOmpEditSections(input string) []ompEditSection {
 			current.op = "delete"
 		case strings.HasPrefix(trimmed, "MV "):
 			current.rename = normalizeOmpEditPath(trimmed[len("MV "):])
+		}
+	}
+	return sections
+}
+
+// parseOmpSloppyEditSections reads the files of a sloppy `edit` payload, omp
+// v19.8.8's default format: one per distinct `@@:open path` header at column
+// zero. The rows under a header are literal text to find and to write, so a
+// `[x]`, `REM` or `MV` row there is no hashline header or directive. It
+// returns nil for a payload without such a header.
+// upstream: crates/edit/src/modes/sloppy (parse.rs)
+func parseOmpSloppyEditSections(input string) []ompEditSection {
+	if !strings.Contains(input, "@@:open ") {
+		return nil
+	}
+	var sections []ompEditSection
+	seen := map[string]bool{}
+	for line := range strings.SplitSeq(input, "\n") {
+		target, ok := strings.CutPrefix(strings.TrimSuffix(line, "\r"), "@@:open ")
+		if !ok {
+			continue
+		}
+		if target = strings.TrimSpace(target); target != "" && !seen[target] {
+			seen[target] = true
+			sections = append(sections, ompEditSection{path: target})
 		}
 	}
 	return sections

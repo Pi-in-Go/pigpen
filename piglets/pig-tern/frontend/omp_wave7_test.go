@@ -643,3 +643,26 @@ func TestOmpComposerShowsTheDraftsMode(t *testing.T) {
 		t.Fatalf("python draft = %#v %v", m, ok)
 	}
 }
+
+// An edit in the sloppy form (omp v19.8.8's default) names its file in the
+// card's head while pending, when done and when it failed; rows of the
+// payload that look like hashline headers or directives are text.
+func TestOmpEditHeadReadsTheSloppyForm(t *testing.T) {
+	h := readyOmpRoles(t)
+	one := "@@:open src/queue.ts\n@@:find\n[1, 2]\nREM\n@@:rep\nMV a b\n"
+	two := one + "@@:open src/log.ts\n@@:find\nx\n@@:repn\ny\n@@:open src/queue.ts\n@@:find\nz\n@@:after\nw\n"
+	head := func(tool fe.ToolCard) ompToolHead { return h.session.deriveOmpToolHead(tool) }
+	for _, status := range []fe.ToolStatus{fe.ToolRunning, fe.ToolDone, fe.ToolError} {
+		got := head(fe.ToolCard{Name: "edit", Arguments: map[string]any{"input": one}, Status: status})
+		if got.title != "Edit" || !strings.HasSuffix(got.target, "src/queue.ts") || got.hrefPath != "src/queue.ts" || len(got.meta) != 0 {
+			t.Errorf("status %v: head = %+v", status, got)
+		}
+	}
+	if got := head(fe.ToolCard{Name: "edit", Arguments: map[string]any{"input": two}}); got.target != "2 files" {
+		t.Errorf("two files: head = %+v", got)
+	}
+	// A hashline payload still reads as before.
+	if got := head(fe.ToolCard{Name: "edit", Arguments: map[string]any{"input": "[a.go#1A2B]\nREM\n"}}); got.title != "Delete" || !strings.HasSuffix(got.target, "a.go") {
+		t.Errorf("hashline delete: head = %+v", got)
+	}
+}

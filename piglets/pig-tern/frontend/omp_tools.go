@@ -12,8 +12,8 @@ import (
 	"unicode/utf8"
 
 	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
-	"github.com/stencil-hq/tern-sdk/go/tern"
-	"github.com/stencil-hq/tern-sdk/go/tern/ui"
+	"github.com/stencil-hq/tern/sdk/go/tern"
+	"github.com/stencil-hq/tern/sdk/go/tern/ui"
 )
 
 // ompEditSection holds one file section parsed from an omp hashline `edit`

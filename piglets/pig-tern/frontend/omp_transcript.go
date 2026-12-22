@@ -12,7 +12,7 @@ import (
 	"time"
 
 	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
-	"github.com/stencil-hq/tern-sdk/go/tern"
+	"github.com/stencil-hq/tern/sdk/go/tern"
 )
 
 // ompThinkingNode draws a thinking block in omp's shape

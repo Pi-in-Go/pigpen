@@ -11,7 +11,7 @@ import (
 	"unsafe"
 
 	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
-	"github.com/stencil-hq/tern-sdk/go/tern"
+	"github.com/stencil-hq/tern/sdk/go/tern"
 )
 
 func env(vars map[string]string) fe.Env {

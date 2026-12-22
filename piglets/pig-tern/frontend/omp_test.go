@@ -10,7 +10,7 @@ import (
 	"unicode/utf8"
 
 	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
-	"github.com/stencil-hq/tern-sdk/go/tern"
+	"github.com/stencil-hq/tern/sdk/go/tern"
 )
 
 // TestOmpComposerLayoutAndInteractions checks omp's composer under ompRoles:

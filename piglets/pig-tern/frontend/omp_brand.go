@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
-	"github.com/stencil-hq/tern-sdk/go/tern"
+	"github.com/stencil-hq/tern/sdk/go/tern"
 )
 
 // oh-my-pig's brand mark and working spinner (Options.Omp only).

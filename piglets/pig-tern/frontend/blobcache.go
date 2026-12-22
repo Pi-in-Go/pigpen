@@ -9,7 +9,7 @@ import (
 	"time"
 
 	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
-	"github.com/stencil-hq/tern-sdk/go/tern"
+	"github.com/stencil-hq/tern/sdk/go/tern"
 )
 
 // Tern's blob cache (https://docs.stencil.so/tern/protocol/transport.md,

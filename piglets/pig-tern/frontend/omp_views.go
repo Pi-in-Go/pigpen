@@ -13,7 +13,7 @@ import (
 	"time"
 
 	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
-	"github.com/stencil-hq/tern-sdk/go/tern"
+	"github.com/stencil-hq/tern/sdk/go/tern"
 )
 
 // ompViewRole strips an optional `#<index>` suffix from a ViewNode.ID and

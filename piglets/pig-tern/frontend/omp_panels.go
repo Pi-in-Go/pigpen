@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stencil-hq/tern-sdk/go/tern"
-	"github.com/stencil-hq/tern-sdk/go/tern/ui"
+	"github.com/stencil-hq/tern/sdk/go/tern"
+	"github.com/stencil-hq/tern/sdk/go/tern/ui"
 )
 
 // PanelKind identifies which native Tern overlay sheet to show.

@@ -8,7 +8,7 @@ go 1.26.0
 require github.com/MichaelKinsy/PiG/extensions/sdk v0.9.0
 
 require (
-	github.com/stencil-hq/tern-sdk/go/tern v0.2.1-0.20261123044329-25444b122bfb
+	github.com/stencil-hq/tern/sdk/go/tern v1.0.1
 	golang.org/x/text v0.35.0
 )
 

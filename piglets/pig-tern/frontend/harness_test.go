@@ -9,7 +9,7 @@ import (
 
 	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
 	"github.com/MichaelKinsy/pigpen/piglets/pig-tern/frontend/terntest"
-	"github.com/stencil-hq/tern-sdk/go/tern"
+	"github.com/stencil-hq/tern/sdk/go/tern"
 )
 
 // terminal wraps terntest.Terminal with the unexported methods existing

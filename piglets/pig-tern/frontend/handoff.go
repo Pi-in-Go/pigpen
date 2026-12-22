@@ -3,7 +3,7 @@ package frontend
 import (
 	"strings"
 
-	"github.com/stencil-hq/tern-sdk/go/tern"
+	"github.com/stencil-hq/tern/sdk/go/tern"
 )
 
 // PiG lends the terminal to another program for a while: an external editor

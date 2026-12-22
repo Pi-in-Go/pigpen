@@ -12,7 +12,7 @@ import (
 	"testing"
 
 	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
-	"github.com/stencil-hq/tern-sdk/go/tern"
+	"github.com/stencil-hq/tern/sdk/go/tern"
 )
 
 // coverPNG is a 3×2 PNG, an extension's cover image.

@@ -1,6 +1,6 @@
 package frontend
 
-import "github.com/stencil-hq/tern-sdk/go/tern"
+import "github.com/stencil-hq/tern/sdk/go/tern"
 
 // The session file PiG persists to is named in main by one hidden node,
 // added before the transcript and never moved, so whoever reads the pane's

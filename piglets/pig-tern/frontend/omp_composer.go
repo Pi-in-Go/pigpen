@@ -71,8 +71,9 @@ func (s *session) ompComposerElement(e *entry, editor fe.Editor, interactive boo
 		children = append(children, ompContextMeter(s.footer, s.composerMeta, interactive, s.runCommand))
 		barChildren = append(barChildren, ompComposerModelChip(s.footer, s.resolveModelDisplayName(s.footer.Model), interactive, s.runCommand))
 	}
+	barItems := ompComposerBarItems(s.composerMeta)
 	barChildren = append(barChildren, ompComposerExtras(s.hasFooter, s.footer, s.composerMeta, running))
-	if s.hasFooter {
+	if s.hasFooter && slices.Contains(barItems, "cost") {
 		barChildren = append(barChildren, ompComposerUsageText(s.footer, s.agentHub.SubagentCost, s.composerMeta, interactive, s.runCommand))
 	}
 	barMode, moreCount := 0, 0
@@ -96,7 +97,8 @@ func (s *session) ompComposerElement(e *entry, editor fe.Editor, interactive boo
 		barChildren = append(barChildren, ompComposerSendControl(editor, interactive, s.submitEditorDraft))
 	}
 	bar := ui.Row{
-		Common:   ui.Common{Key: "bar", Role: "omp.composer.bar"},
+		// hostChips tells Tern which of its own chips the bar takes.
+		Common:   ui.Common{Key: "bar", Role: "omp.composer.bar", Props: map[string]any{"hostChips": ompComposerHostChips(barItems)}},
 		Gap:      ui.GapSM,
 		Align:    ui.AlignCenter,
 		Children: barChildren,
@@ -281,20 +283,90 @@ func ompComposerModelChip(footer fe.Footer, displayName string, interactive bool
 	}
 }
 
+// ompDefaultComposerBar is what the composer bar shows unless `composer.bar`
+// says otherwise, in order (config/status-line-schema.ts, DEFAULT_COMPOSER_BAR).
+var ompDefaultComposerBar = []string{"mode", "path", "git", "pr", "collab", "stream", "cost"}
+
+// ompComposerBarItems is the `composer.bar` list in effect: the derived
+// Piglet's when it set one, else omp's default.
+func ompComposerBarItems(meta ComposerMeta) []string {
+	if !meta.BarSet {
+		return ompDefaultComposerBar
+	}
+	var items []string
+	for item := range strings.SplitSeq(meta.Bar, ",") {
+		if item = strings.TrimSpace(item); item != "" && !slices.Contains(items, item) {
+			items = append(items, item)
+		}
+	}
+	return items
+}
+
+// ompComposerHostChips names the host's own composer-bar chips the bar takes
+// (ui/status/composer-facts.tsx, HOST_CHIPS): the folder for `path`, the
+// checkout for `git` and the pull request for `pr`, in the list's order.
+func ompComposerHostChips(items []string) []any {
+	chips := []any{}
+	for _, item := range items {
+		switch item {
+		case "path":
+			chips = append(chips, "place")
+		case "git":
+			chips = append(chips, "git")
+		case "pr":
+			chips = append(chips, "pull")
+		}
+	}
+	return chips
+}
+
 // ompComposerExtras builds omp's flexible status strip in the composer bar
-// (status-line/component.ts:3655-3684, 3765): transparent status with role
-// "omp.composer.extras" and grow=1, holding git branch and extension statuses
-// as `seg` nodes with role "omp.composer.fact".
+// (ui/status/composer-facts.tsx, composerFacts): a transparent status with
+// role "omp.composer.extras" and grow=1 that holds the `composer.bar` items
+// drawn as facts (`seg` nodes with role "omp.composer.fact"), in the list's
+// order. As the bar narrows the first item outlasts the rest, so an item's
+// priority is how far it is from the end of the list. The port has facts for
+// `git` (the branch) and `mode` (plan, goal, loop, vibe); `cost` is the usage
+// readout and `path`, `git` and `pr` are also Tern's own chips. Extension
+// statuses that are no mode follow, unless the list has `status`.
 func ompComposerExtras(hasFooter bool, footer fe.Footer, meta ComposerMeta, running bool) ui.Status {
 	var segs []tern.Element
 	if hasFooter {
-		if footer.GitBranch != "" {
-			segs = append(segs, ui.Seg{
-				Common:   ui.Common{Key: "git", Role: "omp.composer.fact"},
-				Icon:     ui.IconBranch,
-				Spans:    []ui.Span{{T: footer.GitBranch, S: "statusLineGitClean"}},
-				Priority: 1001,
+		items := ompComposerBarItems(meta)
+		var modes, hooks []ui.Seg
+		for i, st := range footer.ExtensionStatuses {
+			text := strings.TrimSpace(stripANSI(st))
+			if text == "" {
+				continue
+			}
+			if seg, ok := ompModeFactSeg(text); ok {
+				modes = append(modes, seg)
+				continue
+			}
+			hooks = append(hooks, ui.Seg{
+				Common:   ui.Common{Key: "hook-" + strconv.Itoa(i), Role: "omp.composer.fact"},
+				Spans:    []ui.Span{{T: text}},
+				Priority: 0,
 			})
+		}
+		for index, item := range items {
+			priority := float64(len(items) - index)
+			switch item {
+			case "git":
+				if footer.GitBranch != "" {
+					segs = append(segs, ui.Seg{
+						Common:   ui.Common{Key: "git", Role: "omp.composer.fact"},
+						Icon:     ui.IconBranch,
+						Spans:    []ui.Span{{T: footer.GitBranch, S: "statusLineGitClean"}},
+						Priority: priority,
+					})
+				}
+			case "mode":
+				for _, seg := range modes {
+					seg.Priority = priority
+					segs = append(segs, seg)
+				}
+			}
 		}
 		if running && meta.TokensPerSec >= 0.05 && !math.IsNaN(meta.TokensPerSec) && !math.IsInf(meta.TokensPerSec, 0) {
 			rounded := math.Round(meta.TokensPerSec*10) / 10
@@ -307,20 +379,10 @@ func ompComposerExtras(hasFooter bool, footer fe.Footer, meta ComposerMeta, runn
 				},
 			})
 		}
-		for i, st := range footer.ExtensionStatuses {
-			text := strings.TrimSpace(stripANSI(st))
-			if text == "" {
-				continue
-			}
-			if seg, ok := ompModeFactSeg(text); ok {
+		if !slices.Contains(items, "status") {
+			for _, seg := range hooks {
 				segs = append(segs, seg)
-				continue
 			}
-			segs = append(segs, ui.Seg{
-				Common:   ui.Common{Key: "hook-" + strconv.Itoa(i), Role: "omp.composer.fact"},
-				Spans:    []ui.Span{{T: text}},
-				Priority: 0,
-			})
 		}
 	}
 	return ui.Status{

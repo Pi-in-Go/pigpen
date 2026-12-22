@@ -222,6 +222,13 @@ type ComposerMeta struct {
 	AdvisorCost        float64
 	AdvisorSub         bool
 	TokensPerSec       float64
+	// Bar is omp's `composer.bar` setting: the items the composer bar shows
+	// beside the model, the effort and Send, comma-separated and in order
+	// (for example "mode,git,cost"). It counts only when BarSet is true, so
+	// an empty list can ask for an empty bar; otherwise the bar shows omp's
+	// default items.
+	Bar    string
+	BarSet bool
 }
 
 // JudgeBatchHudItem describes one active eval judge_batch progress row for

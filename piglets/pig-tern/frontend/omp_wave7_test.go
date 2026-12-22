@@ -557,3 +557,55 @@ func TestOmpTranscriptCarriesTheTurnsTimes(t *testing.T) {
 		t.Fatalf("undated reply = %#v", node(ops, "n.b"))
 	}
 }
+
+// omp v19.8.8's `composer.bar` chooses and orders what the composer bar
+// shows: the facts follow the list's order, an item outlasts those after it,
+// the cost shows only when listed, and hostChips names Tern's own chips.
+func TestOmpComposerBarChoosesAndOrdersItems(t *testing.T) {
+	bar := func(meta ComposerMeta) (shown, []string) {
+		h, _, _ := readyWithOpts(t, Options{Omp: true, ComposerMeta: func() ComposerMeta { return meta }})
+		ops := h.applyOps(
+			editorOp(fe.Insert, fe.Editor{Sendable: true}),
+			fe.Op{Kind: fe.Insert, Region: fe.RegionDock, ID: "footer", Index: 1, Node: fe.Footer{
+				Model: "m1", GitBranch: "main", ExtensionStatuses: []string{"PLAN", "lint ok"}, UsageTotals: fe.UsageTotals{Cost: 1.5},
+			}},
+		)
+		var facts []string
+		extras := node(ops, "dock.editor.editor.bar.extras")
+		kids, _ := extras["c"].([]any)
+		for _, kid := range kids {
+			facts = append(facts, kid.(map[string]any)["id"].(string)[len("dock.editor.editor.bar.extras."):])
+		}
+		return shownBy(ops), facts
+	}
+
+	doc, facts := bar(ComposerMeta{})
+	if !reflect.DeepEqual(facts, []string{"mode", "git", "hook-1"}) {
+		t.Fatalf("default facts = %v", facts)
+	}
+	if got := doc["dock.editor.editor.bar"]["hostChips"]; !reflect.DeepEqual(got, []any{"place", "git", "pull"}) {
+		t.Fatalf("default hostChips = %#v", got)
+	}
+	if doc["dock.editor.editor.bar.extras.mode"]["priority"] != float64(7) || doc["dock.editor.editor.bar.extras.git"]["priority"] != float64(5) {
+		t.Fatalf("default priorities: mode %v, git %v", doc["dock.editor.editor.bar.extras.mode"]["priority"], doc["dock.editor.editor.bar.extras.git"]["priority"])
+	}
+	if doc["dock.editor.editor.bar.usage"] == nil {
+		t.Fatal("the default bar lost its cost")
+	}
+
+	doc, facts = bar(ComposerMeta{BarSet: true, Bar: "git, mode,status"})
+	if !reflect.DeepEqual(facts, []string{"git", "mode"}) {
+		t.Fatalf("facts for git,mode,status = %v", facts)
+	}
+	if got := doc["dock.editor.editor.bar"]["hostChips"]; !reflect.DeepEqual(got, []any{"git"}) {
+		t.Fatalf("hostChips = %#v", got)
+	}
+	if doc["dock.editor.editor.bar.extras.git"]["priority"] != float64(3) || doc["dock.editor.editor.bar.usage"] != nil {
+		t.Fatalf("git priority %v, usage %v", doc["dock.editor.editor.bar.extras.git"]["priority"], doc["dock.editor.editor.bar.usage"])
+	}
+
+	doc, facts = bar(ComposerMeta{BarSet: true})
+	if !reflect.DeepEqual(facts, []string{"hook-1"}) || len(doc["dock.editor.editor.bar"]["hostChips"].([]any)) != 0 {
+		t.Fatalf("empty bar: facts %v, hostChips %#v", facts, doc["dock.editor.editor.bar"]["hostChips"])
+	}
+}

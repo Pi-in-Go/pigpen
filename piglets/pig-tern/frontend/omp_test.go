@@ -2970,9 +2970,10 @@ func TestOmpDrawRound3ParityAgainstProof10(t *testing.T) {
 		if props(inp)["maxLines"] != float64(18) {
 			t.Fatalf("editor maxLines = %#v, want 18", props(inp)["maxLines"])
 		}
+		// omp v19.8.8: an item of composer.bar outlasts those after it, so the first of the 7 default items has priority 7.
 		modeSeg := node(ops, "dock.editor.editor.bar.extras.mode")
 		if modeSeg == nil || props(modeSeg)["role"] != "omp.composer.fact" || props(modeSeg)["icon"] != "plan" ||
-			props(modeSeg)["priority"] != float64(8) ||
+			props(modeSeg)["priority"] != float64(7) ||
 			!reflect.DeepEqual(props(modeSeg)["spans"], []any{map[string]any{"t": "Plan", "s": "accent"}}) {
 			t.Fatalf("plan mode seg = %#v", modeSeg)
 		}

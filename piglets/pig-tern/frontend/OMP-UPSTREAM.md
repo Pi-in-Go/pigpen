@@ -152,6 +152,9 @@ Re-checked against `v19.8.8` and followed:
 | Assistant message | `ui/transcript/messages/assistant-message.tsx`, `modes/fleet-threads.ts` | `at` carries the reply's time. A settled reply marks the agent and job ids the session knows as `agent://` and `job://` links with their status, which Tern draws as chips; a click sends `fleet.thread`. The status is the one known when the reply was last described. |
 | Composer bar | `ui/status/composer-facts.tsx`, `config/status-line-schema.ts` | `ComposerMeta.Bar` (omp's `composer.bar`) chooses and orders the bar's facts and gates the cost; the bar row sends `hostChips`. Facts exist for `mode`, `git` and `cost`; `path`, `git` and `pr` are Tern's own chips; `collab`, `stream` and the rest have no data here. |
 | Composer draft mode | `ui/composer/composer.tsx` | A `!` draft (and `$` under `ompDerived`) uses role `omp.editor.bash` or `omp.editor.python` and shows `row[omp.composer.mode]`. The sigil stays in the field (PiG's editor owns the text). `/btw` and tangent modes are not ported. |
+| Edit head, sloppy form | `ui/tools/edit.tsx` | The head reads `@@:open` headers of `args.input` for its target and file count. |
+| Edit diff | `packages/tui/src/text/diff.ts` (`parseCompactDiff`) | A numbered diff (`+2\|text`) goes to Tern as `hunks`; before, the `N\|` prefixes showed as text beside Tern's line numbers. |
+| `write` to `out://` | removed upstream | No longer drawn as reply prose; an old call draws as a write card. |
 
 Compared with `v19.8.8` and left on the `v19.1.1` look:
 

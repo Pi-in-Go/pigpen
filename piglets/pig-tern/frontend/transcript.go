@@ -323,7 +323,7 @@ func (s *session) patchMain(e *mainEntry, prev, next fe.Node) bool {
 			return false
 		}
 		if n.Role == fe.RoleUser {
-			if s.ompRoles && len(p.Images) != len(n.Images) {
+			if s.ompRoles && (len(p.Images) != len(n.Images) || !p.Timestamp.Equal(n.Timestamp)) {
 				return false
 			}
 			s.patchText(id+".md", p.Text, n.Text)
@@ -331,6 +331,13 @@ func (s *session) patchMain(e *mainEntry, prev, next fe.Node) bool {
 		}
 		if s.ompRoles && n.Role == fe.RoleAssistant && p.Streaming && !n.Streaming && e.turnUsage != nil {
 			return false
+		}
+		if s.ompRoles && n.Role == fe.RoleAssistant && !n.Streaming {
+			// A settled reply is described whole: its fleet references become
+			// chips and it says when it was written. Only streamed text is hot.
+			ops, ok := patchNode(s.mainNodeFor(e, prev), s.mainNodeFor(e, next))
+			s.queue(ops...)
+			return ok
 		}
 		s.patchText(e.ref, p.Text, n.Text)
 		if p.Streaming != n.Streaming {

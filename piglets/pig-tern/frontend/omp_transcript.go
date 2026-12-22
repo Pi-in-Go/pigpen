@@ -255,10 +255,18 @@ func (s *session) ompUserMarkdownNode(id string, md fe.MarkdownText) tern.WireNo
 // `actions.hold` (`copy-answer`, `rewind-turn`, `fork-turn`).
 func (s *session) ompAssistantMarkdownNode(id string, md fe.MarkdownText, usage *TurnUsageRecord) tern.WireNode {
 	children := make([]tern.WireNode, 0, 2)
+	mdProps := map[string]any{"text": md.Text, "stream": md.Streaming}
+	if !md.Streaming {
+		// Settled prose only: a streaming tail may hold half a reference.
+		if text, marks, ok := ompFleetMentions(md.Text, s.ompFleetKnownLocked()); ok {
+			mdProps["text"] = text
+			mdProps["marks"] = marks
+		}
+	}
 	children = append(children, tern.WireNode{
 		ID: id + ".md",
 		K:  tern.KindMd,
-		P:  map[string]any{"text": md.Text, "stream": md.Streaming},
+		P:  mdProps,
 	})
 	props := map[string]any{"role": "omp.assistant"}
 	if !md.Timestamp.IsZero() {

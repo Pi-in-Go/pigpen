@@ -678,7 +678,8 @@ func (s *session) handleOmpTrayAction(act *tern.Action) bool {
 		_ = s.flushLocked()
 		s.mu.Unlock()
 		return true
-	case "tray.open":
+	case "tray.open", "fleet.thread":
+		// fleet.thread: a mention chip in a reply's prose opens that item.
 		ref := strings.TrimSpace(val)
 		if ref == "" {
 			return true

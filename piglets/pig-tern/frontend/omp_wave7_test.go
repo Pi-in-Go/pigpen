@@ -202,9 +202,13 @@ func TestOmpWave7UserAndAssistantChromeAndActions(t *testing.T) {
 		!reflect.DeepEqual(props(copyIcon)["actions"], map[string]any{"click": "copy-message"}) {
 		t.Fatalf("user copy icon = %#v", copyIcon)
 	}
-	if rewindIcon := node(ops, "n.u1.tools.rewind"); rewindIcon == nil || props(rewindIcon)["role"] != "omp.user.tool" ||
-		!reflect.DeepEqual(props(rewindIcon)["actions"], map[string]any{"click": "rewind"}) {
-		t.Fatalf("user rewind icon = %#v", rewindIcon)
+	// omp v19.8.8's tools row: Copy, then Edit & resend (the rewind icon is gone).
+	if editIcon := node(ops, "n.u1.tools.edit"); editIcon == nil || props(editIcon)["role"] != "omp.user.tool" || props(editIcon)["name"] != "edit" ||
+		!reflect.DeepEqual(props(editIcon)["actions"], map[string]any{"click": "edit-turn"}) {
+		t.Fatalf("user edit icon = %#v", editIcon)
+	}
+	if node(ops, "n.u1.tools.rewind") != nil || node(ops, "n.u1.tools.time") != nil {
+		t.Fatalf("tools row = %#v", toolsRow)
 	}
 
 	// Clicking user copy writes OSC 52 clipboard.
@@ -215,8 +219,8 @@ func TestOmpWave7UserAndAssistantChromeAndActions(t *testing.T) {
 	if got := h.out.take(); !strings.Contains(got, wantOSC52) {
 		t.Fatalf("copy-message did not write OSC 52 %q; out=%q", wantOSC52, got)
 	}
-	// Clicking user rewind sends /rewind; hold fork-turn sends /fork.
-	h.event(`{"ev":"action","sf":"pig","id":"n.u1.tools.rewind","act":"rewind"}`)
+	// Hold rewind-turn sends /rewind; hold fork-turn sends /fork.
+	h.event(`{"ev":"action","sf":"pig","id":"n.u1","act":"rewind-turn"}`)
 	h.event(`{"ev":"action","sf":"pig","id":"n.u1","act":"fork-turn"}`)
 	h.synced()
 	if !reflect.DeepEqual(h.sends, []string{"/rewind", "/fork"}) {
@@ -228,6 +232,13 @@ func TestOmpWave7UserAndAssistantChromeAndActions(t *testing.T) {
 	h.synced()
 	if len(h.edits) != 1 || h.edits[0] != (fe.Edit{From: 0, To: 5, Text: "Hello world", Cursor: 11, Len: 5}) {
 		t.Fatalf("edits = %#v", h.edits)
+	}
+
+	// The tools row's Edit & resend does the same.
+	h.event(`{"ev":"action","sf":"pig","id":"n.u1.tools.edit","act":"edit-turn"}`)
+	h.synced()
+	if len(h.edits) != 2 || h.edits[1].Text != "Hello world" {
+		t.Fatalf("edits after the tools row's edit = %#v", h.edits)
 	}
 
 	// 2. Assistant message: streaming -> settled -> TurnUsageRecord attaches row[omp.turn.usage] + actions.hold.
@@ -516,5 +527,33 @@ func TestOmpWave7EditTurnUTF16NonASCII(t *testing.T) {
 	want := fe.Edit{From: 0, To: 5, Text: msg, Cursor: 3, Len: 5}
 	if len(h.edits) != 1 || h.edits[0] != want {
 		t.Fatalf("non-ASCII edit-turn = %#v, want %#v", h.edits, want)
+	}
+}
+
+// A prompt PiG dates shows when it was sent in its tools row, and a dated
+// reply says when it was written (`at`), as omp v19.8.8's do.
+func TestOmpTranscriptCarriesTheTurnsTimes(t *testing.T) {
+	h, _, _ := readyWithOpts(t, Options{Omp: true})
+	at := time.Date(2026, 3, 4, 15, 6, 7, 0, time.Local)
+	ops := h.applyOps(
+		fe.Op{Kind: fe.Insert, Region: fe.RegionMain, ID: "u", Index: 0, Node: fe.MarkdownText{Role: fe.RoleUser, Text: "hi", Timestamp: at}},
+		fe.Op{Kind: fe.Insert, Region: fe.RegionMain, ID: "a", Index: 1, Node: fe.MarkdownText{Role: fe.RoleAssistant, Text: "Hello", Timestamp: at}},
+		fe.Op{Kind: fe.Insert, Region: fe.RegionMain, ID: "b", Index: 2, Node: fe.MarkdownText{Role: fe.RoleAssistant, Text: "undated"}},
+	)
+	tools := node(ops, "n.u.tools")
+	kids, _ := tools["c"].([]any)
+	if len(kids) != 4 {
+		t.Fatalf("tools row = %#v", tools)
+	}
+	clock := node(ops, "n.u.tools.time")
+	if clock == nil || props(clock)["role"] != "omp.user.time" || props(clock)["title"] != "Mar 4, 2026, 15:06:07" ||
+		!reflect.DeepEqual(props(clock)["spans"], []any{map[string]any{"t": "15:06", "s": "dim mono"}}) {
+		t.Fatalf("time = %#v", clock)
+	}
+	if got := props(node(ops, "n.a"))["at"]; got != float64(at.UnixMilli()) {
+		t.Fatalf("reply at = %v, want %d", got, at.UnixMilli())
+	}
+	if _, ok := props(node(ops, "n.b"))["at"]; ok {
+		t.Fatalf("undated reply = %#v", node(ops, "n.b"))
 	}
 }

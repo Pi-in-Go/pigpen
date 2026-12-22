@@ -131,8 +131,17 @@ func ompFormatDuration(ms int64) string {
 	}
 }
 
+// ompTimeOf formats when a prompt was sent as omp's user tools row shows it
+// (user-message.tsx, timeOf): the short clock time and the full date and time
+// for the hover. omp asks the JavaScript locale; Go has none, so both use the
+// 24-hour clock in the machine's time zone.
+func ompTimeOf(at time.Time) (short, full string) {
+	local := at.Local()
+	return local.Format("15:04"), local.Format("Jan 2, 2006, 15:04:05")
+}
+
 // ompTurnHoldEntries builds omp's `actions.hold` menu entries for user and
-// assistant turns (upstream: chat/transcript-actions.ts:84-92), keeping only
+// assistant turns (upstream: ui/transcript/messages/turn-actions.ts), keeping only
 // actions backed by real PiG handlers (omitting dead retry-turn).
 func ompTurnHoldEntries(role string, copyID, copyLabel string) []map[string]any {
 	entries := make([]map[string]any, 0, 4)
@@ -147,40 +156,57 @@ func ompTurnHoldEntries(role string, copyID, copyLabel string) []map[string]any 
 	return entries
 }
 
-// ompUserMarkdownNode builds omp's user message card (chat/user-message.ts:228-315):
-// a user-toned card with role "omp.user", hover tools row `omp.user.tools`
-// (Copy + Rewind), optional `omp.user.images` thumbnail row, its md child,
-// and `actions.hold` entries.
+// ompUserMarkdownNode builds omp's user message card
+// (ui/transcript/messages/user-message.tsx, UserMessage): a user-toned card
+// with role "omp.user", the hover tools row `omp.user.tools` (Copy, Edit &
+// resend and, when PiG says when the prompt was sent, the time), an optional
+// `omp.user.images` thumbnail row, its md child, and `actions.hold` entries.
 func (s *session) ompUserMarkdownNode(id string, md fe.MarkdownText) tern.WireNode {
 	children := make([]tern.WireNode, 0, 3)
+	tools := []tern.WireNode{
+		{
+			ID: id + ".tools.copy",
+			K:  tern.KindIcon,
+			P: map[string]any{
+				"name":    "copy",
+				"role":    "omp.user.tool",
+				"title":   "Copy message",
+				"aria":    "Copy message",
+				"actions": map[string]any{"click": "copy-message"},
+			},
+		},
+		{
+			ID: id + ".tools.edit",
+			K:  tern.KindIcon,
+			P: map[string]any{
+				"name":    "edit",
+				"role":    "omp.user.tool",
+				"title":   "Edit & resend: rewind to before this message and put it in the composer",
+				"aria":    "Edit & resend",
+				"actions": map[string]any{"click": "edit-turn"},
+			},
+		},
+	}
+	if !md.Timestamp.IsZero() {
+		short, full := ompTimeOf(md.Timestamp)
+		tools = append(tools,
+			tern.WireNode{ID: id + ".tools.dot", K: tern.KindText, P: map[string]any{"text": "·"}},
+			tern.WireNode{
+				ID: id + ".tools.time",
+				K:  tern.KindText,
+				P: map[string]any{
+					"role":  "omp.user.time",
+					"spans": []any{map[string]any{"t": short, "s": "dim mono"}},
+					"title": full,
+				},
+			},
+		)
+	}
 	children = append(children, tern.WireNode{
 		ID: id + ".tools",
 		K:  tern.KindRow,
 		P:  map[string]any{"gap": "xs", "align": "center", "role": "omp.user.tools"},
-		C: []tern.WireNode{
-			{
-				ID: id + ".tools.copy",
-				K:  tern.KindIcon,
-				P: map[string]any{
-					"name":    "copy",
-					"role":    "omp.user.tool",
-					"title":   "Copy message",
-					"aria":    "Copy message",
-					"actions": map[string]any{"click": "copy-message"},
-				},
-			},
-			{
-				ID: id + ".tools.rewind",
-				K:  tern.KindIcon,
-				P: map[string]any{
-					"name":    "rewind",
-					"role":    "omp.user.tool",
-					"title":   "Rewind the conversation to an earlier message",
-					"aria":    "Rewind",
-					"actions": map[string]any{"click": "rewind"},
-				},
-			},
-		},
+		C:  tools,
 	})
 	if len(md.Images) > 0 {
 		thumbs := make([]tern.WireNode, 0, len(md.Images))
@@ -235,6 +261,10 @@ func (s *session) ompAssistantMarkdownNode(id string, md fe.MarkdownText, usage 
 		P:  map[string]any{"text": md.Text, "stream": md.Streaming},
 	})
 	props := map[string]any{"role": "omp.assistant"}
+	if !md.Timestamp.IsZero() {
+		// When the reply was written, as omp's `at` says (assistant-message.tsx).
+		props["at"] = md.Timestamp.UnixMilli()
+	}
 	answered := !md.Streaming && strings.TrimSpace(md.Text) != ""
 	if usage != nil && answered && ((usage.Input+usage.CacheWrite+usage.Output) > 0 || usage.Cost > 0) {
 		text, title := ompFormatTurnUsage(*usage)
@@ -764,7 +794,8 @@ func (s *session) ompTranscriptAction(action *tern.Action) bool {
 		}
 		return true
 	case "edit-turn":
-		text := s.ompTranscriptMarkdownText(action.ID, fe.RoleUser)
+		// From the tools row's icon or from the card's hold menu.
+		text := s.ompTranscriptMarkdownText(strings.TrimSuffix(action.ID, ".tools.edit"), fe.RoleUser)
 		if text == "" {
 			return true
 		}

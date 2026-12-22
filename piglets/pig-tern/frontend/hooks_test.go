@@ -846,3 +846,63 @@ func TestWorkingRendererAndTurnReceiptHooks(t *testing.T) {
 		t.Fatalf("turn receipt = %#v", rcpt)
 	}
 }
+
+// OnHello says whether Tern answered the hello: an answer is a Tern, and a
+// hello that times out is what a TERM_PROGRAM=tern another emulator inherited
+// looks like. Close alone reports nothing.
+func TestOnHelloReportsTheAnswerAndTheSilence(t *testing.T) {
+	var mu sync.Mutex
+	var got []bool
+	opts := Options{OnHello: func(answered bool) { mu.Lock(); got = append(got, answered); mu.Unlock() }}
+	seen := func() []bool { mu.Lock(); defer mu.Unlock(); return append([]bool(nil), got...) }
+
+	h, _, _ := readyWithOpts(t, opts)
+	h.eventually("the answer", func() bool { return len(seen()) == 1 })
+	if !reflect.DeepEqual(seen(), []bool{true}) {
+		t.Fatalf("answered hello = %v", seen())
+	}
+
+	mu.Lock()
+	got = nil
+	mu.Unlock()
+	silent := &harness{t: t, host: terntest.NewHost(t), out: &terminal{}}
+	env := silent.host.Env(nil)
+	env.Out = silent.out
+	sess, err := FrontendWith(opts).Open(env)
+	if err != nil || sess == nil {
+		t.Fatalf("Open = (%v, %v)", sess, err)
+	}
+	s := sess.(*session)
+	var timeout func()
+	s.afterFunc = func(_ time.Duration, f func()) *time.Timer {
+		timeout = f
+		return time.NewTimer(time.Hour)
+	}
+	silent.session = s
+	silent.host.Attach(s)
+	silent.eventually("the hello", func() bool { return strings.Contains(silent.out.peek(), "\x1b_tsp;q;") })
+	s.InputReady()
+	timeout()
+	silent.eventually("the silence", func() bool { return len(seen()) == 1 })
+	if !reflect.DeepEqual(seen(), []bool{false}) {
+		t.Fatalf("unanswered hello = %v", seen())
+	}
+	_ = s.Close()
+
+	mu.Lock()
+	got = nil
+	mu.Unlock()
+	closed := terntest.NewHost(t)
+	cenv := closed.Env(nil)
+	cenv.Out = &terminal{}
+	csess, err := FrontendWith(opts).Open(cenv)
+	if err != nil || csess == nil {
+		t.Fatalf("Open = (%v, %v)", csess, err)
+	}
+	closed.Attach(csess)
+	_ = csess.Close()
+	<-csess.(*session).connectDone
+	if len(seen()) != 0 {
+		t.Fatalf("a closed session reported its hello: %v", seen())
+	}
+}

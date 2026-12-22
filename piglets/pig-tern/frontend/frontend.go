@@ -288,6 +288,11 @@ type Options struct {
 	// open and drawing, and with false when the member declines, falls back to
 	// PiG's terminal renderer, or closes.
 	OnSurface func(native bool)
+	// OnHello, when non-nil, is called once the surface protocol hello
+	// settles: true when Tern answered it, false when it went unanswered,
+	// which is what a TERM_PROGRAM=tern inherited by another emulator looks
+	// like (omp re-identifies the terminal without that name then).
+	OnHello func(answered bool)
 	// Name and Version are what omp's welcome card prints as the wordmark and
 	// the version. Empty means the derived Piglet did not say: the card then
 	// falls back to the host's own name and version.
@@ -447,6 +452,7 @@ func (m member) Open(env fe.Env) (fe.Session, error) {
 	s.ompRoles = s.ompRoles || m.opts.Omp
 	s.ompDerived = m.opts.Omp
 	s.onSurface = m.opts.OnSurface
+	s.onHello = m.opts.OnHello
 	s.pigletName = m.opts.Name
 	s.pigletVersion = m.opts.Version
 	s.modelDisplayName = m.opts.ModelDisplayName
@@ -705,6 +711,7 @@ type session struct {
 	// surfaceMu serializes callbacks and re-checks closed/fellBack so a late
 	// open notification can never overwrite a Close or fallback(false) (fixes N6).
 	onSurface    func(native bool)
+	onHello      func(answered bool)
 	surfaceMu    sync.Mutex
 	surfaceState int // 0 unreported, 1 false, 2 true
 
@@ -793,8 +800,17 @@ func (s *session) connect(opts tern.Options) {
 		// After Close, fallback does nothing: only the hello timeout and an
 		// answer that is not TSP fall back. Tern stays silent when its
 		// "Native program surfaces" setting is off, so the reason names it.
+		s.mu.Lock()
+		unanswered := !s.closed && s.onHello != nil
+		s.mu.Unlock()
+		if unanswered {
+			s.onHello(false)
+		}
 		s.fallback(noHelloReason)
 		return
+	}
+	if s.onHello != nil {
+		s.onHello(true)
 	}
 	s.mu.Lock()
 	if s.closed || s.fellBack {

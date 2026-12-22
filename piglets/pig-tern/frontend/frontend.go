@@ -676,7 +676,9 @@ type session struct {
 	predictionListOpen bool
 	predictionListIdx  int
 	predBarMode        int // 0=none, 1=accept, 2=alternatives
-	predBarMoreCount   int
+	// draftModeShown is the draft mode the composer was last drawn with.
+	draftModeShown   ompDraftModeInfo
+	predBarMoreCount int
 	// Native omp Agent Hub state & callbacks (omp_agents_hub.go).
 	agentHubSnapshotFn    func() AgentHubSnapshot
 	onAgentHubChangeFn    func(func(AgentHubSnapshot)) func()

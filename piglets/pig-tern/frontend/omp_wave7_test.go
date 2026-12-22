@@ -609,3 +609,37 @@ func TestOmpComposerBarChoosesAndOrdersItems(t *testing.T) {
 		t.Fatalf("empty bar: facts %v, hostChips %#v", facts, doc["dock.editor.editor.bar"]["hostChips"])
 	}
 }
+
+// A draft that runs code shows omp's mode chip and names the composer by
+// its mode; the field itself stays the same node, so it keeps the focus.
+func TestOmpComposerShowsTheDraftsMode(t *testing.T) {
+	const col, field, chip = "dock.editor.editor", "dock.editor.editor.line.input", "dock.editor.editor.line.mode"
+	h, _, _ := readyWithOpts(t, Options{Omp: true})
+	doc := shownBy(h.applyOps(editorOp(fe.Insert, fe.Editor{Sendable: true})))
+	if doc[col]["role"] != "omp.editor" || doc[chip] != nil {
+		t.Fatalf("a prompt draft: role %v, chip %v", doc[col]["role"], doc[chip])
+	}
+	ops := h.applyOps(editorOp(fe.Update, fe.Editor{Sendable: true, Text: "!!ls", Cursor: 4}))
+	for _, op := range ops {
+		if op := op.([]any); op[0] == "del" && op[1] == field {
+			t.Fatalf("the field was replaced: %#v", ops)
+		}
+	}
+	doc.Apply(ops)
+	if doc[col]["role"] != "omp.editor.bash" || doc[chip]["role"] != "omp.composer.mode" ||
+		doc[chip]["title"] != "Runs in your shell · not sent to the model" ||
+		doc[chip+".excluded"]["name"] != "eye-off" || doc[chip+".icon"]["name"] != "bash" {
+		t.Fatalf("a shell draft: col %#v, chip %#v", doc[col], doc[chip])
+	}
+	doc.Apply(h.applyOps(editorOp(fe.Update, fe.Editor{Sendable: true, Text: "ls", Cursor: 2})))
+	if doc[col]["role"] != "omp.editor" || doc[chip] != nil {
+		t.Fatalf("back to a prompt: role %v, chip %v", doc[col]["role"], doc[chip])
+	}
+	// `$` is Python only where the Piglet says it has omp's kernel.
+	if _, ok := ompDraftMode("$x", false); ok {
+		t.Fatal("plain PiG has no Python drafts")
+	}
+	if m, ok := ompDraftMode("$$x", true); !ok || m.kind != "python" || !m.excluded {
+		t.Fatalf("python draft = %#v %v", m, ok)
+	}
+}

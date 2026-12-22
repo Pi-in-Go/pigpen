@@ -58,11 +58,16 @@ func (s *session) ompComposerElement(e *entry, editor fe.Editor, interactive boo
 	if interactive {
 		inputNode.Handlers = s.editorHandlers(e)
 	}
+	lineChildren := []tern.Element{inputNode}
+	draft, hasDraftMode := ompDraftMode(editor.Text, s.ompDerived)
+	if hasDraftMode {
+		lineChildren = []tern.Element{ompComposerModeChip(draft), inputNode}
+	}
 	line := ui.Row{
 		Common:   ui.Common{Key: "line", Role: "omp.composer.line"},
 		Align:    ui.AlignStart,
 		Gap:      ui.GapSM,
-		Children: []tern.Element{inputNode},
+		Children: lineChildren,
 	}
 
 	var barChildren []tern.Element
@@ -90,6 +95,7 @@ func (s *session) ompComposerElement(e *entry, editor fe.Editor, interactive boo
 	if interactive {
 		s.predBarMode = barMode
 		s.predBarMoreCount = moreCount
+		s.draftModeShown = draft
 	}
 	if running {
 		barChildren = append(barChildren, ompComposerStopControl(interactive && s.env.Interrupt != nil, s.interrupt))
@@ -106,10 +112,62 @@ func (s *session) ompComposerElement(e *entry, editor fe.Editor, interactive boo
 	children = append(children, line, bar)
 
 	colCommon := ui.Common{Key: e.id, Role: "omp.editor"}
+	if hasDraftMode {
+		// omp names a shell draft's composer by its mode. Tern delivers
+		// prompts only to `omp.editor`, so a command draft takes none.
+		colCommon.Role = "omp.editor." + draft.kind
+	}
 	if running {
 		colCommon.Tone = ui.TonePending
 	}
 	return ui.Col{Common: colCommon, Children: children}
+}
+
+// ompDraftModeInfo is the mode of a draft that runs code instead of being
+// sent as a prompt (ui/composer/composer.tsx, ComposerState.shell).
+type ompDraftModeInfo struct {
+	kind     string // "bash" | "python"
+	excluded bool   // `!!` or `$$`: the run is kept from the model
+}
+
+// ompDraftMode reads a draft's mode from its sigil: `!` runs in the shell and
+// `!!` keeps the run from the model. python reports whether `$` and `$$` mean
+// Python, which only a Piglet with omp's eval kernel has.
+func ompDraftMode(text string, python bool) (ompDraftModeInfo, bool) {
+	switch {
+	case strings.HasPrefix(text, "!!"):
+		return ompDraftModeInfo{kind: "bash", excluded: true}, true
+	case strings.HasPrefix(text, "!"):
+		return ompDraftModeInfo{kind: "bash"}, true
+	case python && strings.HasPrefix(text, "$$"):
+		return ompDraftModeInfo{kind: "python", excluded: true}, true
+	case python && strings.HasPrefix(text, "$"):
+		return ompDraftModeInfo{kind: "python"}, true
+	}
+	return ompDraftModeInfo{}, false
+}
+
+// ompComposerModeChip is omp's draft mode chip in the composer's line row
+// (composer.tsx, `omp.composer.mode`): the shell's icon, after an eye-off for
+// a run kept from the model. omp hides the sigil under the chip; PiG's editor
+// owns the draft's text, so here the sigil stays in the field.
+func ompComposerModeChip(mode ompDraftModeInfo) ui.Row {
+	title := "Runs in your shell"
+	if mode.kind == "python" {
+		title = "Runs in Python"
+	}
+	var icons []tern.Element
+	if mode.excluded {
+		title += " · not sent to the model"
+		icons = append(icons, ui.Icon{Common: ui.Common{Key: "excluded", Title: "Not sent to the model"}, Name: ui.IconName("eye-off")})
+	}
+	icons = append(icons, ui.Icon{Common: ui.Common{Key: "icon"}, Name: ui.IconName(mode.kind)})
+	return ui.Row{
+		Common:   ui.Common{Key: "mode", Role: "omp.composer.mode", Title: title},
+		Align:    ui.AlignCenter,
+		Gap:      ui.GapXS,
+		Children: icons,
+	}
 }
 
 // editorInputID is the TSP id of the editor's actual `editor` node: for pig-tern
@@ -912,7 +970,8 @@ func (s *session) syncOmpPredictionBarLocked(editor fe.Editor) {
 		return
 	}
 	mode, more := s.ompPredictionBarStateLocked(editor)
-	if mode != s.predBarMode || more != s.predBarMoreCount {
+	draft, _ := ompDraftMode(editor.Text, s.ompDerived)
+	if mode != s.predBarMode || more != s.predBarMoreCount || draft != s.draftModeShown {
 		s.rebuildOmpEditor()
 	}
 }

@@ -10,7 +10,7 @@ require (
 )
 
 require (
-	github.com/stencil-hq/tern-sdk/go/tern v0.2.1-0.20261123044329-25444b122bfb // indirect
+	github.com/stencil-hq/tern/sdk/go/tern v1.0.1 // indirect
 	golang.org/x/sys v0.48.0 // indirect
 	golang.org/x/term v0.46.0 // indirect
 	golang.org/x/text v0.35.0 // indirect

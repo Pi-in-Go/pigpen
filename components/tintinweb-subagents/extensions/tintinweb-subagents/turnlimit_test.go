@@ -97,8 +97,10 @@ func TestGraceTurnsSetting(t *testing.T) {
 }
 
 func (c *fakeChild) finishWith(res *childResult) {
+	c.mu.Lock()
 	c.res = res
-	close(c.release)
+	c.closeReleaseLocked()
+	c.mu.Unlock()
 }
 
 func TestRunOutcomesAreReportedAsTheOriginalReportsThem(t *testing.T) {

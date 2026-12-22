@@ -1,0 +1,39 @@
+{
+  "name": "@pi-in-go/pigpen-session-markdown-log",
+  "version": "0.1.0",
+  "description": "Append-only Markdown session logger and on-demand exporter for PiG (/mdlog, PIG_MD_LOG)",
+  "keywords": [
+    "pig-package",
+    "session",
+    "markdown",
+    "logging",
+    "extension",
+    "pigpen"
+  ],
+  "license": "MIT",
+  "author": "Michael Kinsy",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/MichaelKinsy/pigpen.git",
+    "directory": "components/session-markdown-log"
+  },
+  "homepage": "https://github.com/MichaelKinsy/pigpen/tree/main/components/session-markdown-log#readme",
+  "bugs": {
+    "url": "https://github.com/MichaelKinsy/pigpen/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "extensions",
+    "README.md",
+    "LICENSE",
+    "CREDITS.md",
+    "provenance.json"
+  ],
+  "pi": {
+    "extensions": [
+      "extensions/session-markdown-log"
+    ]
+  }
+}

@@ -502,6 +502,13 @@ func (s *session) rebuild(e *entry, prev fe.Node, restructure bool) {
 		}
 		nextBlankDock := s.ompRoles && e.id != "dock.below" && kindOf(e.node) == 4 && !validView(e.node.(fe.Lines).View, e.node.(fe.Lines).Lines) && blank(linesText(e.node.(fe.Lines).Lines))
 		fresh = e.unsent || e.view.Kind != view.Kind || (s.ompRoles && e.id != "dock.below" && (e.raw.hot.hidden || nextBlankDock))
+		if prev != nil && kindOf(prev) != kindOf(e.node) {
+			// A node of another kind is a fresh view, with no raw props and
+			// its focus to set, even where both draw as one kind under one
+			// id: the omp look's composer and the ask that stands in for it
+			// are both columns.
+			fresh = true
+		}
 		if _, ok := e.node.(fe.Footer); ok && !fresh {
 			// The segments kept show their raw props; their views stay
 			// as they were added.

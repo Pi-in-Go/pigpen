@@ -330,14 +330,16 @@ func ompBrandSheet(mark fe.Mark) string {
 	// Tern's base sheet sets `[data-role='omp.welcome.lockup']{height:52px;overflow:hidden}`
 	// and `[data-role='omp.welcome.wordmark']{font:600 40px/0.9 ...}` with `.sf-text.nowrap{overflow:hidden}`,
 	// which clips descenders in `"oh-my-pig"` (`y`, `g`) and crowds `v0.1.0`.
-	// Keep single-attribute specificity (0,1,0) on lockup (without min-height) so
-	// `.sf-chat-spine [data-role='omp.welcome.lockup']{height:28px}` (0,2,0) wins
-	// in Spine mode, while Reader expands to fit content without clipping.
+	// Tern's rules sit in `@scope`, and since Tern 1.0 a scoped rule wins over a
+	// program's rule of equal specificity, so the lockup takes `.sf-row` (0,2,0).
+	// Spine's `:scope [data-role='omp.welcome.lockup']{height:28px}` is (0,2,0) and
+	// scoped, so it still wins there, as the compact host's rules do. No min-height,
+	// which would hold in both.
 	// On wordmark, `.sf-text.nowrap{overflow:hidden}` has specificity (0,2,0),
 	// so `.sf-text[data-role='omp.welcome.wordmark']` matches (0,2,0) in the later
 	// program sheet so Reader descenders are not clipped (Spine keeps its 28px lockup
 	// centered via `.sf-chat-spine [data-role='omp.welcome.lockup']`).
-	b.WriteString(`[data-role='omp.welcome.lockup']{height:auto;overflow:visible;align-items:center}`)
+	b.WriteString(`.sf-row[data-role='omp.welcome.lockup']{height:auto;overflow:visible;align-items:center}`)
 	b.WriteString(`.sf-text[data-role='omp.welcome.wordmark']{line-height:1.15;overflow:visible}`)
 	// Welcome logo rules (SVG blob in image[omp.welcome.logo]).
 	// Tern 0.9.37's Reader fresh-session intro adds a ::after shader overlay

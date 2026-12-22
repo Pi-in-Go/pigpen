@@ -11,7 +11,7 @@ import (
 func TestOmpBrandSheetWelcomeLockupNoClipping(t *testing.T) {
 	sheet := ompBrandSheet(fe.Mark{})
 	for _, want := range []string{
-		`[data-role='omp.welcome.lockup']{height:auto;overflow:visible;align-items:center}`,
+		`.sf-row[data-role='omp.welcome.lockup']{height:auto;overflow:visible;align-items:center}`,
 		`.sf-text[data-role='omp.welcome.wordmark']{line-height:1.15;overflow:visible}`,
 		`[data-role='omp.welcome.logo']{cursor:default;pointer-events:none;margin-top:2px}`,
 		`[data-role='omp.welcome.logo']::after{display:none !important;opacity:0 !important;animation:none !important}`,

@@ -120,7 +120,9 @@ func TestOmpReadGroupSkipsNonFilesystemAndInterruptedRuns(t *testing.T) {
 	}
 }
 
-func TestOmpOutReplyWriteRendersAsAssistantProse(t *testing.T) {
+// omp v19.8.8 removed the out:// reply channel and its prose drawing. A
+// session written before still holds such writes: they draw as write cards.
+func TestOmpOldOutWriteDrawsAsAWriteCard(t *testing.T) {
 	h := readyOmpRoles(t)
 	ops := h.applyOps(fe.Op{
 		Kind: fe.Insert, Region: fe.RegionMain, ID: "out1", Index: 0,
@@ -132,16 +134,8 @@ func TestOmpOutReplyWriteRendersAsAssistantProse(t *testing.T) {
 		},
 	})
 	n := lastAddNode(ops, "n.out1")
-	if n == nil || n["k"] != "col" || props(n)["role"] != "omp.assistant" {
-		t.Fatalf("write out:// node = %#v, want col[omp.assistant]", n)
-	}
-	children, _ := n["c"].([]any)
-	if len(children) != 1 {
-		t.Fatalf("write out:// children = %#v, want 1 md child", children)
-	}
-	mdChild, _ := children[0].(map[string]any)
-	if mdChild == nil || mdChild["k"] != "md" || props(mdChild)["text"] != "## Update\n\nHalfway done." {
-		t.Fatalf("write out:// md child = %#v", mdChild)
+	if n == nil || n["k"] != "tool" || props(n)["role"] != "omp.tool.write" || props(n)["target"] != "out://" {
+		t.Fatalf("write out:// node = %#v, want tool[omp.tool.write] for out://", n)
 	}
 
 	// Regular write stays a tool[omp.tool.write] card.

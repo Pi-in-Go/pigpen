@@ -139,3 +139,25 @@ PiG's `TuiSurface.dockEntries` (`tui/tui_surface.go:649-660`, `tui/tui_surface_v
 - When `rows >= 60`, `omp_agents_hub.go` wraps the Agent Hub picker (`size:"screen"`) inside a centered modal `overlay[omp.overlay.agentHub]` (`key:"agent-hub-card"`), sized `"lg"` when `cols >= 100` (or `cols == 0`) and `"full"` when `cols > 0 && cols < 100`.
 - When `rows < 60`, mounts the existing `size:"lg"` Agent Hub picker directly in `layer` and rebuilds automatically on resize across the 60-row / 100-col thresholds.
 - Slash command icons (`omp_autocomplete.go`): added `"best-of"` (`"scale"`) and `"side"` (`"message"`).
+
+## Re-check against `v19.8.8`
+
+The pin above still holds for everything not listed here. omp moved its UI from `packages/tui/src/{chat,tools,prompt,status-line,overlays,native}` to one tree under `packages/coding-agent/src/ui` (`*.tsx`, lowered to TSP by `packages/tui/src/native/reconcile.ts`); the old paths in this file name the `v19.1.1` sources. omp still sends its transcript as `omp.*` roles, which Tern reads as parts, so this look keeps following roles.
+
+Re-checked against `v19.8.8` and followed:
+
+| Drawn part | `v19.8.8` source | What changed here |
+|---|---|---|
+| User message tools row | `ui/transcript/messages/user-message.tsx` | Copy, then Edit & resend (`edit-turn`), then the time (`text[omp.user.time]`). Edit & resend fills the composer but does not rewind (HOST: no rewind-and-edit callback). |
+| Assistant message | `ui/transcript/messages/assistant-message.tsx`, `modes/fleet-threads.ts` | `at` carries the reply's time. A settled reply marks the agent and job ids the session knows as `agent://` and `job://` links with their status, which Tern draws as chips; a click sends `fleet.thread`. The status is the one known when the reply was last described. |
+| Composer bar | `ui/status/composer-facts.tsx`, `config/status-line-schema.ts` | `ComposerMeta.Bar` (omp's `composer.bar`) chooses and orders the bar's facts and gates the cost; the bar row sends `hostChips`. Facts exist for `mode`, `git` and `cost`; `path`, `git` and `pr` are Tern's own chips; `collab`, `stream` and the rest have no data here. |
+| Composer draft mode | `ui/composer/composer.tsx` | A `!` draft (and `$` under `ompDerived`) uses role `omp.editor.bash` or `omp.editor.python` and shows `row[omp.composer.mode]`. The sigil stays in the field (PiG's editor owns the text). `/btw` and tangent modes are not ported. |
+
+Compared with `v19.8.8` and left on the `v19.1.1` look:
+
+- Thinking stays a sibling of `col[omp.assistant]`, not a child (HOST frames).
+- Tool cards: `omp.tool.eval.status` is a text, not omp's row of icon, verb, target and facts; `omp.tool.source` is a head text plus excerpt, not badge, link and meta with `href`; `omp.tool.edit.file` has no error tone; `omp.tool.read` has no `at`, `badges` or `hovercard`; `omp.tool.stats` has no `title`; `omp.tool.find.hit`, `omp.run.facts`, `omp.run.caption` and `omp.tool.proc.log` are not sent.
+- Composer: no queued compaction mark on the meter (the port queues no compaction, and the SDK's meter mark has no action), no viewing header (`omp.composer.focus`, `crumb`, `exit`), no `omp.composer.skip`, no `folded`.
+- Panels and pickers: the approval dialog (`omp.approval.*`), the jobs panel (`omp.hud.job*`), `omp.queue`, `omp.usage.report`, `omp.hub.transcript`, the newer tray roles and the `/debug` hook card keep their earlier shapes.
+- Roles this look sends that `v19.8.8` no longer has: `omp.composer.accept`, `omp.composer.alternatives`, `omp.prediction.alternatives`, `omp.custom.box`, `omp.jobs.{age,id,master,split,state,status,summary}`, `omp.notice.discovery`, `omp.overlay.agentHub`, `omp.tool.bash.step.label`, `omp.tool.source.head`, `omp.working.pig` (ours on purpose).
+

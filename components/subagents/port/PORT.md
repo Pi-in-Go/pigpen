@@ -62,8 +62,13 @@ takes what can be checked against the original by running it, and one execution 
   `schemas.ts`) and its `run-status.ts` reads nothing of it (only the execution path fills `details.progress`), so
   status validates it with the run path's `includeProgress must be a boolean when provided.` and returns no progress,
   exactly as the original does;
-- the runs' control: `async: true` detached runs and the `stop`, `interrupt`, `resume` and `steer` actions (`bg_wait`
-  refused; the completion notification below is what wakes the session, so a wait call is not needed). A detached child
+- the runs' control: `async: true` detached runs and the `stop`, `interrupt`, `resume` and `steer` actions. `bg_wait`
+  is ported against this harness's own background work (bgwait.go): this session's pig-bg-tasks jobs, whose state
+  arrives as `pig-bg-tasks:status` events on the session's bus (primed by `pig-bg-tasks:status.request`), and this
+  session's async runs. A delegated child also holds its `agent_before_settle` until its own tasks are idle, so the
+  run reports completion only after the work it started has finished (a child is `pig --print`, and its
+  session_shutdown would otherwise kill those tasks). PiG has no provider-job registry, so the original's provider
+  scope has nothing to wait for here. A detached child
   lives in the registry and the views; its completion is delivered to the session as the original's `subagent-notify`
   completion notification (its runs/background/notify.ts: `sendMessage` with triggerTurn, which wakes the model; its
   formatSingleCompletion/formatGroupedCompletion text, and its completion-batcher: sibling successes
@@ -223,7 +228,7 @@ to this program, else `PATH`. A Piglet Binary as the child refuses `--system-pro
 
 **Not ported:** parallel, async and background runs and their status; scripted workflows (they need the original's JavaScript
 workflow runtime, which no Package may carry); council mode; worktree isolation and lanes; the fleet and status views, slash
-commands other than `/run-chain`; steering, the supervisor channel and `bg_wait` (declared so the model sees the same tools; they
+commands other than `/run-chain`; steering and the supervisor channel (declared so the model sees the same tools; they
 answer that they are not ported); the watchdog; missions; profiles, `agentOverrides` fields other than `model` and `thinking`,
 `defaultProvider`, `maxThinking`, `disableThinking` and model scopes; the agent serializer and
 the management actions create, update, delete, eject and disable; `.chain.json` chains and the acceptance, tool-budget and
@@ -236,8 +241,8 @@ accepted and ignored: a call to `subagent` that sets a parameter the port does n
 `agentScope`, `cwd`, `model`, `async`, `includeProgress`, `context`, `outputMode`, `timeoutMs`, `maxRuntimeMs`,
 `checkpointBeforeDeadlineMs` and `output`; for `list` and `get`, `action`, `agent` and `agentScope`, plus `capabilities` for `list`, which gives the original's capability rows as text without its `agentCapabilities` details), `workflow`, `workflowScript`, `workflowScriptPath`, `tasks`, `chain`, `parallel`, `concurrency`, `chainDir`, `chainName`, an action
 other than `list`, `get`, `status`, `stop`, `interrupt`, `resume`, `steer`, `reply`, `inspector.open`,
-`inspector.command`, `inspector.status` and `inspector.close`, a run without `task`, and the tools `bg_wait` and `subagent_supervisor` (declared, as the
-original's request shows them). The original's 19 other slash commands are not registered: a command the port lacks is not offered. The text is always `@pi-in-go/pigpen-subagents (Go port) does not support
+`inspector.command`, `inspector.status` and `inspector.close`, a run without `task`, and the tool `subagent_supervisor` (declared, as the
+original's request shows it). The original's 19 other slash commands are not registered: a command the port lacks is not offered. The text is always `@pi-in-go/pigpen-subagents (Go port) does not support
 <feature> yet. Install the original extension, npm:pi-subagents@0.73.1, which runs unchanged in PiG.`; a tool refuses with an error. The
 original's own errors for an empty call, a blank agent, a non-string task and a blank action are kept verbatim. Checked by
 `refuse_test.go` (every parameter of the original's schema, one case each) and 19 mutations. One difference stays:

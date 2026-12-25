@@ -230,9 +230,8 @@ func TestTaskAndActionErrorsAreTheOriginals(t *testing.T) {
 
 func TestUnportedToolsRefuse(t *testing.T) {
 	h, _ := refusedHost(t)
-	_, failure := h.Tool("bg_wait", map[string]any{})
-	wantRefusal(t, failure, "waiting for background work (`bg_wait`)")
-	_, failure = h.Tool("subagent_supervisor", map[string]any{"action": "pending"})
+	// bg_wait runs (bgwait.go), so only the supervisor channel is still refused.
+	_, failure := h.Tool("subagent_supervisor", map[string]any{"action": "pending"})
 	wantRefusal(t, failure, "the supervisor channel (`subagent_supervisor`)")
 }
 

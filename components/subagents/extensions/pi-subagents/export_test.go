@@ -71,6 +71,32 @@ var (
 	ServeParentLinkForTest  = serveParentLink
 )
 
+// bg_wait (bgwait.go) for the external tests: the endpoint's presence is cached for the whole process (a session
+// without pig-bg-tasks must not pay the primer bound on every settle), so a test that wants to observe the endpoint
+// answers for itself first clears it; and a parked question is what stops a wait on attention, so a test parks one
+// without a child connection.
+var (
+	ResetBgEndpointForTest = func() {
+		bgEndpoint.mu.Lock()
+		bgEndpoint.known, bgEndpoint.present = false, false
+		bgEndpoint.mu.Unlock()
+	}
+	SignalAttentionForTest = signalAttention
+	ClearAttentionForTest  = clearAttention
+	// ResetBgWaitForTest starts a wait test from a clean slate: the endpoint's presence is cached for the whole
+	// process (a session without pig-bg-tasks must not pay the primer bound on every settle) and a parked question is
+	// global too (contact_test.go parks one), so a wait that must run to its own condition clears both.
+	ResetBgWaitForTest = func() {
+		ResetBgEndpointForTest()
+		attentionMu.Lock()
+		parkedQuestion = ""
+		attentionMu.Unlock()
+	}
+	// BgTasksPrimerBound is how long a wait gives the endpoint to answer before it reports the endpoint absent — a
+	// test that must not hang on an endpoint nobody answers bounds its own wait by it.
+	BgTasksPrimerBound = bgTasksPrimerTimeout
+)
+
 // The session id a start hook binds (parent.go) — a host test that fires session_start leaves one behind for every
 // test after it, the way it leaves the session directory, so a test reads the id back and puts it where it found it.
 var (

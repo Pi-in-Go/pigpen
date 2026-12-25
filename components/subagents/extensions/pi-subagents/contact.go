@@ -51,10 +51,64 @@ var (
 	questionSend     func(content string, display bool) error
 )
 
+// attention is a parked child question seen as a wait's stop condition (bg_wait's stopOnAttention): a wait that stops
+// on attention must stop for the question that is already parked, not only for the next one.
+var (
+	attentionMu      sync.Mutex
+	attentionWaiters []chan struct{}
+	parkedQuestion   string // the parked question's run label ("run-3"), "" while none is parked
+)
+
+// attentionWait registers a one-shot wake for the next parked question. The channel is closed at once when a
+// question is already parked, so a wait that must stop on attention stops on the state it found; the label is read
+// when it fires (parkedAttentionLabel), not when it is registered — a question parks during the wait, not before it.
+func attentionWait() <-chan struct{} {
+	attentionMu.Lock()
+	defer attentionMu.Unlock()
+	ch := make(chan struct{})
+	if parkedQuestion != "" {
+		close(ch)
+		return ch
+	}
+	attentionWaiters = append(attentionWaiters, ch)
+	return ch
+}
+
+// parkedAttentionLabel is the run label of the question parked right now ("" when none is), so a wait that stopped
+// for one can name it in its result.
+func parkedAttentionLabel() string {
+	attentionMu.Lock()
+	defer attentionMu.Unlock()
+	return parkedQuestion
+}
+
+// signalAttention wakes every wait that stops on attention: a child parked a question, which is this port's
+// supervisor/contact request.
+func signalAttention(label string) {
+	attentionMu.Lock()
+	parkedQuestion = label
+	waiters := attentionWaiters
+	attentionWaiters = nil
+	attentionMu.Unlock()
+	for _, w := range waiters {
+		close(w)
+	}
+}
+
+// clearAttention forgets the parked question a reply answered, so the next wait does not stop on it at once.
+func clearAttention(label string) {
+	attentionMu.Lock()
+	defer attentionMu.Unlock()
+	if parkedQuestion == label {
+		parkedQuestion = ""
+	}
+}
+
 // notifyQuestion wakes the parent session with a child's parked question: what was asked, and the exact call that
 // answers it. A headless parent (no sender) parks the question anyway — a later reply still reaches the child.
 func notifyQuestion(session, text string) {
 	label := runLabelForSession(session)
+	signalAttention(label) // a wait that stops on attention stops for this question, whether or not a sender wakes the session
 	questionSenderMu.Lock()
 	send := questionSend
 	questionSenderMu.Unlock()
@@ -135,6 +189,7 @@ func (l *parentLink) answerQuestion(session, text string) error {
 	if _, err := conn.Write(append(out, '\n')); err != nil {
 		return errors.New("the child stopped waiting for the reply")
 	}
+	clearAttention(runLabelForSession(session)) // the question is answered: the next wait does not stop on it
 	return nil
 }
 

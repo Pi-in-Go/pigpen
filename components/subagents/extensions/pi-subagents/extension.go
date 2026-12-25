@@ -107,10 +107,10 @@ func Extension() *sdk.Extension {
 	e := sdk.New(extensionID)
 	defs := toolDefs()
 
-	// The tools the original registers besides subagent: a wait tool and the supervisor channel are declared so the
-	// model sees the same tools, and refuse (refuse.go).
+	// The tools the original registers besides subagent: bg_wait runs (bgwait.go), and the supervisor channel is
+	// declared and refused (refuse.go) — PiG has no intercom for it to ride.
 	e.RegisterTool(sdk.ToolDefinition{Name: "bg_wait", Label: "Wait for Background Work", Description: defs["bg_wait"].Description, Parameters: defs["bg_wait"].Parameters,
-		Execute: refuseTool("waiting for background work (`bg_wait`)")})
+		Execute: executeBgWait})
 	e.RegisterTool(sdk.ToolDefinition{
 		Name: loaderName, Label: "Enable Subagents", Description: defs[loaderName].Description, Parameters: defs[loaderName].Parameters,
 		PromptSnippet: "pi-subagents is installed. For authorized specialist, independent-review, or parallel work, call subagents_enable, then subagent. Authorization must come from the current request or applicable instructions; complexity alone is not authorization.",
@@ -148,6 +148,17 @@ func Extension() *sdk.Extension {
 				"required": []string{"message"},
 			},
 			Execute: executeContactSupervisor,
+		})
+		// A delegated child settles only when its own background tasks have settled too (bgwait.go). A child is
+		// `pig --print`: it exits at the end of its turn and its session_shutdown kills every task it started, so
+		// without this the parent would be told the run was done while the work was still running — or killed. This is
+		// the original's "headless runs auto-drain current-session subagent work at agent_end" against pig-bg-tasks'
+		// status endpoint, and it runs whether or not the model calls bg_wait: the guarantee belongs to the harness,
+		// not to the model's next tool choice. The handler is awaited by the host's boundary dispatch, and it returns
+		// no proposal (nil), so it only holds the settle.
+		e.OnEvent(sdk.EventAgentBeforeSettle, func(ctx sdk.Context, _ map[string]any) (any, error) {
+			drainBgTasks(ctx)
+			return nil, nil
 		})
 	}
 	e.RegisterTool(sdk.ToolDefinition{

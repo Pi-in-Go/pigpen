@@ -161,13 +161,16 @@ func (r *runRecord) resumable() bool {
 
 // fleetState is the session's run registry and the widget's source.
 type fleetState struct {
-	mu       sync.Mutex
-	runs     []*runRecord
-	next     int
-	sink     func([]string)
-	stop     chan struct{}
-	wake     chan struct{}
-	renderMu sync.Mutex // serializes sink calls (the ticker and a run's transitions may both push)
+	mu   sync.Mutex
+	runs []*runRecord
+	next int
+	sink func([]string)
+	stop chan struct{}
+	wake chan struct{}
+	// changeWaiters are one-shot wakes for the next run transition (bg_wait): changed closes and forgets them all, so
+	// a waiter re-checks its condition and registers again when it is not met yet.
+	changeWaiters []chan struct{}
+	renderMu      sync.Mutex // serializes sink calls (the ticker and a run's transitions may both push)
 
 	// persistence (sidecar.go): the bound session's sidecar, written by every run-state transition and by the
 	// session's final snapshot. persistMu is always taken before mu, never the other way round.
@@ -407,6 +410,17 @@ func (r *runRecord) stateLocked() runState {
 	return r.steps[len(r.steps)-1].state
 }
 
+// runStillLive is whether a run is still going, read through stateLocked: every caller holds fleet.mu — liveRuns and
+// the checks bg_wait registers with awaitChange, whose contract is that the check runs in this critical section.
+func runStillLive(r *runRecord) bool {
+	switch r.stateLocked() {
+	case stateRunning, stateQueued:
+		return true
+	default:
+		return false
+	}
+}
+
 // endedAt is when the run's last step ended, or the zero time while it lives.
 func (r *runRecord) ended() time.Time {
 	fleet.mu.Lock()
@@ -496,15 +510,92 @@ func (f *fleetState) active() []*runRecord {
 	return out
 }
 
+// liveRuns is the records themselves — not snapshot copies, which carry no control state — of the runs still going,
+// for a caller that waits on their transitions (bg_wait).
+func (f *fleetState) liveRuns() []*runRecord {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []*runRecord
+	for _, r := range f.runs {
+		if runStillLive(r) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// resolveRun is bg_wait's `id`: an exact match first, else a unique prefix, over every run this session remembers —
+// the original resolves the prefix before it waits, and a run that already finished is an answer, not an error. The
+// record itself, not a snapshot copy: a waiter reads its state. It reports how many runs matched (0 none, 1 one, more
+// an ambiguous prefix), so the caller can say which instead of waiting on the wrong run.
+func (f *fleetState) resolveRun(id string) (*runRecord, int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var exact, prefix *runRecord
+	prefixes := 0
+	for _, r := range f.runs {
+		switch {
+		case r.id == id:
+			exact = r
+		case strings.HasPrefix(r.id, id):
+			prefix = r
+			prefixes++
+		}
+	}
+	switch {
+	case exact != nil:
+		return exact, 1
+	case prefixes == 1:
+		return prefix, 1
+	}
+	return nil, prefixes
+}
+
 // changed pushes fresh widget rows after a run's transition.
 func (f *fleetState) changed() {
 	f.mu.Lock()
 	wake := f.wake
+	waiters := f.changeWaiters
+	f.changeWaiters = nil
 	f.mu.Unlock()
+	for _, w := range waiters {
+		close(w)
+	}
 	if wake != nil {
 		select {
 		case wake <- struct{}{}:
 		default:
+		}
+	}
+}
+
+// awaitChange registers a one-shot wake for the next run transition and reports whether the caller's condition
+// already holds. check runs with f.mu held — it must read the registry through stateLocked, never state — and that is
+// what makes the check and the wake it registers one step: a transition between them would otherwise be able to close
+// a channel nobody has registered yet, and leave the waiter sleeping until its timeout.
+func (f *fleetState) awaitChange(check func() bool) (<-chan struct{}, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if check() {
+		return nil, true
+	}
+	ch := make(chan struct{})
+	f.changeWaiters = append(f.changeWaiters, ch)
+	return ch, false
+}
+
+// dropChange forgets a waiter whose wait ended another way (a task that went idle, an expired window, a cancellation),
+// so repeated waits do not accumulate channels the next transition has to close.
+func (f *fleetState) dropChange(ch <-chan struct{}) {
+	if ch == nil {
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i, w := range f.changeWaiters {
+		if w == ch {
+			f.changeWaiters = append(f.changeWaiters[:i], f.changeWaiters[i+1:]...)
+			return
 		}
 	}
 }

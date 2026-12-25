@@ -30,7 +30,15 @@ original); then:
   turn when no link reaches the child — without interrupting either). Completions and steer replies are delivered as the
   original's `subagent-notify` completion notifications that wake the session (siblings finishing together arrive as one
   grouped message) and render in the transcript as one compact `● …` line each (the port renders every notice; the
-  original keeps a plain background success out of the transcript). The original defaults to async; the port keeps the foreground default. `bg_wait` is not ported;
+  original keeps a plain background success out of the transcript). The original defaults to async; the port keeps the foreground default;
+- `bg_wait {}` waits for this session's background work before the turn ends: the jobs pig-bg-tasks tracks — their
+  state arrives as `pig-bg-tasks:status` events on the session's own bus (primed by `pig-bg-tasks:status.request`),
+  so the wait ends on an event and never polls — and the async runs the registry tracks. `{all: true}` waits for
+  everything active when the call began instead of the first of it, `{id}` for one run (exact or by prefix),
+  `{nonBlocking: true}` returns at once (both sources already wake this session natively), `stopOnAttention` (default
+  true) stops the wait for a child's parked question, and `timeoutMs` (default 30 minutes) ends it with a non-error
+  `window elapsed` result naming the work still running. A session with no pig-bg-tasks says so instead of waiting on
+  an endpoint that will never answer, and a delegated child settles only when its own tasks have settled;
 - `subagent {agent, task, timeoutMs: 120000, output: "notes/report.md"}` takes the original's run options. `timeoutMs`
   (alias `maxRuntimeMs`, same value or one alone) is the run's deadline: the child is stopped at it with the original's
   `Subagent timed out after <n>ms.`, and a run without one gets the original's 30-minute single-agent default. `output`
@@ -51,6 +59,11 @@ original); then:
   connection on the parent link's own socket, wakes this session with a `subagent-question` notification, and blocks
   for the answer — `reply {id, message}` delivers it (id: the run, or the child's session), and five minutes without
   one tells the child to continue with its best judgment;
+- a delegated child holds its final settlement while its own background tasks are running (`agent_before_settle` in
+  extension.go, waiting through bgwait.go): `pig --print` exits at the end of its turn and its session_shutdown kills
+  the tasks it started, so without it the parent would be told the run was done while the work was still running — or
+  killed. The hold is bounded (30 minutes) and released on an abort or a session shutdown, and a session with no
+  pig-bg-tasks does not pay for it;
 - `/run-chain <chain> <task>` runs a `.chain.md` chain (`.pi/chains/` or `~/.pi/agent/chains/`): each step's answer flows into the
   next as `{previous}`, the request as `{task}`.
 
@@ -198,7 +211,7 @@ the run's full progress record (the original's AgentProgress) in the result.
 **Not ported, and refused:** parallel runs, scripted workflows (`workflow`, `workflowScript`,
 `workflowScriptPath`) and the legacy `tasks`/`chain` inputs, council mode, worktree isolation, the fleet inspector's
 Prompt Audit and tool details, the supervisor channel, the watchdog, missions, profiles,
-`agentOverrides` other than `model` and `thinking`, `.chain.json` chains, `bg_wait`, the management actions other than
+`agentOverrides` other than `model` and `thinking`, `.chain.json` chains, the management actions other than
 `list`, `get`, `status`, `stop`, `interrupt`, `resume`, `steer`, `reply` and the four `inspector.*` actions. The tool honors `agent`, `task`, `agentScope`, `cwd`, `model`,
 `timeoutMs`, `maxRuntimeMs`, `checkpointBeforeDeadlineMs` and `output` (the run's deadline, its pre-deadline checkpoint
 steer and its output file),
@@ -216,7 +229,7 @@ run's deadline and checkpoint steer, with no default deadline when none is given
 none; `model` on a resume is answered with the original's own error (it reuses the persisted child model); and `cwd`
 as the original's request cwd — the run's recorded directory is the revived run's (checked before the revival with the
 original's `Async run '<id>' required cwd does not exist: <cwd>`), the call's only when the run recorded none. Any other
-parameter or action, and the tools `bg_wait` and `subagent_supervisor` (declared so the model sees the original's tools), is refused
+parameter or action, and the tool `subagent_supervisor` (declared so the model sees the original's tools), is refused
 with one message and nothing runs:
 
 > @pi-in-go/pigpen-subagents (Go port) does not support the `acceptance` option yet. Install the original extension, npm:pi-subagents@0.73.1, which runs unchanged in PiG.

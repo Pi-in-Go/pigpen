@@ -5,7 +5,7 @@ import (
 	"reflect"
 	"testing"
 
-	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
+	fe "github.com/Pi-in-Go/PiG/extensions/sdk/frontend"
 )
 
 func TestToolTargetPrefersArgumentsAndFallsBackToTheHeader(t *testing.T) {
@@ -47,7 +47,7 @@ func TestAssistantMarkdownStreamsByAppend(t *testing.T) {
 	}
 	insert := md("Looking", true)
 	insert.Kind = fe.Insert
-	want := jsonOps(t, []any{"add", "n.n1.0", "main", nil, map[string]any{"id": "n.n1.0", "k": "md", "p": map[string]any{"text": "Looking", "stream": true, "role": "pig.assistant"}}})
+	want := jsonOps(t, []any{"add", "n.n1.0", "main", nil, map[string]any{"id": "n.n1.0", "k": "md", "p": map[string]any{"text": "Looking", "stream": true, "role": "pig.assistant", "chatPart": "reply"}}})
 	if ops := h.applyOps(insert); !reflect.DeepEqual(ops, want) {
 		t.Fatalf("insert = %#v", ops)
 	}
@@ -231,7 +231,7 @@ func TestFinalNodesSettle(t *testing.T) {
 		[]any{"settle", "n.b.0"},
 		[]any{"set", "n.b.1", map[string]any{"status": "done", "badges": []any{map[string]any{"text": "done", "tone": "success"}}}},
 		[]any{"settle", "n.b.1"},
-		[]any{"add", "n.m", "main", nil, map[string]any{"id": "n.m", "k": "card", "p": map[string]any{"role": "pig.user", "tone": "user"}, "c": []any{map[string]any{"id": "n.m.md", "k": "md", "p": map[string]any{"text": "Next"}}}}},
+		[]any{"add", "n.m", "main", nil, map[string]any{"id": "n.m", "k": "card", "p": map[string]any{"role": "pig.user", "tone": "user", "chatPart": "prompt"}, "c": []any{map[string]any{"id": "n.m.md", "k": "md", "p": map[string]any{"text": "Next"}}}}},
 		[]any{"settle", "n.m"},
 		[]any{"settle", "n.l"},
 	)
@@ -299,7 +299,7 @@ func TestEvictedNodesGetNoOps(t *testing.T) {
 		user(fe.Update, "c", 2, "three more"),
 	)
 	want := jsonOps(t,
-		[]any{"add", "n.x", "main", "n.c", map[string]any{"id": "n.x", "k": "card", "p": map[string]any{"role": "pig.user", "tone": "user"}, "c": []any{map[string]any{"id": "n.x.md", "k": "md", "p": map[string]any{"text": "first"}}}}},
+		[]any{"add", "n.x", "main", "n.c", map[string]any{"id": "n.x", "k": "card", "p": map[string]any{"role": "pig.user", "tone": "user", "chatPart": "prompt"}, "c": []any{map[string]any{"id": "n.x.md", "k": "md", "p": map[string]any{"text": "first"}}}}},
 		[]any{"settle", "n.x"},
 		[]any{"text", "n.c.md", "append", " more"},
 		[]any{"settle", "n.c"},
@@ -516,5 +516,30 @@ func TestSessionInfoDrawsNoTokenSparkBeforeAnyTokens(t *testing.T) {
 	}
 	if got := sparkRows(t, lines("10", "5", "15")); !reflect.DeepEqual(got, []string{"Messages.0", "Tokens.2"}) {
 		t.Fatalf("with tokens: spark rows = %v, want Messages.0 and Tokens.2", got)
+	}
+}
+
+// The session asks PiG for its notices as toasts, not for form cards, and
+// draws one as its styled lines marked as Tern's notice part; one without
+// lines draws its text. It stays in the transcript, so it is no toast node.
+func TestNoticesAreNoticeParts(t *testing.T) {
+	h := ready(t)
+	if got := h.session.StructuredTranscript(); got != (fe.StructuredTranscriptOptions{AssistantTurns: true, Toasts: true}) {
+		t.Fatalf("structured transcript = %#v", got)
+	}
+	ops := h.applyOps(
+		fe.Op{Kind: fe.Insert, Region: fe.RegionMain, ID: "w", Index: 0, Node: fe.Toast{Level: fe.ToastWarning, Text: "No model", Lines: []string{"\x1b[33mWarning: No model\x1b[39m"}}},
+		fe.Op{Kind: fe.Insert, Region: fe.RegionMain, ID: "i", Index: 1, Node: fe.Toast{Level: fe.ToastInfo, Text: "Saved"}},
+	)
+	want := jsonOps(t,
+		[]any{"add", "n.w", "main", nil, map[string]any{"id": "n.w", "k": "ansi", "p": map[string]any{"text": "\x1b[33mWarning: No model\x1b[39m", "hidden": false, "chatPart": "notice"}}},
+		[]any{"add", "n.i", "main", nil, map[string]any{"id": "n.i", "k": "ansi", "p": map[string]any{"text": "Saved", "hidden": false, "chatPart": "notice"}}},
+	)
+	if len(ops) < 2 || !reflect.DeepEqual(ops[:2], want) {
+		t.Fatalf("notices = %#v", ops)
+	}
+	ops = h.applyOps(fe.Op{Kind: fe.Update, Region: fe.RegionMain, ID: "i", Index: 1, Node: fe.Toast{Level: fe.ToastInfo, Text: "Saved twice"}})
+	if len(ops) != 1 || ops[0].([]any)[1] != "n.i" {
+		t.Fatalf("update = %#v", ops)
 	}
 }

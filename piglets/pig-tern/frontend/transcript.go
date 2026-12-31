@@ -9,11 +9,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf16"
 
-	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
-	"github.com/stencil-hq/tern-sdk/go/tern"
-	"github.com/stencil-hq/tern-sdk/go/tern/ui"
+	fe "github.com/Pi-in-Go/PiG/extensions/sdk/frontend"
+	"github.com/stencil-hq/tern/sdk/go/tern"
+	"github.com/stencil-hq/tern/sdk/go/tern/ui"
 )
 
 // The transcript lives in main as nodes the member adds, patches and
@@ -36,17 +37,52 @@ func nodeID(id string) string { return "n." + id }
 // It holds no copy of the node's text. settled reports that its last op
 // was a settle, and gone that Tern evicted it.
 type mainEntry struct {
-	id            string
-	ref           any
-	node          fe.Node
-	settled, gone bool
+	id                 string
+	ref                any
+	node               fe.Node
+	settled, gone      bool
+	startedAt, endedAt time.Time
+	// thinkingCollapsed tracks the omp thinking section's current collapsed
+	// state: true when a run finishes (collapsing on end as omp does), then
+	// updated whenever PiG's Thinking.Hidden changes.
+	thinkingCollapsed bool
+	// hasWelcomeSpacers reports that ompWelcomeNode emitted sibling spacer
+	// nodes (`<id>.sp0` before, `<id>.sp1` after) in main flanking card[omp.welcome].
+	hasWelcomeSpacers bool
+	// readGroupHostID is non-empty when this compact filesystem read card is
+	// coalesced into a ReadToolGroupComponent hosted at readGroupHostID
+	// (either its own id as the group leader, or the leader's id as a hidden
+	// follower).
+	readGroupHostID string
+	// readGroupMembers holds the current grouped TSP member IDs when this entry
+	// is the leader of a coalesced 3+ read group (length >= 3).
+	readGroupMembers []string
+	// readGroupLastWire caches the last emitted WireNode for a coalesced group
+	// leader so incremental updates diff cleanly without re-sending unchanged ops.
+	readGroupLastWire *tern.WireNode
+	// turnUsage holds the completed turn usage paired with a settled assistant
+	// MarkdownText entry under ompRoles (renders row[omp.turn.usage] and
+	// actions.hold).
+	turnUsage *TurnUsageRecord
+	// shellMemo caches the last computed shell presentation for a bash ToolCard
+	// so repeated re-renders with identical inputs avoid re-running the parser.
+	shellMemo *ompShellMemo
+	// turnTail is what the reply sent for an AssistantTurn holds after its
+	// parts (reply.go).
+	turnTail []tern.WireNode
 }
 
 // textRef is the boxed TSP id that streamed assistant text patches: the
-// node itself, or its md child in the omp role trial (markdownNode).
+// last part of a reply (turnRef), or for a flat message the node itself,
+// or its md child in the omp role trial (markdownNode).
 func (s *session) textRef(id string, node fe.Node) any {
-	if md, ok := node.(fe.MarkdownText); ok && s.ompRoles && md.Role != fe.RoleUser {
-		return id + ".md"
+	switch n := node.(type) {
+	case fe.AssistantTurn:
+		return turnRef(id, n)
+	case fe.MarkdownText:
+		if s.ompRoles && n.Role != fe.RoleUser {
+			return id + ".md"
+		}
 	}
 	return id
 }
@@ -57,10 +93,20 @@ func (s *session) convertMain(op fe.Op) {
 	case fe.Remove:
 		if e := s.sent[op.ID]; e != nil {
 			delete(s.sent, op.ID)
+			delete(s.forms, e.id)
 			s.order = removeID(s.order, op.Index)
 			s.dropViewRules(e.id)
 			if !e.gone {
-				s.queue(tern.OpDel(e.id))
+				if e.hasWelcomeSpacers {
+					s.queue(tern.OpDel(e.id+".sp0"), tern.OpDel(e.id), tern.OpDel(e.id+".sp1"))
+				} else {
+					s.queue(tern.OpDel(e.id))
+				}
+			}
+			if s.ompRoles {
+				s.syncOmpReadGroups()
+			} else if s.toolGrouper != nil {
+				s.syncToolGroups()
 			}
 		}
 	case fe.Insert:
@@ -68,14 +114,42 @@ func (s *session) convertMain(op fe.Op) {
 		before := s.liveFrom(op.Index)
 		s.order = insertID(s.order, op.Index, id)
 		e := &mainEntry{id: id, ref: s.textRef(id, op.Node), node: op.Node}
+		if s.ompRoles {
+			s.recordMainTiming(e, nil, op.Node)
+			if md, ok := op.Node.(fe.MarkdownText); ok {
+				switch {
+				case md.Role == fe.RoleUser:
+					s.pendingTurnUsage = nil
+				case md.Role == fe.RoleAssistant && !md.Streaming && strings.TrimSpace(md.Text) != "" && s.pendingTurnUsage != nil:
+					e.turnUsage = s.pendingTurnUsage
+					s.pendingTurnUsage = nil
+				}
+			}
+		}
 		s.sent[op.ID] = e
-		s.queue(tern.OpAdd("main", before, s.mainNode(id, op.Node)))
+		wire := s.mainNodeFor(e, op.Node)
+		if s.ompRoles && wire.K == tern.KindCard && wire.P["role"] == "omp.welcome" {
+			// flanks WelcomeComponent with Spacer(1) (`spacer{size:"sm"}`) above
+			// and below inside `main`.
+			e.hasWelcomeSpacers = true
+			sp0 := tern.WireNode{ID: id + ".sp0", K: tern.KindSpacer, P: map[string]any{"size": "sm"}}
+			sp1 := tern.WireNode{ID: id + ".sp1", K: tern.KindSpacer, P: map[string]any{"size": "sm"}}
+			s.queue(tern.OpAdd("main", before, sp0), tern.OpAdd("main", before, wire), tern.OpAdd("main", before, sp1))
+			s.queue(tern.OpSettle(sp0.ID), tern.OpSettle(sp1.ID))
+		} else {
+			s.queue(tern.OpAdd("main", before, wire))
+		}
 		s.settle(e, op.Index)
 		// Lines settle once a node follows them.
 		if op.Index > 0 {
 			if above := s.sent[s.order[op.Index-1][len("n."):]]; above != nil {
 				s.settle(above, op.Index-1)
 			}
+		}
+		if s.ompRoles {
+			s.syncOmpReadGroups()
+		} else if s.toolGrouper != nil {
+			s.syncToolGroups()
 		}
 	default:
 		e := s.sent[op.ID]
@@ -84,19 +158,93 @@ func (s *session) convertMain(op fe.Op) {
 		}
 		prev := e.node
 		e.node = op.Node
+		if s.ompRoles {
+			s.recordMainTiming(e, prev, op.Node)
+		}
 		if e.gone {
 			return
+		}
+		if (s.ompRoles || s.toolGrouper != nil) && e.readGroupHostID != "" {
+			if s.ompRoles {
+				s.syncOmpReadGroups()
+			} else {
+				s.syncToolGroups()
+			}
+			return
+		}
+		if s.ompRoles && s.pendingTurnUsage != nil {
+			if p, ok := prev.(fe.MarkdownText); ok && p.Role == fe.RoleAssistant && p.Streaming {
+				if n, ok := op.Node.(fe.MarkdownText); ok && n.Role == fe.RoleAssistant && !n.Streaming && strings.TrimSpace(n.Text) != "" {
+					e.turnUsage = s.pendingTurnUsage
+					s.pendingTurnUsage = nil
+				}
+			}
 		}
 		queued := s.queued
 		if !s.patchMain(e, prev, op.Node) {
 			// A node whose kind or children change is replaced in place.
 			e.ref = s.textRef(e.id, op.Node)
-			s.queue(tern.OpDel(e.id), tern.OpAdd("main", s.liveFrom(op.Index+1), s.mainNode(e.id, op.Node)))
+			before := s.liveFrom(op.Index + 1)
+			if e.hasWelcomeSpacers {
+				before = e.id + ".sp1"
+			}
+			s.queue(tern.OpDel(e.id), tern.OpAdd("main", before, s.mainNodeFor(e, op.Node)))
 		}
 		if s.queued != queued {
 			e.settled = false
 		}
 		s.settle(e, op.Index)
+		if s.ompRoles || s.toolGrouper != nil {
+			_, nextTool := op.Node.(fe.ToolCard)
+			_, prevTool := prev.(fe.ToolCard)
+			if nextTool || prevTool {
+				if s.ompRoles {
+					s.syncOmpReadGroups()
+				} else {
+					s.syncToolGroups()
+				}
+			}
+		}
+	}
+}
+
+// recordMainTiming tracks start and end instants for omp's thinking and tool
+// elapsed timers (only used when ompRoles is on).
+func (s *session) recordMainTiming(e *mainEntry, prev, next fe.Node) {
+	switch n := next.(type) {
+	case fe.Thinking:
+		if n.Streaming {
+			if e.startedAt.IsZero() {
+				e.startedAt = s.now()
+			}
+			e.endedAt = time.Time{}
+			e.thinkingCollapsed = n.Hidden
+		} else {
+			p, wasThinking := prev.(fe.Thinking)
+			switch {
+			case !wasThinking:
+				// Inserted already finished (e.g. session resume): collapse by default.
+				e.thinkingCollapsed = true
+			case p.Streaming:
+				// Streaming just ended: record end time and collapse as omp does.
+				if !e.startedAt.IsZero() && e.endedAt.IsZero() {
+					e.endedAt = s.now()
+				}
+				e.thinkingCollapsed = true
+			case p.Hidden != n.Hidden:
+				// PiG's thinking toggle flipped after the run ended: follow it.
+				e.thinkingCollapsed = n.Hidden
+			}
+		}
+	case fe.ToolCard:
+		s.toolsExpanded = n.Expanded
+		if n.Status == fe.ToolRunning || n.Status == fe.ToolPending {
+			if e.startedAt.IsZero() && n.Status == fe.ToolRunning {
+				e.startedAt = s.now()
+			}
+		} else if !e.startedAt.IsZero() && e.endedAt.IsZero() {
+			e.endedAt = s.now()
+		}
 	}
 }
 
@@ -105,6 +253,9 @@ func (s *session) convertMain(op fe.Op) {
 func (s *session) liveFrom(at int) string {
 	for _, id := range s.order[min(at, len(s.order)):] {
 		if e := s.sent[id[len("n."):]]; e == nil || !e.gone {
+			if e != nil && e.hasWelcomeSpacers {
+				return id + ".sp0"
+			}
 			return id
 		}
 	}
@@ -121,19 +272,23 @@ func (s *session) settle(e *mainEntry, at int) {
 	s.queue(tern.OpSettle(e.id))
 }
 
-// final reports whether PiG is done with a transcript node: a message or a
-// thinking run that stopped streaming, a tool call that ended, and lines
+// final reports whether PiG is done with a transcript node: a reply, a
+// message or a thinking run that stopped streaming, a tool call that ended, and lines
 // another node follows (PiG redraws the last ones, such as a loader). PiG
 // may still change a final node (a fold, a late result, a new width); the
 // patch then clears the hint and the node settles again.
 func final(node fe.Node, last bool) bool {
 	switch n := node.(type) {
+	case fe.AssistantTurn:
+		return !n.Streaming
 	case fe.MarkdownText:
 		return !n.Streaming
 	case fe.Thinking:
 		return !n.Streaming
 	case fe.ToolCard:
 		return n.Status == fe.ToolDone || n.Status == fe.ToolError || n.Status == fe.ToolCancelled
+	case fe.FormCard:
+		return false
 	default:
 		return !last
 	}
@@ -159,14 +314,30 @@ func (s *session) evict(ids []string) {
 func (s *session) patchMain(e *mainEntry, prev, next fe.Node) bool {
 	id := e.id
 	switch n := next.(type) {
+	case fe.AssistantTurn:
+		p, ok := prev.(fe.AssistantTurn)
+		return ok && s.patchTurn(e, p, n)
 	case fe.MarkdownText:
 		p, ok := prev.(fe.MarkdownText)
 		if !ok || p.Role != n.Role {
 			return false
 		}
 		if n.Role == fe.RoleUser {
+			if s.ompRoles && (len(p.Images) != len(n.Images) || !p.Timestamp.Equal(n.Timestamp)) {
+				return false
+			}
 			s.patchText(id+".md", p.Text, n.Text)
 			return true
+		}
+		if s.ompRoles && n.Role == fe.RoleAssistant && p.Streaming && !n.Streaming && e.turnUsage != nil {
+			return false
+		}
+		if s.ompRoles && n.Role == fe.RoleAssistant && !n.Streaming {
+			// A settled reply is described whole: its fleet references become
+			// chips and it says when it was written. Only streamed text is hot.
+			ops, ok := patchNode(s.mainNodeFor(e, prev), s.mainNodeFor(e, next))
+			s.queue(ops...)
+			return ok
 		}
 		s.patchText(e.ref, p.Text, n.Text)
 		if p.Streaming != n.Streaming {
@@ -183,6 +354,20 @@ func (s *session) patchMain(e *mainEntry, prev, next fe.Node) bool {
 		if !ok {
 			return false
 		}
+		if s.ompRoles {
+			if p.Streaming != n.Streaming {
+				// Streaming transition changes the head child's kind (row -> text),
+				// role (omp.thinking.live -> omp.thinking), took, and collapsed.
+				return false
+			}
+			if p.Hidden != n.Hidden {
+				s.queue(tern.OpSet(id, map[string]any{"collapsed": e.thinkingCollapsed}))
+			}
+			if p.Text != n.Text {
+				s.patchText(id+".md", p.Text, n.Text)
+			}
+			return true
+		}
 		if p.Hidden != n.Hidden {
 			s.queue(tern.OpSet(id, map[string]any{"collapsed": n.Hidden}))
 		}
@@ -195,7 +380,7 @@ func (s *session) patchMain(e *mainEntry, prev, next fe.Node) bool {
 		}
 		return true
 	}
-	ops, ok := patchNode(s.mainNode(id, prev), s.mainNode(id, next))
+	ops, ok := patchNode(s.mainNodeFor(e, prev), s.mainNodeFor(e, next))
 	s.queue(ops...)
 	return ok
 }
@@ -368,21 +553,81 @@ func utf16Len(text string) int {
 // for its whole text on every token. Lines and a tool's result that an
 // extension's components drew draw as their view.
 func (s *session) mainNode(id string, node fe.Node) tern.WireNode {
+	return s.mainNodeFor(&mainEntry{id: id}, node)
+}
+
+func (s *session) mainNodeFor(e *mainEntry, node fe.Node) tern.WireNode {
+	id := e.id
 	switch n := node.(type) {
+	case fe.AssistantTurn:
+		return s.turnNode(e, n)
 	case fe.Thinking:
-		return thinkingNode(id, n, s.ompRoles)
+		if s.ompRoles {
+			return s.ompThinkingNode(id, n, e.startedAt, e.endedAt, e.thinkingCollapsed)
+		}
+		return thinkingNode(id, n, false)
 	case fe.ToolCard:
+		if s.ompRoles {
+			return s.ompToolNode(id, n, e.startedAt, e.endedAt)
+		}
+		if s.toolMapper != nil {
+			if pres, ok := s.toolMapper(id, n); ok {
+				s.dropViewRules(id)
+				return s.mapToolPresentation(id, n, pres)
+			}
+		}
 		return s.toolNode(id, n)
 	case fe.MarkdownText:
-		return markdownNode(id, n, s.ompRoles)
+		if s.ompRoles {
+			if n.Role == fe.RoleUser {
+				return s.ompUserMarkdownNode(id, n)
+			}
+			return s.ompAssistantMarkdownNode(id, n, e.turnUsage)
+		}
+		return markdownNode(id, n, false)
+	case fe.Toast:
+		if s.toastMapper != nil {
+			if mapped, ok := s.toastMapper(id, n); ok && mapped.K != "" {
+				if mapped.ID == "" {
+					mapped.ID = id
+				}
+				return mapped
+			}
+		}
+		return noticeNode(id, n)
+	case fe.FormCard:
+		return s.formCardNode(id, n)
 	case fe.Lines:
 		if n.Click != nil {
+			if isPiGHeaderLines(n.Lines, n.Click) {
+				if s.brand != nil && s.brand.Welcome != nil {
+					if w, ok := s.brand.Welcome(WelcomeContext{
+						ID:      id,
+						Name:    s.resolvedBrandName(),
+						Version: s.resolvedBrandVersion(),
+						Mark:    s.mark,
+						Lines:   n.Lines,
+					}); ok {
+						s.dropViewRules(id)
+						return w
+					}
+				}
+				if s.ompRoles {
+					s.dropViewRules(id)
+					return s.ompWelcomeNode(id, n.Lines)
+				}
+			}
 			return clickLinesNode(id, n.Lines, *n.Click)
 		}
 		if validView(n.View, n.Lines) {
 			return wireNode(id, s.viewElement("", id, n.View, n.Lines, ""))
 		}
 		s.dropViewRules(id)
+		if s.ompRoles {
+			if ompNode, ok := ompLinesNode(id, strings.TrimPrefix(id, "n."), n.Lines, s.toolsExpanded, s.lookupCompaction); ok {
+				return ompNode
+			}
+		}
 		if info, ok := sessionInfoNode(id, n.Lines); ok {
 			return info
 		}
@@ -390,6 +635,23 @@ func (s *session) mainNode(id string, node fe.Node) tern.WireNode {
 	default:
 		return tern.WireNode{ID: id, K: tern.KindAnsi, P: map[string]any{"text": "", "hidden": true}}
 	}
+}
+
+// noticeNode draws one of PiG's notices, a status, warning or error of its
+// own or an extension's notify, as its styled lines, marked as Tern's
+// notice part (docs/src/protocol/documents.md, "Chat capabilities"): a
+// notice is no turn of the chat, so it keeps the composer's seat over an
+// empty transcript. It is not Tern's toast kind, which shows for two
+// seconds over the window: PiG's notices stay in the transcript.
+// Options.ToastMapper draws a notice in its place.
+func noticeNode(id string, toast fe.Toast) tern.WireNode {
+	lines := toast.Lines
+	if len(lines) == 0 && toast.Text != "" {
+		lines = strings.Split(toast.Text, "\n")
+	}
+	node := linesNode(id, lines)
+	node.P["chatPart"] = "notice"
+	return node
 }
 
 // linesNode draws ANSI lines; PiG spacers become hidden nodes, because Tern
@@ -630,11 +892,12 @@ func parseCommaInt(s string) int {
 // Tern's chat styles reach the md only as that col's child.
 func markdownNode(id string, md fe.MarkdownText, ompRoles bool) tern.WireNode {
 	if md.Role == fe.RoleUser {
-		role := "pig.user"
+		props := map[string]any{"role": "pig.user", "tone": "user", "chatPart": "prompt"}
 		if ompRoles {
-			role = "omp.user"
+			// omp's role says the part itself (Tern reads the dialect).
+			props = map[string]any{"role": "omp.user", "tone": "user"}
 		}
-		return tern.WireNode{ID: id, K: tern.KindCard, P: map[string]any{"role": role, "tone": "user"}, C: []tern.WireNode{
+		return tern.WireNode{ID: id, K: tern.KindCard, P: props, C: []tern.WireNode{
 			{ID: id + ".md", K: tern.KindMd, P: map[string]any{"text": md.Text}},
 		}}
 	}
@@ -643,7 +906,7 @@ func markdownNode(id string, md fe.MarkdownText, ompRoles bool) tern.WireNode {
 			{ID: id + ".md", K: tern.KindMd, P: map[string]any{"text": md.Text, "stream": md.Streaming}},
 		}}
 	}
-	return tern.WireNode{ID: id, K: tern.KindMd, P: map[string]any{"text": md.Text, "stream": md.Streaming, "role": "pig.assistant"}}
+	return tern.WireNode{ID: id, K: tern.KindMd, P: map[string]any{"text": md.Text, "stream": md.Streaming, "role": "pig.assistant", "chatPart": "reply"}}
 }
 
 // thinkingNode draws a thinking run as a muted collapsible card around its
@@ -656,7 +919,7 @@ func thinkingNode(id string, thinking fe.Thinking, ompRoles bool) tern.WireNode 
 		props := map[string]any{"head": "Thinking", "role": "omp.thinking", "collapsible": true, "collapsed": thinking.Hidden}
 		return tern.WireNode{ID: id, K: tern.KindSection, P: props, C: []tern.WireNode{md}}
 	}
-	props := map[string]any{"head": "Thinking", "role": "pig.thinking", "tone": "muted", "collapsible": true, "collapsed": thinking.Hidden}
+	props := map[string]any{"head": "Thinking", "role": "pig.thinking", "chatPart": "thought", "tone": "muted", "collapsible": true, "collapsed": thinking.Hidden}
 	return tern.WireNode{ID: id, K: tern.KindCard, P: props, C: []tern.WireNode{md}}
 }
 
@@ -665,10 +928,7 @@ func thinkingNode(id string, thinking fe.Thinking, ompRoles bool) tern.WireNode 
 const structuredPreviewLines = 10
 
 func (s *session) toolNode(id string, tool fe.ToolCard) tern.WireNode {
-	title := tool.Name
-	if title != "" {
-		title = strings.ToUpper(title[:1]) + title[1:]
-	}
+	title := capitalizeFirst(tool.Name)
 	target, kind := toolTarget(tool)
 	props := map[string]any{
 		"name": tool.Name, "title": title, "target": target, "targetKind": kind,

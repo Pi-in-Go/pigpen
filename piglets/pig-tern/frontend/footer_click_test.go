@@ -4,7 +4,7 @@ import (
 	"reflect"
 	"testing"
 
-	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
+	fe "github.com/Pi-in-Go/PiG/extensions/sdk/frontend"
 )
 
 // A click on the footer's model runs /model and one on its effort glyph

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
+	fe "github.com/Pi-in-Go/PiG/extensions/sdk/frontend"
 )
 
 // wcag is WCAG 2.2's contrast ratio of two #rrggbb colors, computed apart

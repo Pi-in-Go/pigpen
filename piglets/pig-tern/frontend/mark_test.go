@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
+	fe "github.com/Pi-in-Go/PiG/extensions/sdk/frontend"
 )
 
 // markSheetWire is the s message that draws mark in the brand tile.

@@ -1,12 +1,20 @@
 package frontend
 
-import "github.com/stencil-hq/tern-sdk/go/tern"
+import "github.com/stencil-hq/tern/sdk/go/tern"
 
 // The session file PiG persists to is named in main by one hidden node,
 // added before the transcript and never moved, so whoever reads the pane's
 // surface (a Tern plugin, Carly's Lua) finds it by id without knowing the
 // process behind the pane: its href is the file, and it has none while the
 // session is not persisted. The node draws nothing.
+//
+// The node is for readers of the surface only. Bringing the pane back in
+// this session after Tern restarts is PiG's own work: it reports its resume
+// command to Tern's daemon with OSC 7577, authenticated by the token Tern
+// put in OSC7577_TOKEN, which PiG takes out of the environment before the
+// member opens. The member has no token and must report nothing there: Tern
+// keeps one command per process, so a report from the member would replace
+// PiG's.
 
 // sessionNodeID is the id of that node, and sessionRole its role.
 const (
@@ -26,11 +34,20 @@ func (s *session) publishSessionFile(file string) {
 		return
 	}
 	s.sessionNode = true
+	kind := tern.KindText
 	props := map[string]any{"hidden": true, "role": sessionRole, "text": ""}
+	if s.ompRoles {
+		// Tern's `.sf-fresh` check allows `spacer` children in `main` (and
+		// treats non-notice/non-welcome `text` nodes as transcript content,
+		// even when hidden). Using `spacer` preserves the exact id (`pig.session`),
+		// `role`, `hidden: true`, and `href` contract while keeping `.sf-fresh` active.
+		kind = tern.KindSpacer
+		props = map[string]any{"hidden": true, "role": sessionRole}
+	}
 	if file != "" {
 		props["href"] = file
 	}
 	// Before the first transcript node Tern still has: one it evicted is
 	// unknown to it, and an add before it would be rejected.
-	s.queue(tern.OpAdd("main", s.liveFrom(0), tern.WireNode{ID: sessionNodeID, K: "text", P: props}))
+	s.queue(tern.OpAdd("main", s.liveFrom(0), tern.WireNode{ID: sessionNodeID, K: kind, P: props}))
 }

@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"math"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
-	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
+	fe "github.com/Pi-in-Go/PiG/extensions/sdk/frontend"
+	"github.com/stencil-hq/tern/sdk/go/tern"
 )
 
 func editorOp(kind fe.OpKind, editor fe.Editor) fe.Op {
@@ -40,7 +42,7 @@ func TestEditorIsAFocusedTernEditor(t *testing.T) {
 	if len(ops) != 4 || ops[0].([]any)[0] != "add" || ops[0].([]any)[1] != "dock.editor" || ops[0].([]any)[2] != "dock" {
 		t.Fatalf("insert = %#v", ops)
 	}
-	if n := node(ops, "dock.editor"); n["k"] != "editor" || !reflect.DeepEqual(props(n), map[string]any{"key": "editor", "placeholder": "Ask"}) {
+	if n := node(ops, "dock.editor"); n["k"] != "editor" || !reflect.DeepEqual(props(n), map[string]any{"composerPart": "composer", "key": "editor", "placeholder": "Ask"}) {
 		t.Fatalf("editor node = %#v", n)
 	}
 	want := jsonOps(t,
@@ -105,17 +107,23 @@ func TestEditorEventsBecomeEditorActions(t *testing.T) {
 	}
 }
 
-// The working indicator is a Tern spinner labeled with PiG's message: a new
-// message is one set of the label, an unchanged indicator (PiG's spinner
-// ticks) sends no frame, a retry takes the warning tone, an extension that
-// hides the spinner leaves text, and the end of work deletes the node. Only
-// a change between spinner and text renders.
-func TestWorkingIsATernSpinner(t *testing.T) {
+// The working indicator is the dock row Tern reads as a running turn: a
+// Tern spinner and PiG's message as its label. A new message is one set of
+// the label, an unchanged indicator (PiG's spinner ticks) sends no frame, a
+// retry takes the warning tone, an extension that hides the spinner leaves
+// the label, and the end of work deletes the row. Only a change of the
+// row's children renders.
+func TestWorkingIsATernRow(t *testing.T) {
 	h := ready(t)
 	working := fe.Working{Kind: fe.WorkingAgent, Message: "Working", Interval: 80}
 	ops := h.applyOps(workingOp(fe.Insert, working))
-	if n := node(ops, "dock.working"); len(ops) != 1 || n["k"] != "spinner" || !reflect.DeepEqual(props(n), map[string]any{"key": "working", "style": "braille", "label": "Working", "role": "pig.working"}) {
-		t.Fatalf("insert = %#v", ops)
+	want := jsonOps(t, []any{"add", "dock.working", "dock", nil, map[string]any{"id": "dock.working", "k": "row",
+		"p": map[string]any{"key": "working", "gap": "sm", "chatPart": "working", "role": "pig.working"}, "c": []any{
+			map[string]any{"id": "dock.working.spinner", "k": "spinner", "p": map[string]any{"key": "spinner", "style": "braille"}},
+			map[string]any{"id": "dock.working.label", "k": "text", "p": map[string]any{"key": "label", "role": "pig.working.label", "text": "Working"}},
+		}}})
+	if !reflect.DeepEqual(ops, want) {
+		t.Fatalf("insert =\n%#v\nwant\n%#v", ops, want)
 	}
 	renders := h.session.renders
 	h.apply(workingOp(fe.Update, working))
@@ -123,11 +131,11 @@ func TestWorkingIsATernSpinner(t *testing.T) {
 		t.Fatalf("an unchanged indicator sent %#v", got)
 	}
 	working.Message = "Reading \x1b[1mfiles\x1b[22m"
-	if ops := h.applyOps(workingOp(fe.Update, working)); !reflect.DeepEqual(ops, jsonOps(t, []any{"set", "dock.working", map[string]any{"label": "Reading files"}})) {
+	if ops := h.applyOps(workingOp(fe.Update, working)); !reflect.DeepEqual(ops, jsonOps(t, []any{"set", "dock.working.label", map[string]any{"text": "Reading files"}})) {
 		t.Fatalf("message = %#v", ops)
 	}
 	working = fe.Working{Kind: fe.WorkingRetry, Message: "Retrying (1/3) in 2s... (escape to cancel)"}
-	want := jsonOps(t, []any{"set", "dock.working", map[string]any{"label": "Retrying (1/3) in 2s... (escape to cancel)", "tone": "warning"}})
+	want = jsonOps(t, []any{"set", "dock.working.label", map[string]any{"text": "Retrying (1/3) in 2s... (escape to cancel)", "tone": "warning"}})
 	if ops := h.applyOps(workingOp(fe.Update, working)); !reflect.DeepEqual(normalized(t, ops), normalized(t, want)) {
 		t.Fatalf("retry = %#v", ops)
 	}
@@ -135,17 +143,58 @@ func TestWorkingIsATernSpinner(t *testing.T) {
 		t.Fatalf("label and tone changes rendered %d times", h.session.renders-renders)
 	}
 	working = fe.Working{Kind: fe.WorkingAgent, Message: "Working", Frames: []string{}}
-	ops = h.applyOps(workingOp(fe.Update, working))
-	if len(ops) != 2 || ops[0].([]any)[0] != "del" || ops[1].([]any)[4].(map[string]any)["k"] != "text" ||
-		!reflect.DeepEqual(props(node(ops, "dock.working")), map[string]any{"key": "working", "role": "pig.working", "text": "Working"}) {
-		t.Fatalf("no spinner = %#v", ops)
+	doc := shownBy(ops)
+	doc.Apply(h.applyOps(workingOp(fe.Update, working)))
+	if _, spinner := doc["dock.working.spinner"]; spinner || doc["dock.working.label"]["text"] != "Working" || doc["dock.working.label"]["tone"] != nil {
+		t.Fatalf("no spinner = %#v", doc)
 	}
 	working.Message = "Waiting"
-	if ops := h.applyOps(workingOp(fe.Update, working)); !reflect.DeepEqual(ops, jsonOps(t, []any{"text", "dock.working", "replace", "Waiting"})) {
+	if ops := h.applyOps(workingOp(fe.Update, working)); !reflect.DeepEqual(ops, jsonOps(t, []any{"set", "dock.working.label", map[string]any{"text": "Waiting"}})) {
 		t.Fatalf("text = %#v", ops)
 	}
 	if ops := h.applyOps(fe.Op{Kind: fe.Remove, Region: fe.RegionDock, ID: "working"}); !reflect.DeepEqual(ops, jsonOps(t, []any{"del", "dock.working"})) {
 		t.Fatalf("remove = %#v", ops)
+	}
+}
+
+// Tern's own Stop is the composer's: while PiG can abort what runs, the
+// editor, which is the composer, has the tone "pending" that Tern reads as
+// a running turn, and the "interrupt" action Tern's Stop sends it
+// interrupts PiG, as Escape does. The working row holds no button of its
+// own. The tone goes when PiG no longer can abort or stops working, and an
+// editor added again while PiG works takes it again.
+func TestTernStopInterruptsPiG(t *testing.T) {
+	h := ready(t)
+	doc := shownBy(h.applyOps(editorOp(fe.Insert, fe.Editor{Sendable: true})))
+	if tone, ok := doc["dock.editor"]["tone"]; ok {
+		t.Fatalf("idle editor tone = %v", tone)
+	}
+	working := fe.Working{Kind: fe.WorkingAgent, Message: "Working"}
+	ops := h.applyOps(workingOp(fe.Insert, working))
+	if row := node(ops, "dock.working"); len(row["c"].([]any)) != 2 || len(opsOn(ops, "dock.editor")) != 0 {
+		t.Fatalf("working that cannot be aborted = %#v", ops)
+	}
+	working.Interruptible = true
+	if ops := h.applyOps(workingOp(fe.Update, working)); !reflect.DeepEqual(ops, jsonOps(t, []any{"set", "dock.editor", map[string]any{"tone": "pending"}})) {
+		t.Fatalf("interruptible = %#v", ops)
+	}
+	h.event(`{"ev":"action","sf":"pig","id":"dock.editor","act":"interrupt"}`)
+	h.synced()
+	h.mu.Lock()
+	interrupts := h.interrupts
+	h.mu.Unlock()
+	if interrupts != 1 {
+		t.Fatalf("interrupts after Tern's Stop = %d", interrupts)
+	}
+	// An editor that comes back while PiG works is a running composer again.
+	h.applyOps(fe.Op{Kind: fe.Remove, Region: fe.RegionDock, ID: "editor"})
+	doc = shownBy(h.applyOps(editorOp(fe.Insert, fe.Editor{Sendable: true})))
+	if doc["dock.editor"]["tone"] != "pending" {
+		t.Fatalf("editor added while PiG works = %#v", doc["dock.editor"])
+	}
+	want := jsonOps(t, []any{"del", "dock.working"}, []any{"set", "dock.editor", map[string]any{"tone": nil}})
+	if ops := h.applyOps(fe.Op{Kind: fe.Remove, Region: fe.RegionDock, ID: "working"}); !reflect.DeepEqual(ops, want) {
+		t.Fatalf("end of work = %#v", ops)
 	}
 }
 
@@ -155,7 +204,7 @@ func TestWorkingIsATernSpinner(t *testing.T) {
 func TestRemovedNodesTakeTheirWaitingRawOps(t *testing.T) {
 	for _, change := range []fe.Op{
 		{Kind: fe.Remove, Region: fe.RegionDock, ID: "working"},
-		workingOp(fe.Update, fe.Working{Kind: fe.WorkingAgent, Message: "Waiting", Frames: []string{}}),
+		{Kind: fe.Update, Region: fe.RegionDock, ID: "working", Node: fe.Lines{Lines: []string{"Waiting"}}},
 	} {
 		h := ready(t)
 		working := fe.Working{Kind: fe.WorkingAgent, Message: "Working"}
@@ -165,14 +214,20 @@ func TestRemovedNodesTakeTheirWaitingRawOps(t *testing.T) {
 		h.session.mu.Unlock()
 		working.Message = "Reading"
 		h.apply(workingOp(fe.Update, working), editorOp(fe.Update, fe.Editor{Text: "x", Cursor: 1}))
+		h.session.mu.Lock()
+		waiting := slices.ContainsFunc(h.session.pending, func(op tern.Op) bool { return op[1] == "dock.working.label" })
+		h.session.mu.Unlock()
+		if !waiting {
+			t.Fatalf("%v: no raw op on the label waits", change.Kind)
+		}
 		h.apply(change)
 		h.session.mu.Lock()
 		h.session.credits = 64
 		h.session.mu.Unlock()
 		ops := h.applyOps()
 		for _, op := range ops {
-			if o := op.([]any); o[0] == "set" && o[1] == "dock.working" {
-				t.Fatalf("%v: a raw op on the old spinner went out: %#v", change.Kind, ops)
+			if o := op.([]any); o[0] == "set" && o[1] == "dock.working.label" {
+				t.Fatalf("%v: a raw op on the old label went out: %#v", change.Kind, ops)
 			}
 		}
 		if doc := shownBy(ops); doc["dock.editor"]["text"] != "x" {
@@ -273,10 +328,10 @@ func TestFooterIsATernStatusStrip(t *testing.T) {
 		"branch":   {"icon": "branch", "text": "main", "priority": 5},
 		"session":  {"icon": "message", "priority": 3, "hidden": true},
 		"status.0": {"text": "lint ok", "priority": 2},
-		"usage":    {"side": "right", "text": "↑1.3k ↓340 R900 W10 CH60.0% $0.013 (sub)", "priority": 6},
+		"usage":    {"composerPart": "usage", "side": "right", "text": "↑1.3k ↓340 R900 W10 CH60.0% $0.013 (sub)", "priority": 6},
 		"context":  {"side": "right", "text": "25.0%/200k (auto)", "priority": 8},
 		"xp":       {"side": "right", "text": "xp", "tone": "warning", "priority": 1, "hidden": true},
-		"model": {"side": "right", "icon": "model", "text": "(anthropic) claude • high → haiku • low", "priority": 9, "min": map[string]any{"w": "12ch"},
+		"model": {"composerPart": "model", "side": "right", "icon": "model", "text": "(anthropic) claude • high → haiku • low", "priority": 9, "min": map[string]any{"w": "12ch"},
 			"title": "Select model (/model)", "actions": map[string]any{"click": "click"}},
 	} {
 		want["key"] = id
@@ -288,7 +343,7 @@ func TestFooterIsATernStatusStrip(t *testing.T) {
 		t.Fatalf("meter = %#v", doc["dock.footer.context.meter"])
 	}
 	if effort := node(ops, "dock.footer.model.effort"); effort["k"] != "effort" || !reflect.DeepEqual(doc["dock.footer.model.effort"],
-		map[string]any{"key": "effort", "level": "high", "title": "Thinking level (/thinking)", "actions": map[string]any{"click": "click"}}) {
+		map[string]any{"composerPart": "effort", "key": "effort", "level": "high", "title": "Thinking level (/thinking)", "actions": map[string]any{"click": "click"}}) {
 		t.Fatalf("effort = %#v", doc["dock.footer.model.effort"])
 	}
 }
@@ -481,4 +536,110 @@ func TestHiddenStartupWithStatusNodesStaysTwoFrames(t *testing.T) {
 		strings.Contains(string(all), `claude`) || strings.Contains(string(all), `dock.working`) {
 		t.Fatalf("frames = %s, want the footer change and the sendable flip first, and nothing on the working node", all)
 	}
+}
+
+// Under ompRoles, when an extension dialog such as /goal (ctx.Editor) replaces
+// the dock editor with a non-blank dock Lines blob, the frontend must mount it
+// in slot("above") under TID "dock.above.dock", release editor focus so keys
+// reach PiG, and patch "dock.above.dock" (never the non-existent "dock.dock")
+// as the user types.
+func TestOmpDockEditorDialogMountsAndUpdatesCleanly(t *testing.T) {
+	h := readyOmpRoles(t)
+	_ = h.applyOps(
+		fe.Op{Kind: fe.Insert, Region: fe.RegionDock, ID: "dock", Index: 0, Node: fe.Lines{Lines: []string{""}}},
+		fe.Op{Kind: fe.Insert, Region: fe.RegionDock, ID: "editor", Index: 1, Node: fe.Editor{Sendable: true}},
+		fe.Op{Kind: fe.Insert, Region: fe.RegionDock, ID: "dock.below", Index: 2, Node: fe.Lines{}},
+		footerOp(fe.Insert, sampleFooter()),
+	)
+
+	// /goal opens ctx.Editor(): PiG removes editor/dock.below/footer and updates dock Lines.
+	openOps := h.applyOps(
+		fe.Op{Kind: fe.Remove, Region: fe.RegionDock, ID: "editor"},
+		fe.Op{Kind: fe.Remove, Region: fe.RegionDock, ID: "dock.below"},
+		fe.Op{Kind: fe.Remove, Region: fe.RegionDock, ID: "footer"},
+		fe.Op{Kind: fe.Update, Region: fe.RegionDock, ID: "dock", Index: 0, Node: fe.Lines{Lines: []string{"Goal objective", "", "enter submit · esc cancel"}}},
+	)
+	mounted := node(openOps, "dock.above.dock")
+	if mounted == nil {
+		t.Fatalf("expected dock.above.dock to be mounted when /goal editor opens; ops=%v", openOps)
+	}
+	if got, _ := props(mounted)["text"].(string); !strings.Contains(got, "Goal objective") {
+		t.Fatalf("dock.above.dock text = %q, want Goal objective", got)
+	}
+	if got, _ := props(mounted)["hidden"].(bool); got {
+		t.Fatalf("dock.above.dock must not be hidden when non-blank")
+	}
+
+	// Subsequent keystrokes update the ExtensionEditorComponent lines; ops must
+	// target "dock.above.dock", never "dock.dock".
+	typeOps := h.applyOps(
+		fe.Op{Kind: fe.Update, Region: fe.RegionDock, ID: "dock", Index: 0, Node: fe.Lines{Lines: []string{"Goal objective", "ship it", "enter submit · esc cancel"}}},
+	)
+	raw, _ := json.Marshal(typeOps)
+	if strings.Contains(string(raw), `"dock.dock"`) {
+		t.Fatalf("emitted op for unmounted TID dock.dock: %s", raw)
+	}
+	if !strings.Contains(string(raw), `"dock.above.dock"`) || !strings.Contains(string(raw), "ship it") {
+		t.Fatalf("expected live text patch on dock.above.dock containing 'ship it', got: %s", raw)
+	}
+	// Closing /goal (Esc) restores editor/dock.below/footer and clears dock to blank:
+	// ompView removes dock.above.dock, so no text/set raw ops may target dock.above.dock!
+	closeOps := h.applyOps(
+		fe.Op{Kind: fe.Update, Region: fe.RegionDock, ID: "dock", Index: 0, Node: fe.Lines{Lines: []string{""}}},
+		fe.Op{Kind: fe.Insert, Region: fe.RegionDock, ID: "editor", Index: 1, Node: fe.Editor{Sendable: true}},
+		fe.Op{Kind: fe.Insert, Region: fe.RegionDock, ID: "dock.below", Index: 2, Node: fe.Lines{}},
+		footerOp(fe.Insert, sampleFooter()),
+	)
+	for _, rawOp := range closeOps {
+		if op, ok := rawOp.([]any); ok && len(op) >= 2 && (op[0] == "text" || op[0] == "set") && op[1] == "dock.above.dock" {
+			t.Fatalf("close emitted raw op on unmounted dock.above.dock: %v", op)
+		}
+	}
+}
+
+func TestOmpOverlayFocusReleaseAndRestoreAndModelPresetClassification(t *testing.T) {
+	// Bug #3: /modelpreset ("Switch to model preset") must stay generic, never model picker.
+	if got := classifyOmpPicker(fe.Selector{Title: "Switch to model preset"}, false); got != ompPickerGeneric {
+		t.Fatalf("classifyOmpPicker(Switch to model preset) = %v, want ompPickerGeneric", got)
+	}
+	if got := classifyOmpPicker(fe.Selector{Title: "Select model"}, false); got != ompPickerModel {
+		t.Fatalf("classifyOmpPicker(Select model) = %v, want ompPickerModel", got)
+	}
+
+	// Bug #2: Capturing fe.Overlay must release editor focus on open and restore it on close.
+	h := readyOmpRoles(t)
+	_ = h.applyOps(
+		fe.Op{Kind: fe.Insert, Region: fe.RegionDock, ID: "editor", Index: 0, Node: fe.Editor{Sendable: true}},
+		footerOp(fe.Insert, sampleFooter()),
+	)
+	openOps := h.applyOps(
+		fe.Op{Kind: fe.Insert, Region: fe.RegionOverlay, ID: "overlay.1", Index: 0, Node: fe.Overlay{
+			Lines:  []string{"Modal title", "item 1"},
+			Width:  40,
+			Anchor: "center",
+		}},
+	)
+	if !hasFocusOp(openOps, "") {
+		t.Fatalf("opening capturing overlay did not release editor focus (OpFocus(\"\")): %v", openOps)
+	}
+	closeOps := h.applyOps(
+		fe.Op{Kind: fe.Remove, Region: fe.RegionOverlay, ID: "overlay.1"},
+	)
+	if !hasFocusOp(closeOps, "dock.editor.editor.line.input") {
+		t.Fatalf("closing capturing overlay did not restore editor focus: %v", closeOps)
+	}
+}
+
+func hasFocusOp(ops []any, wantID string) bool {
+	for _, rawOp := range ops {
+		op, ok := rawOp.([]any)
+		if !ok || len(op) < 2 || op[0] != "focus" {
+			continue
+		}
+		id, _ := op[1].(string)
+		if id == wantID {
+			return true
+		}
+	}
+	return false
 }

@@ -2,7 +2,28 @@
 
 package tunnel
 
-import "syscall"
+import (
+	"os"
+	"os/exec"
+	"syscall"
+)
+
+// setProcessGroup puts the command in its own process group so a timeout can end any children
+// (for example a shell's `sleep`) that would otherwise keep the output pipes open.
+func setProcessGroup(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+}
+
+// killProcessGroup ends the command and every process in its group.
+func killProcessGroup(p *os.Process) error {
+	if p == nil {
+		return nil
+	}
+	if err := syscall.Kill(-p.Pid, syscall.SIGKILL); err != nil {
+		return p.Kill()
+	}
+	return nil
+}
 
 // signalNames are the names Node reports for a signalled child (os.constants.signals).
 var signalNames = map[syscall.Signal]string{

@@ -515,7 +515,10 @@ func (s *Session) emitImmediateWithFlag(update Update, customMessage any, hasCus
 			}
 			s.mu.Unlock()
 		}()
-		if s.IsClosed() {
+		s.mu.Lock()
+		disposed := s.disposed
+		s.mu.Unlock()
+		if disposed {
 			return
 		}
 		start := time.Now()

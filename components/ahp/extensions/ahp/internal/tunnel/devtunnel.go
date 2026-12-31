@@ -82,6 +82,8 @@ func RunCommand(ctx context.Context, file string, args []string, timeout time.Du
 		defer cancel()
 	}
 	cmd := exec.CommandContext(ctx, file, args...)
+	setProcessGroup(cmd)
+	cmd.Cancel = func() error { return killProcessGroup(cmd.Process) }
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()

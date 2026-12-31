@@ -406,6 +406,7 @@ func TestChatDriverBackendFailure(t *testing.T) {
 			prompt: func(context.Context, string) error {
 				emit(`{"type":"agent_start"}`)
 				emit(`{"type":"message_start","message":{"role":"assistant","content":[]}}`)
+				emit(`{"type":"message_update","message":{"role":"assistant"},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"working"}}`)
 				return nil
 			},
 			// pi acknowledges the message by growing its queue...
@@ -417,6 +418,12 @@ func TestChatDriverBackendFailure(t *testing.T) {
 		}
 		f := startFixture(t, backend)
 		f.turnStarted("t1", userMessage("go"))
+		// Wait until the running assistant message has started: an injected steering message
+		// is only split into its own turn once the prompt's own assistant message is under way.
+		testkit.Eventually(t, "the turn to start streaming", func() bool {
+			c := f.chat()
+			return c.ActiveTurn != nil && len(c.ActiveTurn.ResponseParts) > 0
+		})
 		f.pending("steering", "steer-1", userMessage("focus on tests"))
 		testkit.Eventually(t, "the steering message to enter protocol state", func() bool { return f.chat().SteeringMessage != nil })
 		// The side effect runs on its own goroutine here (upstream's runs inline in the same

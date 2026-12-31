@@ -295,13 +295,19 @@ func TestE2EBashToolCall(t *testing.T) {
 	if resp["result"].(map[string]any)["stopReason"] != "end_turn" {
 		t.Fatalf("response = %v", resp)
 	}
-	var call, last map[string]any
+	// pig >= 0.84 streams a slim toolcall_start (id and tool name only) before the tool executes,
+	// so the first tool_call is pending with the tool name as its title; the execution start then
+	// moves it to in_progress with the command as its title.
+	var call, started, last map[string]any
 	var output strings.Builder
 	for _, u := range c.updates() {
 		if u["sessionUpdate"] == "tool_call" && call == nil {
 			call = u
 		}
-		if u["sessionUpdate"] == "tool_call_update" {
+		if u["sessionUpdate"] == "tool_call_update" && call != nil && u["toolCallId"] == call["toolCallId"] {
+			if u["status"] == "in_progress" && started == nil {
+				started = u
+			}
 			last = u
 			if m, _ := u["_meta"].(map[string]any); m != nil {
 				if o, ok := m["terminal_output"].(map[string]any); ok {
@@ -310,10 +316,13 @@ func TestE2EBashToolCall(t *testing.T) {
 			}
 		}
 	}
-	if call == nil || call["kind"] != "execute" || call["title"] != "echo hi-from-bash" {
+	if call == nil || call["kind"] != "execute" || (call["status"] != "pending" && call["status"] != "in_progress") {
 		t.Fatalf("tool_call = %v", call)
 	}
-	if last["status"] != "completed" || !strings.Contains(output.String(), "hi-from-bash") {
+	if started == nil || started["title"] != "echo hi-from-bash" || started["status"] != "in_progress" {
+		t.Fatalf("in-progress tool_call_update = %v", started)
+	}
+	if last == nil || last["status"] != "completed" || !strings.Contains(output.String(), "hi-from-bash") {
 		t.Errorf("last=%v output=%q", last, output.String())
 	}
 	if exit := last["_meta"].(map[string]any)["terminal_exit"].(map[string]any); exit["exit_code"] != float64(0) {

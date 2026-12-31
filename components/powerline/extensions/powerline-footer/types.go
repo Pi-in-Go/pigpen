@@ -17,6 +17,7 @@ type pathOptions struct {
 type gitOptions struct {
 	ShowBranch, ShowStaged, ShowUnstaged, ShowUntracked *bool
 	Polling                                             *string
+	StatusTtlMs                                         *float64
 	HostIcon                                            *bool
 }
 type timeOptions struct {
@@ -72,6 +73,11 @@ type usageStats struct {
 	Input, Output, CacheRead, CacheWrite, Cost, SubagentCost float64
 }
 
+// RequestCacheUsage is the prompt-side token count of one assistant request, for its cache hit rate.
+type RequestCacheUsage struct {
+	Input, CacheRead, CacheWrite float64
+}
+
 type queueSummary struct {
 	QueueCount, BlockedCount int
 	Compacting               bool
@@ -95,6 +101,7 @@ type segmentContext struct {
 	SessionID, SessionName  string
 	CWD                     string
 	Usage                   usageStats
+	LastRequestCache        *RequestCacheUsage
 	ContextTokens           *float64
 	ContextPercent          *float64
 	ContextWindow           float64

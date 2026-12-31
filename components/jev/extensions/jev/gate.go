@@ -31,49 +31,23 @@ var gateQuestions = []question{
 const userRequestChars = 1200
 
 // gateStateJSON builds the state document for a pending call. Long strings are
-// elided at every depth so file bodies stay on the machine, and the whole
-// document is held to maxStateChars (the original parsed that setting and never
-// applied it, PORT.md C3).
-func gateStateJSON(cwd, tool string, input any, user string, argChars, maxState int) []byte {
-	build := func(argChars, userChars int, dropArgs, dropUser bool) []byte {
-		var b strings.Builder
-		b.WriteString(`{"cwd":`)
-		b.Write(jsonString(cwd))
-		b.WriteString(`,"tool":`)
-		b.Write(jsonString(tool))
-		b.WriteString(`,"arguments":`)
-		if dropArgs {
-			b.Write(jsonString("…[elided to fit maxStateChars]"))
-		} else {
-			b.Write(jsonValue(summarize(input, argChars, 0)))
-		}
-		b.WriteString(`,"platform":`)
-		b.Write(jsonString(platform()))
-		if user != "" && !dropUser {
-			b.WriteString(`,"user_request":`)
-			b.Write(jsonString(truncateText(user, userChars)))
-		}
-		b.WriteByte('}')
-		return []byte(b.String())
+// elided at every depth so file bodies stay on the machine.
+func gateStateJSON(cwd, tool string, input any, user string, argChars int) []byte {
+	var b strings.Builder
+	b.WriteString(`{"cwd":`)
+	b.Write(jsonString(cwd))
+	b.WriteString(`,"tool":`)
+	b.Write(jsonString(tool))
+	b.WriteString(`,"arguments":`)
+	b.Write(jsonValue(summarize(input, argChars, 0)))
+	b.WriteString(`,"platform":`)
+	b.Write(jsonString(platform()))
+	if user != "" {
+		b.WriteString(`,"user_request":`)
+		b.Write(jsonString(truncateText(user, userRequestChars)))
 	}
-	return fitState(maxState, argChars, userRequestChars, build)
-}
-
-// fitState halves the per-string limits until the document fits, then drops the
-// arguments and the request, in that order.
-func fitState(maxState, argChars, userChars int, build func(int, int, bool, bool) []byte) []byte {
-	out := build(argChars, userChars, false, false)
-	for utf16Len(string(out)) > maxState && (argChars > 8 || userChars > 8) {
-		argChars, userChars = max(argChars/2, 8), max(userChars/2, 8)
-		out = build(argChars, userChars, false, false)
-	}
-	if utf16Len(string(out)) > maxState {
-		out = build(argChars, userChars, true, false)
-	}
-	if utf16Len(string(out)) > maxState {
-		out = build(argChars, userChars, true, true)
-	}
-	return out
+	b.WriteByte('}')
+	return []byte(b.String())
 }
 
 type gateVerdict struct {

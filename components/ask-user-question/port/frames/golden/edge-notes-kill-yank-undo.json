@@ -1,414 +1,413 @@
 {
-	"scenario": "edge-notes-kill-yank-undo",
-	"oracle": {
-		"package": "@juicesharp/rpiv-ask-user-question@2.11.0",
-		"pi": "1.3.0+1402973a9d"
-	},
-	"frames": [
-		{
-			"step": 0,
-			"label": "initial",
-			"lines": [
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────</fg>",
-				"",
-				" <bg:selectedBg> Library </bg>                                                                      ",
-				"",
-				" <b>Which library should we use for date formatting?</b>                               ",
-				"",
-				"<fg:accent><b>❯ 1. date-fns (Recommended)</b></fg>",
-				"     <fg:muted>Modular, tree-shakeable functions</fg>",
-				"  2. Luxon",
-				"     <fg:muted>Immutable wrapper with time zone support</fg>",
-				"  3. Day.js",
-				"     <fg:muted>Tiny Moment-compatible API</fg>",
-				"  4. Type something.",
-				"",
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────</fg>",
-				"",
-				" <fg:dim>Enter to select · ↑/↓ to navigate · n to add notes · Esc to cancel · Ctrl+] to<reset>…<reset>"
-			],
-			"hidden": false,
-			"renders": 1
-		},
-		{
-			"step": 1,
-			"label": "n",
-			"input": "n",
-			"lines": [
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────</fg>",
-				"",
-				" <bg:selectedBg> Library </bg>                                                                      ",
-				"",
-				" <b>Which library should we use for date formatting?</b>                               ",
-				"",
-				"  1. date-fns (Recommended)",
-				"     <fg:muted>Modular, tree-shakeable functions</fg>",
-				"  2. Luxon",
-				"     <fg:muted>Immutable wrapper with time zone support</fg>",
-				"  3. Day.js",
-				"     <fg:muted>Tiny Moment-compatible API</fg>",
-				"  4. Type something.",
-				"",
-				" <fg:muted>Notes:</fg>                                                                         ",
-				"<fg:borderMuted>────────────────────────────────────────────────────────────────────────────────</fg>",
-				"\u001b_pi:c\u0007\u001b_pi:fc\u0007 \u001b_pi:/fc\u0007                                                                               ",
-				"<fg:borderMuted>────────────────────────────────────────────────────────────────────────────────</fg>",
-				"",
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────</fg>",
-				"",
-				" <fg:dim>Enter to select · ↑/↓ to navigate · Esc to cancel · Ctrl+] to collapse · Shift<reset>…<reset>"
-			],
-			"hidden": false,
-			"renders": 2
-		},
-		{
-			"step": 17,
-			"label": "type",
-			"input": "a",
-			"lines": [
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────</fg>",
-				"",
-				" <bg:selectedBg> Library </bg>                                                                      ",
-				"",
-				" <b>Which library should we use for date formatting?</b>                               ",
-				"",
-				"  1. date-fns (Recommended)",
-				"     <fg:muted>Modular, tree-shakeable functions</fg>",
-				"  2. Luxon",
-				"     <fg:muted>Immutable wrapper with time zone support</fg>",
-				"  3. Day.js",
-				"     <fg:muted>Tiny Moment-compatible API</fg>",
-				"  4. Type something.",
-				"",
-				" <fg:muted>Notes:</fg>                                                                         ",
-				"<fg:borderMuted>────────────────────────────────────────────────────────────────────────────────</fg>",
-				"alpha beta gamma\u001b_pi:c\u0007\u001b_pi:fc\u0007 \u001b_pi:/fc\u0007                                                               ",
-				"<fg:borderMuted>────────────────────────────────────────────────────────────────────────────────</fg>",
-				"",
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────</fg>",
-				"",
-				" <fg:dim>Enter to select · ↑/↓ to navigate · Esc to cancel · Ctrl+] to collapse · Shift<reset>…<reset>"
-			],
-			"hidden": false,
-			"renders": 18
-		},
-		{
-			"step": 18,
-			"label": "alt-b",
-			"input": "\u001bb",
-			"lines": [
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────</fg>",
-				"",
-				" <bg:selectedBg> Library </bg>                                                                      ",
-				"",
-				" <b>Which library should we use for date formatting?</b>                               ",
-				"",
-				"  1. date-fns (Recommended)",
-				"     <fg:muted>Modular, tree-shakeable functions</fg>",
-				"  2. Luxon",
-				"     <fg:muted>Immutable wrapper with time zone support</fg>",
-				"  3. Day.js",
-				"     <fg:muted>Tiny Moment-compatible API</fg>",
-				"  4. Type something.",
-				"",
-				" <fg:muted>Notes:</fg>                                                                         ",
-				"<fg:borderMuted>────────────────────────────────────────────────────────────────────────────────</fg>",
-				"alpha beta \u001b_pi:c\u0007\u001b_pi:fc\u0007g\u001b_pi:/fc\u0007amma                                                                ",
-				"<fg:borderMuted>────────────────────────────────────────────────────────────────────────────────</fg>",
-				"",
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────</fg>",
-				"",
-				" <fg:dim>Enter to select · ↑/↓ to navigate · Esc to cancel · Ctrl+] to collapse · Shift<reset>…<reset>"
-			],
-			"hidden": false,
-			"renders": 19
-		},
-		{
-			"step": 19,
-			"label": "ctrl-k",
-			"input": "\u000b",
-			"lines": [
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────</fg>",
-				"",
-				" <bg:selectedBg> Library </bg>                                                                      ",
-				"",
-				" <b>Which library should we use for date formatting?</b>                               ",
-				"",
-				"  1. date-fns (Recommended)",
-				"     <fg:muted>Modular, tree-shakeable functions</fg>",
-				"  2. Luxon",
-				"     <fg:muted>Immutable wrapper with time zone support</fg>",
-				"  3. Day.js",
-				"     <fg:muted>Tiny Moment-compatible API</fg>",
-				"  4. Type something.",
-				"",
-				" <fg:muted>Notes:</fg>                                                                         ",
-				"<fg:borderMuted>────────────────────────────────────────────────────────────────────────────────</fg>",
-				"alpha beta \u001b_pi:c\u0007\u001b_pi:fc\u0007 \u001b_pi:/fc\u0007                                                                    ",
-				"<fg:borderMuted>────────────────────────────────────────────────────────────────────────────────</fg>",
-				"",
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────</fg>",
-				"",
-				" <fg:dim>Enter to select · ↑/↓ to navigate · Esc to cancel · Ctrl+] to collapse · Shift<reset>…<reset>"
-			],
-			"hidden": false,
-			"renders": 20
-		},
-		{
-			"step": 20,
-			"label": "ctrl-a",
-			"input": "\u0001",
-			"lines": [
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────</fg>",
-				"",
-				" <bg:selectedBg> Library </bg>                                                                      ",
-				"",
-				" <b>Which library should we use for date formatting?</b>                               ",
-				"",
-				"  1. date-fns (Recommended)",
-				"     <fg:muted>Modular, tree-shakeable functions</fg>",
-				"  2. Luxon",
-				"     <fg:muted>Immutable wrapper with time zone support</fg>",
-				"  3. Day.js",
-				"     <fg:muted>Tiny Moment-compatible API</fg>",
-				"  4. Type something.",
-				"",
-				" <fg:muted>Notes:</fg>                                                                         ",
-				"<fg:borderMuted>────────────────────────────────────────────────────────────────────────────────</fg>",
-				"\u001b_pi:c\u0007\u001b_pi:fc\u0007a\u001b_pi:/fc\u0007lpha beta                                                                      ",
-				"<fg:borderMuted>────────────────────────────────────────────────────────────────────────────────</fg>",
-				"",
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────</fg>",
-				"",
-				" <fg:dim>Enter to select · ↑/↓ to navigate · Esc to cancel · Ctrl+] to collapse · Shift<reset>…<reset>"
-			],
-			"hidden": false,
-			"renders": 21
-		},
-		{
-			"step": 21,
-			"label": "ctrl-y",
-			"input": "\u0019",
-			"lines": [
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────</fg>",
-				"",
-				" <bg:selectedBg> Library </bg>                                                                      ",
-				"",
-				" <b>Which library should we use for date formatting?</b>                               ",
-				"",
-				"  1. date-fns (Recommended)",
-				"     <fg:muted>Modular, tree-shakeable functions</fg>",
-				"  2. Luxon",
-				"     <fg:muted>Immutable wrapper with time zone support</fg>",
-				"  3. Day.js",
-				"     <fg:muted>Tiny Moment-compatible API</fg>",
-				"  4. Type something.",
-				"",
-				" <fg:muted>Notes:</fg>                                                                         ",
-				"<fg:borderMuted>────────────────────────────────────────────────────────────────────────────────</fg>",
-				"gamma\u001b_pi:c\u0007\u001b_pi:fc\u0007a\u001b_pi:/fc\u0007lpha beta                                                                 ",
-				"<fg:borderMuted>────────────────────────────────────────────────────────────────────────────────</fg>",
-				"",
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────</fg>",
-				"",
-				" <fg:dim>Enter to select · ↑/↓ to navigate · Esc to cancel · Ctrl+] to collapse · Shift<reset>…<reset>"
-			],
-			"hidden": false,
-			"renders": 22
-		},
-		{
-			"step": 22,
-			"label": "ctrl-_",
-			"input": "\u001f",
-			"lines": [
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────</fg>",
-				"",
-				" <bg:selectedBg> Library </bg>                                                                      ",
-				"",
-				" <b>Which library should we use for date formatting?</b>                               ",
-				"",
-				"  1. date-fns (Recommended)",
-				"     <fg:muted>Modular, tree-shakeable functions</fg>",
-				"  2. Luxon",
-				"     <fg:muted>Immutable wrapper with time zone support</fg>",
-				"  3. Day.js",
-				"     <fg:muted>Tiny Moment-compatible API</fg>",
-				"  4. Type something.",
-				"",
-				" <fg:muted>Notes:</fg>                                                                         ",
-				"<fg:borderMuted>────────────────────────────────────────────────────────────────────────────────</fg>",
-				"\u001b_pi:c\u0007\u001b_pi:fc\u0007a\u001b_pi:/fc\u0007lpha beta                                                                      ",
-				"<fg:borderMuted>────────────────────────────────────────────────────────────────────────────────</fg>",
-				"",
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────</fg>",
-				"",
-				" <fg:dim>Enter to select · ↑/↓ to navigate · Esc to cancel · Ctrl+] to collapse · Shift<reset>…<reset>"
-			],
-			"hidden": false,
-			"renders": 23
-		},
-		{
-			"step": 23,
-			"label": "ctrl-u",
-			"input": "\u0015",
-			"lines": [
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────</fg>",
-				"",
-				" <bg:selectedBg> Library </bg>                                                                      ",
-				"",
-				" <b>Which library should we use for date formatting?</b>                               ",
-				"",
-				"  1. date-fns (Recommended)",
-				"     <fg:muted>Modular, tree-shakeable functions</fg>",
-				"  2. Luxon",
-				"     <fg:muted>Immutable wrapper with time zone support</fg>",
-				"  3. Day.js",
-				"     <fg:muted>Tiny Moment-compatible API</fg>",
-				"  4. Type something.",
-				"",
-				" <fg:muted>Notes:</fg>                                                                         ",
-				"<fg:borderMuted>────────────────────────────────────────────────────────────────────────────────</fg>",
-				"\u001b_pi:c\u0007\u001b_pi:fc\u0007a\u001b_pi:/fc\u0007lpha beta                                                                      ",
-				"<fg:borderMuted>────────────────────────────────────────────────────────────────────────────────</fg>",
-				"",
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────</fg>",
-				"",
-				" <fg:dim>Enter to select · ↑/↓ to navigate · Esc to cancel · Ctrl+] to collapse · Shift<reset>…<reset>"
-			],
-			"hidden": false,
-			"renders": 24
-		},
-		{
-			"step": 24,
-			"label": "enter",
-			"input": "\r",
-			"lines": [
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────</fg>",
-				"",
-				" <bg:selectedBg> Library </bg>                                                                      ",
-				"",
-				" <b>Which library should we use for date formatting?</b>                               ",
-				"",
-				"<fg:accent><b>❯ 1. date-fns (Recommended)</b></fg>",
-				"     <fg:muted>Modular, tree-shakeable functions</fg>",
-				"  2. Luxon",
-				"     <fg:muted>Immutable wrapper with time zone support</fg>",
-				"  3. Day.js",
-				"     <fg:muted>Tiny Moment-compatible API</fg>",
-				"  4. Type something.",
-				"",
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────</fg>",
-				"",
-				" <fg:dim>Enter to select · ↑/↓ to navigate · n to add notes · Esc to cancel · Ctrl+] to<reset>…<reset>"
-			],
-			"hidden": false,
-			"renders": 25
-		},
-		{
-			"step": 25,
-			"label": "enter",
-			"input": "\r",
-			"lines": [
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────</fg>",
-				"",
-				" <bg:selectedBg> Library </bg>                                                                      ",
-				"",
-				" <b>Which library should we use for date formatting?</b>                               ",
-				"",
-				"<fg:accent><b>❯ 1. date-fns (Recommended) ✔</b></fg>",
-				"     <fg:muted>Modular, tree-shakeable functions</fg>",
-				"  2. Luxon",
-				"     <fg:muted>Immutable wrapper with time zone support</fg>",
-				"  3. Day.js",
-				"     <fg:muted>Tiny Moment-compatible API</fg>",
-				"  4. Type something.",
-				"",
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────</fg>",
-				"",
-				" <fg:dim>Enter to select · ↑/↓ to navigate · n to add notes · Esc to cancel · Ctrl+] to<reset>…<reset>"
-			],
-			"hidden": false,
-			"renders": 26
-		}
-	],
-	"result": {
-		"answers": [
-			{
-				"questionIndex": 0,
-				"question": "Which library should we use for date formatting?",
-				"kind": "option",
-				"answer": "date-fns (Recommended)",
-				"notes": "alpha beta"
-			}
-		],
-		"cancelled": false
-	},
-	"toolResult": {
-		"content": [
-			{
-				"type": "text",
-				"text": "User has answered your questions: \"Which library should we use for date formatting?\"=\"date-fns (Recommended)\". user notes: alpha beta. You can now continue with the user's answers in mind."
-			}
-		],
-		"details": {
-			"answers": [
-				{
-					"questionIndex": 0,
-					"question": "Which library should we use for date formatting?",
-					"kind": "option",
-					"answer": "date-fns (Recommended)",
-					"notes": "alpha beta"
-				}
-			],
-			"cancelled": false
-		}
-	},
-	"events": [
-		{
-			"channel": "rpiv:ask-user:prompt",
-			"payload": {
-				"questions": [
-					{
-						"question": "Which library should we use for date formatting?",
-						"header": "Library",
-						"multiSelect": false,
-						"options": [
-							{
-								"label": "date-fns (Recommended)",
-								"description": "Modular, tree-shakeable functions",
-								"hasPreview": false
-							},
-							{
-								"label": "Luxon",
-								"description": "Immutable wrapper with time zone support",
-								"hasPreview": false
-							},
-							{
-								"label": "Day.js",
-								"description": "Tiny Moment-compatible API",
-								"hasPreview": false
-							}
-						]
-					}
-				]
-			}
-		},
-		{
-			"channel": "rpiv:ask-user:blocked",
-			"payload": {
-				"active": true
-			}
-		},
-		{
-			"channel": "rpiv:ask-user:blocked",
-			"payload": {
-				"active": false
-			}
-		}
-	],
-	"notifications": [],
-	"listener": {
-		"registered": true,
-		"removed": true
-	}
+  "scenario": "edge-notes-kill-yank-undo",
+  "frames": [
+    {
+      "step": 0,
+      "label": "initial",
+      "lines": [
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "",
+        " \u003cbg:selectedBg\u003e Library \u003c/bg\u003e                                                                      ",
+        "",
+        " \u003cb\u003eWhich library should we use for date formatting?\u003c/b\u003e                               ",
+        "",
+        "\u003cfg:accent\u003e\u003cb\u003e❯ 1. date-fns (Recommended)\u003c/b\u003e\u003c/fg\u003e",
+        "     \u003cfg:muted\u003eModular, tree-shakeable functions\u003c/fg\u003e",
+        "  2. Luxon",
+        "     \u003cfg:muted\u003eImmutable wrapper with time zone support\u003c/fg\u003e",
+        "  3. Day.js",
+        "     \u003cfg:muted\u003eTiny Moment-compatible API\u003c/fg\u003e",
+        "  4. Type something.",
+        "",
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "",
+        " \u003cfg:dim\u003eEnter to select · ↑/↓ to navigate · n to add notes · Esc to cancel · Ctrl+] to\u003creset\u003e…\u003creset\u003e"
+      ],
+      "hidden": false,
+      "renders": 0,
+      "consumed": false
+    },
+    {
+      "step": 1,
+      "label": "n",
+      "lines": [
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "",
+        " \u003cbg:selectedBg\u003e Library \u003c/bg\u003e                                                                      ",
+        "",
+        " \u003cb\u003eWhich library should we use for date formatting?\u003c/b\u003e                               ",
+        "",
+        "  1. date-fns (Recommended)",
+        "     \u003cfg:muted\u003eModular, tree-shakeable functions\u003c/fg\u003e",
+        "  2. Luxon",
+        "     \u003cfg:muted\u003eImmutable wrapper with time zone support\u003c/fg\u003e",
+        "  3. Day.js",
+        "     \u003cfg:muted\u003eTiny Moment-compatible API\u003c/fg\u003e",
+        "  4. Type something.",
+        "",
+        " \u003cfg:muted\u003eNotes:\u003c/fg\u003e                                                                         ",
+        "\u003cfg:borderMuted\u003e────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "\u001b_pi:c\u0007\u001b_pi:fc\u0007 \u001b_pi:/fc\u0007                                                                               ",
+        "\u003cfg:borderMuted\u003e────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "",
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "",
+        " \u003cfg:dim\u003eEnter to select · ↑/↓ to navigate · Esc to cancel · Ctrl+] to collapse · Shift\u003creset\u003e…\u003creset\u003e"
+      ],
+      "hidden": false,
+      "renders": 1,
+      "consumed": false
+    },
+    {
+      "step": 17,
+      "label": "type",
+      "lines": [
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "",
+        " \u003cbg:selectedBg\u003e Library \u003c/bg\u003e                                                                      ",
+        "",
+        " \u003cb\u003eWhich library should we use for date formatting?\u003c/b\u003e                               ",
+        "",
+        "  1. date-fns (Recommended)",
+        "     \u003cfg:muted\u003eModular, tree-shakeable functions\u003c/fg\u003e",
+        "  2. Luxon",
+        "     \u003cfg:muted\u003eImmutable wrapper with time zone support\u003c/fg\u003e",
+        "  3. Day.js",
+        "     \u003cfg:muted\u003eTiny Moment-compatible API\u003c/fg\u003e",
+        "  4. Type something.",
+        "",
+        " \u003cfg:muted\u003eNotes:\u003c/fg\u003e                                                                         ",
+        "\u003cfg:borderMuted\u003e────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "alpha beta gamma\u001b_pi:c\u0007\u001b_pi:fc\u0007 \u001b_pi:/fc\u0007                                                               ",
+        "\u003cfg:borderMuted\u003e────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "",
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "",
+        " \u003cfg:dim\u003eEnter to select · ↑/↓ to navigate · Esc to cancel · Ctrl+] to collapse · Shift\u003creset\u003e…\u003creset\u003e"
+      ],
+      "hidden": false,
+      "renders": 17,
+      "consumed": false
+    },
+    {
+      "step": 18,
+      "label": "alt-b",
+      "lines": [
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "",
+        " \u003cbg:selectedBg\u003e Library \u003c/bg\u003e                                                                      ",
+        "",
+        " \u003cb\u003eWhich library should we use for date formatting?\u003c/b\u003e                               ",
+        "",
+        "  1. date-fns (Recommended)",
+        "     \u003cfg:muted\u003eModular, tree-shakeable functions\u003c/fg\u003e",
+        "  2. Luxon",
+        "     \u003cfg:muted\u003eImmutable wrapper with time zone support\u003c/fg\u003e",
+        "  3. Day.js",
+        "     \u003cfg:muted\u003eTiny Moment-compatible API\u003c/fg\u003e",
+        "  4. Type something.",
+        "",
+        " \u003cfg:muted\u003eNotes:\u003c/fg\u003e                                                                         ",
+        "\u003cfg:borderMuted\u003e────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "alpha beta \u001b_pi:c\u0007\u001b_pi:fc\u0007g\u001b_pi:/fc\u0007amma                                                                ",
+        "\u003cfg:borderMuted\u003e────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "",
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "",
+        " \u003cfg:dim\u003eEnter to select · ↑/↓ to navigate · Esc to cancel · Ctrl+] to collapse · Shift\u003creset\u003e…\u003creset\u003e"
+      ],
+      "hidden": false,
+      "renders": 18,
+      "consumed": false
+    },
+    {
+      "step": 19,
+      "label": "ctrl-k",
+      "lines": [
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "",
+        " \u003cbg:selectedBg\u003e Library \u003c/bg\u003e                                                                      ",
+        "",
+        " \u003cb\u003eWhich library should we use for date formatting?\u003c/b\u003e                               ",
+        "",
+        "  1. date-fns (Recommended)",
+        "     \u003cfg:muted\u003eModular, tree-shakeable functions\u003c/fg\u003e",
+        "  2. Luxon",
+        "     \u003cfg:muted\u003eImmutable wrapper with time zone support\u003c/fg\u003e",
+        "  3. Day.js",
+        "     \u003cfg:muted\u003eTiny Moment-compatible API\u003c/fg\u003e",
+        "  4. Type something.",
+        "",
+        " \u003cfg:muted\u003eNotes:\u003c/fg\u003e                                                                         ",
+        "\u003cfg:borderMuted\u003e────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "alpha beta \u001b_pi:c\u0007\u001b_pi:fc\u0007 \u001b_pi:/fc\u0007                                                                    ",
+        "\u003cfg:borderMuted\u003e────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "",
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "",
+        " \u003cfg:dim\u003eEnter to select · ↑/↓ to navigate · Esc to cancel · Ctrl+] to collapse · Shift\u003creset\u003e…\u003creset\u003e"
+      ],
+      "hidden": false,
+      "renders": 19,
+      "consumed": false
+    },
+    {
+      "step": 20,
+      "label": "ctrl-a",
+      "lines": [
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "",
+        " \u003cbg:selectedBg\u003e Library \u003c/bg\u003e                                                                      ",
+        "",
+        " \u003cb\u003eWhich library should we use for date formatting?\u003c/b\u003e                               ",
+        "",
+        "  1. date-fns (Recommended)",
+        "     \u003cfg:muted\u003eModular, tree-shakeable functions\u003c/fg\u003e",
+        "  2. Luxon",
+        "     \u003cfg:muted\u003eImmutable wrapper with time zone support\u003c/fg\u003e",
+        "  3. Day.js",
+        "     \u003cfg:muted\u003eTiny Moment-compatible API\u003c/fg\u003e",
+        "  4. Type something.",
+        "",
+        " \u003cfg:muted\u003eNotes:\u003c/fg\u003e                                                                         ",
+        "\u003cfg:borderMuted\u003e────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "\u001b_pi:c\u0007\u001b_pi:fc\u0007a\u001b_pi:/fc\u0007lpha beta                                                                      ",
+        "\u003cfg:borderMuted\u003e────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "",
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "",
+        " \u003cfg:dim\u003eEnter to select · ↑/↓ to navigate · Esc to cancel · Ctrl+] to collapse · Shift\u003creset\u003e…\u003creset\u003e"
+      ],
+      "hidden": false,
+      "renders": 20,
+      "consumed": false
+    },
+    {
+      "step": 21,
+      "label": "ctrl-y",
+      "lines": [
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "",
+        " \u003cbg:selectedBg\u003e Library \u003c/bg\u003e                                                                      ",
+        "",
+        " \u003cb\u003eWhich library should we use for date formatting?\u003c/b\u003e                               ",
+        "",
+        "  1. date-fns (Recommended)",
+        "     \u003cfg:muted\u003eModular, tree-shakeable functions\u003c/fg\u003e",
+        "  2. Luxon",
+        "     \u003cfg:muted\u003eImmutable wrapper with time zone support\u003c/fg\u003e",
+        "  3. Day.js",
+        "     \u003cfg:muted\u003eTiny Moment-compatible API\u003c/fg\u003e",
+        "  4. Type something.",
+        "",
+        " \u003cfg:muted\u003eNotes:\u003c/fg\u003e                                                                         ",
+        "\u003cfg:borderMuted\u003e────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "gamma\u001b_pi:c\u0007\u001b_pi:fc\u0007a\u001b_pi:/fc\u0007lpha beta                                                                 ",
+        "\u003cfg:borderMuted\u003e────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "",
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "",
+        " \u003cfg:dim\u003eEnter to select · ↑/↓ to navigate · Esc to cancel · Ctrl+] to collapse · Shift\u003creset\u003e…\u003creset\u003e"
+      ],
+      "hidden": false,
+      "renders": 21,
+      "consumed": false
+    },
+    {
+      "step": 22,
+      "label": "ctrl-_",
+      "lines": [
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "",
+        " \u003cbg:selectedBg\u003e Library \u003c/bg\u003e                                                                      ",
+        "",
+        " \u003cb\u003eWhich library should we use for date formatting?\u003c/b\u003e                               ",
+        "",
+        "  1. date-fns (Recommended)",
+        "     \u003cfg:muted\u003eModular, tree-shakeable functions\u003c/fg\u003e",
+        "  2. Luxon",
+        "     \u003cfg:muted\u003eImmutable wrapper with time zone support\u003c/fg\u003e",
+        "  3. Day.js",
+        "     \u003cfg:muted\u003eTiny Moment-compatible API\u003c/fg\u003e",
+        "  4. Type something.",
+        "",
+        " \u003cfg:muted\u003eNotes:\u003c/fg\u003e                                                                         ",
+        "\u003cfg:borderMuted\u003e────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "\u001b_pi:c\u0007\u001b_pi:fc\u0007a\u001b_pi:/fc\u0007lpha beta                                                                      ",
+        "\u003cfg:borderMuted\u003e────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "",
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "",
+        " \u003cfg:dim\u003eEnter to select · ↑/↓ to navigate · Esc to cancel · Ctrl+] to collapse · Shift\u003creset\u003e…\u003creset\u003e"
+      ],
+      "hidden": false,
+      "renders": 22,
+      "consumed": false
+    },
+    {
+      "step": 23,
+      "label": "ctrl-u",
+      "lines": [
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "",
+        " \u003cbg:selectedBg\u003e Library \u003c/bg\u003e                                                                      ",
+        "",
+        " \u003cb\u003eWhich library should we use for date formatting?\u003c/b\u003e                               ",
+        "",
+        "  1. date-fns (Recommended)",
+        "     \u003cfg:muted\u003eModular, tree-shakeable functions\u003c/fg\u003e",
+        "  2. Luxon",
+        "     \u003cfg:muted\u003eImmutable wrapper with time zone support\u003c/fg\u003e",
+        "  3. Day.js",
+        "     \u003cfg:muted\u003eTiny Moment-compatible API\u003c/fg\u003e",
+        "  4. Type something.",
+        "",
+        " \u003cfg:muted\u003eNotes:\u003c/fg\u003e                                                                         ",
+        "\u003cfg:borderMuted\u003e────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "\u001b_pi:c\u0007\u001b_pi:fc\u0007a\u001b_pi:/fc\u0007lpha beta                                                                      ",
+        "\u003cfg:borderMuted\u003e────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "",
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "",
+        " \u003cfg:dim\u003eEnter to select · ↑/↓ to navigate · Esc to cancel · Ctrl+] to collapse · Shift\u003creset\u003e…\u003creset\u003e"
+      ],
+      "hidden": false,
+      "renders": 23,
+      "consumed": false
+    },
+    {
+      "step": 24,
+      "label": "enter",
+      "lines": [
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "",
+        " \u003cbg:selectedBg\u003e Library \u003c/bg\u003e                                                                      ",
+        "",
+        " \u003cb\u003eWhich library should we use for date formatting?\u003c/b\u003e                               ",
+        "",
+        "\u003cfg:accent\u003e\u003cb\u003e❯ 1. date-fns (Recommended)\u003c/b\u003e\u003c/fg\u003e",
+        "     \u003cfg:muted\u003eModular, tree-shakeable functions\u003c/fg\u003e",
+        "  2. Luxon",
+        "     \u003cfg:muted\u003eImmutable wrapper with time zone support\u003c/fg\u003e",
+        "  3. Day.js",
+        "     \u003cfg:muted\u003eTiny Moment-compatible API\u003c/fg\u003e",
+        "  4. Type something.",
+        "",
+        " \u003cfg:dim\u003eNote for this answer: alpha beta\u003c/fg\u003e",
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "",
+        " \u003cfg:dim\u003eEnter to select · ↑/↓ to navigate · n to add notes · Esc to cancel · Ctrl+] to\u003creset\u003e…\u003creset\u003e"
+      ],
+      "hidden": false,
+      "renders": 24,
+      "consumed": false
+    },
+    {
+      "step": 25,
+      "label": "enter",
+      "lines": [
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "",
+        " \u003cbg:selectedBg\u003e Library \u003c/bg\u003e                                                                      ",
+        "",
+        " \u003cb\u003eWhich library should we use for date formatting?\u003c/b\u003e                               ",
+        "",
+        "\u003cfg:accent\u003e\u003cb\u003e❯ 1. date-fns (Recommended) ✔\u003c/b\u003e\u003c/fg\u003e",
+        "     \u003cfg:muted\u003eModular, tree-shakeable functions\u003c/fg\u003e",
+        "  2. Luxon",
+        "     \u003cfg:muted\u003eImmutable wrapper with time zone support\u003c/fg\u003e",
+        "  3. Day.js",
+        "     \u003cfg:muted\u003eTiny Moment-compatible API\u003c/fg\u003e",
+        "  4. Type something.",
+        "",
+        " \u003cfg:dim\u003eNote for this answer: alpha beta\u003c/fg\u003e",
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "",
+        " \u003cfg:dim\u003eEnter to select · ↑/↓ to navigate · n to add notes · Esc to cancel · Ctrl+] to\u003creset\u003e…\u003creset\u003e"
+      ],
+      "hidden": false,
+      "renders": 25,
+      "consumed": false
+    }
+  ],
+  "result": {
+    "answers": [
+      {
+        "answer": "date-fns (Recommended)",
+        "kind": "option",
+        "notes": "alpha beta",
+        "question": "Which library should we use for date formatting?",
+        "questionIndex": 0
+      }
+    ],
+    "cancelled": false
+  },
+  "toolResult": {
+    "content": [
+      {
+        "type": "text",
+        "text": "User has answered your questions: \"Which library should we use for date formatting?\"=\"date-fns (Recommended)\". user notes: alpha beta. You can now continue with the user's answers in mind."
+      }
+    ],
+    "details": {
+      "answers": [
+        {
+          "answer": "date-fns (Recommended)",
+          "kind": "option",
+          "notes": "alpha beta",
+          "question": "Which library should we use for date formatting?",
+          "questionIndex": 0
+        }
+      ],
+      "cancelled": false
+    }
+  },
+  "events": [
+    {
+      "channel": "rpiv:ask-user:prompt",
+      "payload": {
+        "questions": [
+          {
+            "header": "Library",
+            "multiSelect": false,
+            "options": [
+              {
+                "description": "Modular, tree-shakeable functions",
+                "hasPreview": false,
+                "label": "date-fns (Recommended)"
+              },
+              {
+                "description": "Immutable wrapper with time zone support",
+                "hasPreview": false,
+                "label": "Luxon"
+              },
+              {
+                "description": "Tiny Moment-compatible API",
+                "hasPreview": false,
+                "label": "Day.js"
+              }
+            ],
+            "question": "Which library should we use for date formatting?"
+          }
+        ]
+      }
+    },
+    {
+      "channel": "rpiv:ask-user:blocked",
+      "payload": {
+        "active": true
+      }
+    },
+    {
+      "channel": "rpiv:ask-user:blocked",
+      "payload": {
+        "active": false
+      }
+    }
+  ],
+  "notifications": [],
+  "listener": {
+    "registered": true,
+    "removed": true
+  }
 }

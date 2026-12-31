@@ -114,7 +114,7 @@ func TestTaskOutputAndStop(t *testing.T) {
 	tw(t, f, "stops the agent and completes the task", func(t *testing.T) {
 		r, m := boot(t)
 		launch(r)
-		eqv(t, r.must("TaskStop", obj{"task_id": "1"}), "Task #1 stopped successfully")
+		eqv(t, r.must("TaskStop", obj{"task_id": "1"}), "Task #1 stopped")
 		_, stopped, _, _ := m.snapshot()
 		eqv(t, stopped, []string{"agent-1"})
 		eqv(t, contains(r.must("TaskGet", obj{"taskId": "1"}), "Status: completed"), true)
@@ -124,7 +124,7 @@ func TestTaskOutputAndStop(t *testing.T) {
 		// agent ID instead of the resolved task ID, so the task stayed in_progress forever.
 		r, m := boot(t)
 		launch(r)
-		eqv(t, r.must("TaskStop", obj{"task_id": "agent-1"}), "Task #1 stopped successfully")
+		eqv(t, r.must("TaskStop", obj{"task_id": "agent-1"}), "Task #1 stopped")
 		_, stopped, _, _ := m.snapshot()
 		eqv(t, stopped, []string{"agent-1"})
 		eqv(t, contains(r.must("TaskGet", obj{"taskId": "1"}), "Status: completed"), true)
@@ -132,7 +132,7 @@ func TestTaskOutputAndStop(t *testing.T) {
 	tw(t, f, "completes the task when stopped by a unique agent ID prefix", func(t *testing.T) {
 		r, m := boot(t)
 		launch(r)
-		eqv(t, r.must("TaskStop", obj{"task_id": "agent-"}), "Task #1 stopped successfully")
+		eqv(t, r.must("TaskStop", obj{"task_id": "agent-"}), "Task #1 stopped")
 		_, stopped, _, _ := m.snapshot()
 		eqv(t, stopped, []string{"agent-1"})
 		eqv(t, contains(r.must("TaskGet", obj{"taskId": "1"}), "Status: completed"), true)
@@ -140,7 +140,7 @@ func TestTaskOutputAndStop(t *testing.T) {
 	tw(t, f, "accepts the deprecated shell_id parameter", func(t *testing.T) {
 		r, m := boot(t)
 		launch(r)
-		eqv(t, r.must("TaskStop", obj{"shell_id": "1"}), "Task #1 stopped successfully")
+		eqv(t, r.must("TaskStop", obj{"shell_id": "1"}), "Task #1 stopped")
 		_, stopped, _, _ := m.snapshot()
 		eqv(t, stopped, []string{"agent-1"})
 	})

@@ -20,9 +20,11 @@ import (
 )
 
 // RPC timeouts of the subagents integration. upstream: index.ts spawnSubagent (30 s) and stopSubagent (10 s).
+// lateReplyWindow is how long a timed-out spawn keeps listening for a late reply. upstream: LATE_REPLY_WINDOW_MS.
 var (
-	spawnTimeout = 30 * time.Second
-	stopTimeout  = 10 * time.Second
+	spawnTimeout    = 30 * time.Second
+	stopTimeout     = 10 * time.Second
+	lateReplyWindow = 5 * time.Minute
 )
 
 const (
@@ -247,6 +249,8 @@ type app struct {
 	agentsReattached    bool
 	watchingWidth       bool
 	gate                orderGate
+	// ctxForLateStop is the latest context, used to stop an agent whose spawn reply arrives after its timeout.
+	ctxForLateStop sdk.Context
 }
 
 func newApp(e *sdk.Extension) *app {
@@ -334,6 +338,7 @@ func (u ctxUI) columns() int {
 func (a *app) touch(ctx sdk.Context) {
 	c := ctx
 	a.latest = &c
+	a.ctxForLateStop = ctx
 	a.widget.setUI(ctxUI{ctx})
 	if !a.watchingWidth && ctx.HasUI() {
 		a.watchingWidth = true
@@ -356,24 +361,96 @@ type rpcReply struct {
 	err  string
 }
 
+// rpcTimeoutError reports that an RPC call's reply did not arrive in time (upstream's err.timeout).
+type rpcTimeoutError struct{ channel string }
+
+func (e *rpcTimeoutError) Error() string { return e.channel + " timeout" }
+
+// isTimeoutError reports whether err is an RPC timeout (upstream: err.timeout).
+func isTimeoutError(err error) bool {
+	var te *rpcTimeoutError
+	return errors.As(err, &te)
+}
+
 // rpcCall emits a request on a channel and waits for its scoped reply: `<channel>:reply:<requestId>` carries
-// {success, data|error}. The app lock is released while it waits. upstream: index.ts:101-123.
-func (a *app) rpcCall(ctx sdk.Context, channel string, params map[string]any, timeout time.Duration) (any, error) {
+// {success, data|error}. The app lock is released while it waits. With onLate, a timeout still returns an
+// error, but a success reply arriving within lateReplyWindow is handed to onLate instead of being dropped.
+// upstream: index.ts:101-123.
+func (a *app) rpcCall(ctx sdk.Context, channel string, params map[string]any, timeout time.Duration, onLate func(data any)) (any, error) {
 	requestID := newRequestID()
 	debug("rpc:send "+channel, requestID)
-	replies := make(chan rpcReply, 1)
+	type outcome struct {
+		reply rpcReply
+		err   error
+	}
+	outcomeC := make(chan outcome, 1)
+	var (
+		mu        sync.Mutex
+		timedOut  bool
+		settled   bool
+		unsubFn   func()
+		timer     *time.Timer
+		lateTimer *time.Timer
+	)
+	// stopTimers and takeUnsub are called with mu held; the returned unsubscribe runs after unlocking.
+	stopTimers := func() {
+		if timer != nil {
+			timer.Stop()
+		}
+		if lateTimer != nil {
+			lateTimer.Stop()
+		}
+	}
+	takeUnsub := func() func() {
+		u := unsubFn
+		unsubFn = nil
+		return u
+	}
+	parseReply := func(raw any) rpcReply {
+		r := rpcReply{}
+		if m, ok := raw.(map[string]any); ok {
+			r.ok, _ = m["success"].(bool)
+			r.data = m["data"]
+			r.err, _ = m["error"].(string)
+		}
+		return r
+	}
 	var result any
 	var err error
+	apply := func(o outcome) {
+		if o.err != nil {
+			err = o.err
+		} else if o.reply.ok {
+			result = o.reply.data
+		} else {
+			err = errors.New(o.reply.err)
+		}
+	}
 	a.unlocked(func() {
 		unsub, onErr := ctx.Events().On(channel+":reply:"+requestID, func(_ sdk.Context, raw any) error {
-			r := rpcReply{}
-			if m, ok := raw.(map[string]any); ok {
-				r.ok, _ = m["success"].(bool)
-				r.data = m["data"]
-				r.err, _ = m["error"].(string)
+			r := parseReply(raw)
+			mu.Lock()
+			if settled {
+				mu.Unlock()
+				return nil
+			}
+			settled = true
+			late := timedOut
+			stopTimers()
+			u := takeUnsub()
+			mu.Unlock()
+			if u != nil {
+				u()
+			}
+			debug("rpc:reply "+channel, requestID)
+			if late {
+				if r.ok && onLate != nil {
+					onLate(r.data)
+				}
+				return nil
 			}
 			select {
-			case replies <- r:
+			case outcomeC <- outcome{reply: r}:
 			default:
 			}
 			return nil
@@ -382,38 +459,101 @@ func (a *app) rpcCall(ctx sdk.Context, channel string, params map[string]any, ti
 			err = onErr
 			return
 		}
-		defer unsub()
+		mu.Lock()
+		unsubFn = unsub
+		mu.Unlock()
 		payload := map[string]any{"requestId": requestID}
 		for k, v := range params {
 			payload[k] = v
 		}
 		if emitErr := ctx.Events().Emit(channel, payload); emitErr != nil {
+			mu.Lock()
+			settled = true
+			u := takeUnsub()
+			mu.Unlock()
+			if u != nil {
+				u()
+			}
 			err = emitErr
 			return
 		}
 		debug("rpc:emitted "+channel, requestID)
-		timer := time.NewTimer(timeout)
-		defer timer.Stop()
+		mu.Lock()
+		if !settled {
+			timer = time.AfterFunc(timeout, func() {
+				mu.Lock()
+				if settled {
+					mu.Unlock()
+					return
+				}
+				debug("rpc:timeout "+channel, requestID)
+				var u func()
+				if onLate != nil {
+					timedOut = true
+					// Only cleans up a listener — it must not keep a run alive (upstream: .unref()).
+					lateTimer = time.AfterFunc(lateReplyWindow, func() {
+						mu.Lock()
+						if settled {
+							mu.Unlock()
+							return
+						}
+						settled = true
+						stop := takeUnsub()
+						mu.Unlock()
+						if stop != nil {
+							stop()
+						}
+					})
+				} else {
+					settled = true
+					u = takeUnsub()
+				}
+				mu.Unlock()
+				if u != nil {
+					u()
+				}
+				outcomeC <- outcome{err: &rpcTimeoutError{channel: channel}}
+			})
+		}
+		mu.Unlock()
 		select {
-		case r := <-replies:
-			if r.ok {
-				result = r.data
-			} else {
-				err = errors.New(r.err)
-			}
-		case <-timer.C:
-			debug("rpc:timeout "+channel, requestID)
-			err = errors.New(channel + " timeout")
+		case o := <-outcomeC:
+			apply(o)
 		case <-ctx.Done():
-			err = ctx.Err()
+			mu.Lock()
+			if !settled {
+				settled = true
+				stopTimers()
+				u := takeUnsub()
+				mu.Unlock()
+				if u != nil {
+					u()
+				}
+				err = ctx.Err()
+			} else {
+				mu.Unlock()
+				apply(<-outcomeC)
+			}
 		}
 	})
 	return result, err
 }
 
-// spawnSubagent spawns a subagent through the bus (needs @tintinweb/pi-subagents). upstream: index.ts:126-131.
-func (a *app) spawnSubagent(ctx sdk.Context, agentType, prompt string, options map[string]any) (string, error) {
-	data, err := a.rpcCall(ctx, "subagents:rpc:spawn", map[string]any{"type": agentType, "prompt": prompt, "options": options}, spawnTimeout)
+// spawnSubagent spawns a subagent through the bus (needs @tintinweb/pi-subagents). With onLateSpawn, a
+// spawn reply arriving within lateReplyWindow of a timeout is handed the new agent ID. upstream: index.ts:126-131.
+func (a *app) spawnSubagent(ctx sdk.Context, agentType, prompt string, options map[string]any, onLateSpawn func(agentID string)) (string, error) {
+	var onLate func(any)
+	if onLateSpawn != nil {
+		onLate = func(data any) {
+			debug("spawn:late")
+			if m, ok := data.(map[string]any); ok {
+				if id, _ := m["id"].(string); id != "" {
+					onLateSpawn(id)
+				}
+			}
+		}
+	}
+	data, err := a.rpcCall(ctx, "subagents:rpc:spawn", map[string]any{"type": agentType, "prompt": prompt, "options": options}, spawnTimeout, onLate)
 	if err != nil {
 		return "", err
 	}
@@ -423,9 +563,42 @@ func (a *app) spawnSubagent(ctx sdk.Context, agentType, prompt string, options m
 	return id, nil
 }
 
-// stopSubagent stops a subagent; a failure is ignored. upstream: index.ts:134-136.
-func (a *app) stopSubagent(ctx sdk.Context, agentID string) {
-	_, _ = a.rpcCall(ctx, "subagents:rpc:stop", map[string]any{"agentId": agentID}, stopTimeout)
+// bindAgent records a spawned agent against its task so lifecycle events, TaskStop and TaskOutput find it.
+func (a *app) bindAgent(taskID, agentID string) {
+	a.agents.set(agentID, taskID)
+	t := a.store.get(taskID)
+	var base map[string]any
+	if t != nil {
+		base = t.Metadata
+	}
+	a.store.update(taskID, updateFields{Owner: strPtr(agentID), Metadata: withMeta(base, "agentId", agentID)})
+	a.widget.setActiveTask(taskID, true)
+}
+
+// adoptLateAgent links a spawn reply that arrived after its timeout when the task is still waiting for it,
+// otherwise stops the agent: the task was reset or deleted, a retry may already have started a replacement,
+// or the session switched to a store whose task IDs restart at 1 and would point at an unrelated task.
+func (a *app) adoptLateAgent(spawnStore *taskStore, taskID, agentID string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var t *task
+	if a.store == spawnStore {
+		t = a.store.get(taskID)
+	}
+	if t != nil && t.Status == statusInProgress && strField(t.Metadata, "agentId") == "" {
+		a.bindAgent(taskID, agentID)
+		a.widget.update()
+		return
+	}
+	ctx := a.ctxForLateStop
+	a.stopSubagent(ctx, agentID)
+}
+
+// stopSubagent stops a subagent and reports whether the stop was confirmed; a failure or timeout is not
+// confirmed. upstream: index.ts:134-140.
+func (a *app) stopSubagent(ctx sdk.Context, agentID string) bool {
+	_, err := a.rpcCall(ctx, "subagents:rpc:stop", map[string]any{"agentId": agentID}, stopTimeout, nil)
+	return err == nil
 }
 
 // consumeSubagentResult tells pi-subagents its result has been handed to the model, which suppresses the
@@ -569,6 +742,7 @@ func (a *app) onSubagentCompleted(ctx sdk.Context, raw any) error {
 		}
 		for _, next := range unblocked {
 			a.store.update(next.ID, updateFields{Status: strPtr(statusInProgress)})
+			spawnStore := a.store
 			prompt := a.buildTaskPrompt(next, a.cascade.additionalContext)
 			options := map[string]any{"description": next.Subject, "isBackground": true, "maxTurns": a.cascade.maxTurns}
 			if a.cascade.maxTurns == nil {
@@ -578,14 +752,17 @@ func (a *app) onSubagentCompleted(ctx sdk.Context, raw any) error {
 				options["model"] = a.cascade.model
 			}
 			agentType, _ := next.Metadata["agentType"].(string)
-			agentID, err := a.spawnSubagent(ctx, agentType, prompt, options)
+			agentID, err := a.spawnSubagent(ctx, agentType, prompt, options, func(lateID string) {
+				a.adoptLateAgent(spawnStore, next.ID, lateID)
+			})
 			if err != nil {
-				a.store.update(next.ID, updateFields{Status: strPtr(statusPending), Metadata: withMeta(next.Metadata, "result", nil, "lastError", err.Error())})
+				// A timeout does not prove the agent never started: stay in_progress and let a late reply link it.
+				if !isTimeoutError(err) {
+					a.store.update(next.ID, updateFields{Status: strPtr(statusPending), Metadata: withMeta(next.Metadata, "result", nil, "lastError", err.Error())})
+				}
 				continue
 			}
-			a.agents.set(agentID, next.ID)
-			a.store.update(next.ID, updateFields{Owner: strPtr(agentID), Metadata: withMeta(next.Metadata, "agentId", agentID)})
-			a.widget.setActiveTask(next.ID, true)
+			a.bindAgent(next.ID, agentID)
 		}
 	}
 	a.autoClear.trackCompletion(t.ID, a.cadence.CurrentTurn)
@@ -891,6 +1068,16 @@ func (a *app) onBeforeAgentStart(ctx sdk.Context, _ map[string]any) (any, error)
 	return nil, nil
 }
 
+// onSessionShutdown stops the widget's spinner timer: a live ticker keeps the host process busy, so a
+// non-interactive run never exits while a task is in progress. new/resume/fork re-run session_start, whose
+// update() restarts it when a task is still active. upstream: index.ts:642-648.
+func (a *app) onSessionShutdown(_ sdk.Context, _ map[string]any) (any, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.widget.dispose()
+	return nil, nil
+}
+
 // onToolExecutionStart keeps the latest context fresh on every tool execution.
 func (a *app) onToolExecutionStart(ctx sdk.Context, _ map[string]any) (any, error) {
 	a.mu.Lock()
@@ -922,6 +1109,7 @@ func (a *app) register(e *sdk.Extension) {
 	e.OnEvent(sdk.EventToolResult, a.onToolResult)
 	e.OnEvent(sdk.EventContext, a.onContext)
 	e.OnEvent(sdk.EventSessionStart, a.onSessionStart)
+	e.OnEvent(sdk.EventSessionShutdown, a.onSessionShutdown)
 	e.OnEvent(sdk.EventBeforeAgentStart, a.onBeforeAgentStart)
 	e.OnEvent(sdk.EventToolExecutionStart, a.onToolExecutionStart)
 	a.registerTools(e)

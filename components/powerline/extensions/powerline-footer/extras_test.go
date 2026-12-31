@@ -1,6 +1,7 @@
 package powerline_footer
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -93,12 +94,12 @@ func TestGitPollingModes(t *testing.T) {
 	makeRepo(t, dir, jo(t, `{"branch":"main","staged":1,"unstaged":1,"untracked":1}`))
 	invalidateGitStatus()
 	invalidateGitBranch()
-	full := getGitStatus(nil, "full", dir)
+	full := getGitStatus(nil, "full", dir, nil)
 	eq(t, [3]int{full.Staged, full.Unstaged, full.Untracked}, [3]int{1, 1, 1}, "full")
-	branchOnly := getGitStatus(nil, "branch", dir)
+	branchOnly := getGitStatus(nil, "branch", dir, nil)
 	eq(t, [3]int{branchOnly.Staged, branchOnly.Unstaged, branchOnly.Untracked}, [3]int{0, 0, 0}, "branch mode has no counts")
 	eq(t, sv(branchOnly.Branch), "main", "branch mode reads the branch")
-	off := getGitStatus(s("given"), "off", dir)
+	off := getGitStatus(s("given"), "off", dir, nil)
 	eq(t, sv(off.Branch), "given", "off mode uses the provider only")
 }
 
@@ -169,4 +170,142 @@ func TestGitIsNotRunWhenTheSegmentIsAbsent(t *testing.T) {
 	if _, err := os.Stat(log); err == nil {
 		t.Errorf("git was spawned although no git segment is on the bar")
 	}
+}
+
+func layoutRig(t *testing.T, settings string, statuses []statusEntry) (*powerline, *scriptedHost) {
+	t.Helper()
+	home, cwd := t.TempDir(), t.TempDir()
+	agent := filepath.Join(home, "agent")
+	if err := os.MkdirAll(agent, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agent, "settings.json"), []byte(settings), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	setenv(t, "HOME", &home)
+	setenv(t, "USERPROFILE", nil)
+	setenv(t, "PI_CODING_AGENT_DIR", &agent)
+	setenv(t, "POWERLINE_NERD_FONTS", s("0"))
+	oldClock := clock
+	clock = func() int64 { return 1767000000000 }
+	t.Cleanup(func() { clock = oldClock })
+	h := &scriptedHost{
+		st: jo(t, `{}`), cwd: cwd, thinking: "off", theme: plainTheme{}, statuses: statuses,
+		model:  &modelInfo{ID: "claude-sonnet-4-5", Name: "Claude Sonnet 4.5", Provider: "anthropic", Reasoning: true, ContextWindow: 200000},
+		branch: &fakeBranch{},
+	}
+	p := newPowerline(h)
+	p.sessionStart("startup")
+	return p, h
+}
+
+func plainLines(rows []string) []string {
+	out := make([]string, len(rows))
+	for i, row := range rows {
+		out[i] = stripAnsi(row)
+	}
+	return out
+}
+
+func TestSecondaryOverflowWrapAndDrop(t *testing.T) {
+	statuses := []statusEntry{{"alpha", "alpha-one"}, {"wide", "this-status-is-far-too-wide"}, {"bravo", "bravo-two"}, {"charlie", "charlie-3"}}
+	settings := `{"powerline":{"welcome":false,"layout":{"left":["model"],"right":[],"secondary":["custom:alpha","custom:wide","custom:bravo","custom:charlie"]},"customItems":[{"id":"alpha"},{"id":"wide"},{"id":"bravo"},{"id":"charlie"}]}}`
+	visible := func(rows []string) []string {
+		out := make([]string, len(rows))
+		for i, row := range rows {
+			out[i] = strings.TrimSpace(stripAnsi(row))
+		}
+		return out
+	}
+	p, _ := layoutRig(t, settings, statuses)
+	eq(t, visible(p.renderFooter(16)), []string{"alpha-one"}, "drop default")
+	p2, _ := layoutRig(t, strings.Replace(settings, `"welcome":false`, `"welcome":false,"secondaryOverflow":"drop"`, 1), statuses)
+	eq(t, visible(p2.renderFooter(16)), []string{"alpha-one"}, "explicit drop")
+	p3, _ := layoutRig(t, strings.Replace(settings, `"welcome":false`, `"welcome":false,"secondaryOverflow":"wrap"`, 1), statuses)
+	eq(t, visible(p3.renderFooter(16)), []string{"alpha-one", "bravo-two", "charlie-3"}, "wrap skips the too-wide segment")
+	eq(t, len(p3.renderFooter(200)), 0, "no overflow renders no footer rows")
+}
+
+func TestOuterPaddingAppliesToPrimaryAndWrappedRows(t *testing.T) {
+	statuses := []statusEntry{{"a", "\x1b[31m界e\u0301\x1b[0m"}, {"b", "bbb"}, {"c", "ccc"}}
+	template := func(padding string) string {
+		pad := ""
+		if padding != "" {
+			pad = `"padding":` + padding + `,`
+		}
+		return `{"powerline":{"welcome":false,` + pad + `"secondaryOverflow":"wrap","separator":"pipe","layout":{"left":["custom:a"],"right":["custom:b"],"secondary":["custom:c"]},"customItems":[{"id":"a","selfColorize":true},{"id":"b","selfColorize":true},{"id":"c","selfColorize":true}]}}`
+	}
+	render := func(t *testing.T, padding string) (primary, secondary [][]string) {
+		p, _ := layoutRig(t, template(padding), statuses)
+		for width := 0; width <= 40; width++ {
+			primary = append(primary, plainLines(p.renderTop(width)))
+			secondary = append(secondary, plainLines(p.renderFooter(width)))
+		}
+		return
+	}
+	defaultsPrimary, _ := render(t, "")
+	explicitPrimary, _ := render(t, "1")
+	eq(t, explicitPrimary, defaultsPrimary, "explicit one preserves default bytes and layout")
+	eq(t, defaultsPrimary[40], []string{" 界e\u0301 | bbb | ccc "}, "default primary at full width")
+	for _, padding := range []int{0, 2, 8} {
+		primary, secondary := render(t, fmt.Sprintf("%d", padding))
+		pad := strings.Repeat(" ", padding)
+		for width := range primary {
+			for _, row := range append(append([]string{}, primary[width]...), secondary[width]...) {
+				if visibleWidth(row) > width {
+					t.Errorf("padding %d width %d: row %q exceeds the width", padding, width, row)
+				}
+				text := row
+				if len(text)-len(strings.TrimLeft(text, " ")) != padding || len(text)-len(strings.TrimRight(text, " ")) != padding {
+					t.Errorf("padding %d width %d: row %q has the wrong outer padding", padding, width, row)
+				}
+			}
+		}
+		exact := 3 + 2*padding
+		eq(t, primary[exact], []string{pad + "界e\u0301" + pad}, "exact primary")
+		eq(t, secondary[exact], []string{pad + "bbb" + pad, pad + "ccc" + pad}, "exact secondary")
+		eq(t, len(primary[2+2*padding])+len(secondary[2+2*padding]), 0, "nothing fits")
+		if padding == 0 {
+			eq(t, primary[9], []string{"界e\u0301 | bbb"}, "zero padding recovers both edge cells")
+			eq(t, defaultsPrimary[9], []string{" 界e\u0301 "}, "default at width 9")
+		}
+	}
+}
+
+func TestInvalidLayoutSettingsWarnInOrder(t *testing.T) {
+	settings := `{"powerline":{"welcome":false,"placement":"sideways","secondaryOverflow":"scroll","workingIndicatorPlacement":"below"}}`
+	_, h := layoutRig(t, settings, nil)
+	eq(t, h.notes, [][2]string{
+		{"warning", "Ignoring invalid powerline placement: \"sideways\""},
+		{"warning", "Ignoring invalid powerline secondaryOverflow: \"scroll\""},
+		{"warning", "Ignoring invalid powerline workingIndicatorPlacement: \"below\""},
+	}, "warnings")
+}
+
+func TestSessionStartCleansPreviousState(t *testing.T) {
+	home, cwd := t.TempDir(), t.TempDir()
+	agent := filepath.Join(home, "agent")
+	os.MkdirAll(agent, 0o755)
+	os.WriteFile(filepath.Join(agent, "settings.json"), []byte(`{"powerline":{"welcome":false}}`), 0o644)
+	setenv(t, "HOME", &home)
+	setenv(t, "USERPROFILE", nil)
+	setenv(t, "PI_CODING_AGENT_DIR", &agent)
+	setenv(t, "POWERLINE_NERD_FONTS", s("0"))
+	fb := &fakeBranch{leaf: "same", branch: []map[string]any{assistantEvent(makeUsage(10, 5), "stop")}}
+	h := &scriptedHost{st: jo(t, `{}`), cwd: cwd, thinking: "off", theme: plainTheme{}, branch: fb}
+	p := newPowerline(h)
+	p.sessionStart("startup")
+	p.refresh()
+	eq(t, p.base.Usage.Input, 10.0, "first session")
+	// Same leaf and same provider, new branch contents: only clearing session state picks the new session up.
+	fb.branch = []map[string]any{assistantEvent(makeUsage(20, 7), "stop")}
+	p.isStreaming, p.liveUsage, p.compacting, p.currentThinking = true, map[string]any{"input": 1.0}, true, "high"
+	p.sessionStart("new")
+	eq(t, p.isStreaming || p.liveUsage != nil || p.compacting, false, "streaming state cleared")
+	eq(t, p.currentThinking, "off", "thinking re-read for the new session")
+	eq(t, p.frame.Load() == nil, true, "published frame cleared")
+	p.refresh()
+	eq(t, p.base.Usage.Input, 20.0, "new session totals")
+	p.cleanSessionState()
+	eq(t, p.base == nil && p.frame.Load() == nil && p.currentThinking == nil, true, "frame, snapshot and thinking cleared")
 }

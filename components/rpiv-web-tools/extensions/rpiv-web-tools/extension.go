@@ -1,17 +1,16 @@
-// Package rpiv_web_tools is a Go port of @juicesharp/rpiv-web-tools 2.12.0 (rpiv-mono packages/rpiv-web-tools):
+// Package rpiv_web_tools is a Go port of @juicesharp/rpiv-web-tools 2.16.0 (rpiv-mono packages/rpiv-web-tools):
 // the web_search and web_fetch tools over ten pluggable backends and the /web-tools command. It starts no
 // process and makes no network call until a tool runs.
 package rpiv_web_tools
 
 import (
 	"fmt"
-	"strings"
 
 	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
-func searchSchema() sdk.Schema {
-	names := knownProviderNames()
+func searchSchema(cfg webToolsConfig) sdk.Schema {
+	names, activeName, activeSource := visibleProviderNames(cfg)
 	anyOf := make([]any, len(names))
 	for i, n := range names {
 		anyOf[i] = map[string]any{"const": n, "type": "string"}
@@ -22,9 +21,7 @@ func searchSchema() sdk.Schema {
 			"query": map[string]any{"type": "string", "description": "The search query. Be specific and use natural language."},
 			"max_results": map[string]any{"type": "number", "default": defaultSearchResults, "minimum": minSearchResults, "maximum": maxSearchResults,
 				"description": fmt.Sprintf("Maximum number of results to return (%d-%d). Default: %d.", minSearchResults, maxSearchResults, defaultSearchResults)},
-			"provider": map[string]any{"anyOf": anyOf, "description": "Search provider to use for this call only, overriding the active provider set via /web-tools. " +
-				fmt.Sprintf("Valid values: %s. ", strings.Join(names, ", ")) +
-				"Omit to use the configured active provider. The named provider must have its API key/URL configured (via env var or /web-tools) or the call throws — there is no silent fallback."},
+			"provider": map[string]any{"anyOf": anyOf, "description": providerSelectionDescription(names, activeName, activeSource)},
 		},
 		"required": []any{"query"},
 	}
@@ -47,18 +44,16 @@ func partial(ctx sdk.Context) func(text string, details any) {
 	}
 }
 
-// Extension returns the web tools extension. The tool guidance is read from the config at load, as the original
-// does at registration.
-func Extension() *sdk.Extension {
-	e := sdk.New("rpiv-web-tools")
-	cfg := readConfig()
+// webSearchToolDefinition is web_search as registered from the current config (its provider enum and
+// default line track the configured providers; the guidance is read at registration).
+func webSearchToolDefinition(cfg webToolsConfig) sdk.ToolDefinition {
 	snippet, guidelines := guidanceFor(cfg, "web_search", defaultWebSearchSnippet, defaultWebSearchGuidelines)
-	e.RegisterTool(sdk.ToolDefinition{
+	return sdk.ToolDefinition{
 		Name: "web_search", Label: "Web Search",
 		Description:      "Search the web for information. Returns a list of results with titles, URLs, and snippets. Use when you need current information not in your training data.",
 		PromptSnippet:    snippet,
 		PromptGuidelines: guidelines,
-		Parameters:       searchSchema(),
+		Parameters:       searchSchema(cfg),
 		Execute: func(ctx sdk.Context, p map[string]any) (any, error) {
 			query, _ := p["query"].(string)
 			var maxResults *float64
@@ -77,7 +72,15 @@ func Extension() *sdk.Extension {
 		},
 		RenderCall:   renderSearchCall,
 		RenderResult: renderSearchResult,
-	})
+	}
+}
+
+// Extension returns the web tools extension. The tool guidance is read from the config at load, as the original
+// does at registration.
+func Extension() *sdk.Extension {
+	e := sdk.New("rpiv-web-tools")
+	cfg := readConfig()
+	e.RegisterTool(webSearchToolDefinition(cfg))
 	fsnippet, fguidelines := guidanceFor(cfg, "web_fetch", defaultWebFetchSnippet, defaultWebFetchGuidelines)
 	e.RegisterTool(sdk.ToolDefinition{
 		Name: "web_fetch", Label: "Web Fetch",

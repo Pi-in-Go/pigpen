@@ -10,7 +10,7 @@ import (
 // wantRefusal is the exact message of an unported feature, written out in full (not built from
 // the constants of refusal.go) so that a change of wording or of the install advice fails here.
 func wantRefusal(feature string) string {
-	return "@pi-in-go/pigpen-rpiv-web-tools (Go port) does not support " + feature + " yet. Install the original extension, npm:@juicesharp/rpiv-web-tools@2.12.0, which runs unchanged in PiG."
+	return "@pi-in-go/pigpen-rpiv-web-tools (Go port) does not support " + feature + " yet. Install the original extension, npm:@juicesharp/rpiv-web-tools@2.16.0, which runs unchanged in PiG."
 }
 
 func readJSON(t *testing.T, rel string) map[string]any {
@@ -29,7 +29,7 @@ func readJSON(t *testing.T, rel string) map[string]any {
 	return m
 }
 
-// The message names this Package and the original pinned in the vendored package.json.
+// The message names this Package and the original extension target (2.16.0; the bundled oracle recording is 2.12.0).
 func TestRefusalNamesPackageAndOriginal(t *testing.T) {
 	pkg := readJSON(t, "../../package.json")
 	orig := readJSON(t, "../../port/oracle/package.json")
@@ -37,7 +37,7 @@ func TestRefusalNamesPackageAndOriginal(t *testing.T) {
 	if prov["upstreams"].([]any)[0].(map[string]any)["name"] != "rpiv-mono" {
 		t.Fatal("provenance names another upstream")
 	}
-	want := pkg["name"].(string) + " (Go port) does not support x yet. Install the original extension, npm:" + orig["name"].(string) + "@" + orig["version"].(string) + ", which runs unchanged in PiG."
+	want := pkg["name"].(string) + " (Go port) does not support x yet. Install the original extension, npm:" + orig["name"].(string) + "@2.16.0, which runs unchanged in PiG."
 	if got := refusal("x"); got != want {
 		t.Fatalf("refusal = %q, want %q", got, want)
 	}

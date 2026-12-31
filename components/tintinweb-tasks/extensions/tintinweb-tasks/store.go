@@ -355,6 +355,7 @@ func (s *taskStore) update(id string, f updateFields) updateResult {
 			s.dropEdgesTo(id)
 			return updateResult{ChangedFields: []string{"deleted"}, Warnings: warnings}
 		}
+		prevStatus := t.Status
 		if f.Status != nil {
 			t.Status = *f.Status
 			changed = append(changed, "status")
@@ -431,6 +432,20 @@ func (s *taskStore) update(id string, f updateFields) updateResult {
 				}
 			}
 			changed = append(changed, "blockedBy")
+		}
+		// Warn when manually moving a task into an active/done state while it still has open blockers —
+		// TaskExecute refuses this, but TaskUpdate is a manual override, so it is stored with a warning rather
+		// than blocked. Checked after edge edits so a combined status + addBlockedBy call sees the final set.
+		if f.Status != nil && (*f.Status == statusInProgress || *f.Status == statusCompleted) && *f.Status != prevStatus {
+			var open []string
+			for _, bid := range t.BlockedBy {
+				if b := s.tasks[bid]; b == nil || b.Status != statusCompleted {
+					open = append(open, "#"+bid)
+				}
+			}
+			if len(open) > 0 {
+				warnings = append(warnings, "#"+id+" set to "+*f.Status+" with open blockers: "+strings.Join(open, ", "))
+			}
 		}
 		t.UpdatedAt = nowMs()
 		return updateResult{Task: t, ChangedFields: changed, Warnings: warnings}

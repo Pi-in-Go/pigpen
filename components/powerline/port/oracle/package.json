@@ -1,6 +1,6 @@
 {
   "name": "pi-powerline-footer",
-  "version": "0.19.1",
+  "version": "0.22.0",
   "description": "Powerline-style status bar extension for pi coding agent",
   "type": "module",
   "files": [
@@ -35,9 +35,9 @@
     "@earendil-works/pi-tui": ">=0.81.0"
   },
   "devDependencies": {
-    "@earendil-works/pi-ai": "^0.84.4",
-    "@earendil-works/pi-coding-agent": "^0.84.4",
-    "@earendil-works/pi-tui": "^0.84.4",
+    "@earendil-works/pi-ai": "^0.85.0",
+    "@earendil-works/pi-coding-agent": "^0.85.0",
+    "@earendil-works/pi-tui": "^0.85.0",
     "@types/node": "24.13.3",
     "typescript": "5.9.3"
   },

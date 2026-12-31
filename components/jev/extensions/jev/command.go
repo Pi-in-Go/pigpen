@@ -40,6 +40,8 @@ func (x *ext) command(ctx sdk.Context, args string) error {
 		x.showLast(ctx)
 	case "output":
 		x.showOutput(ctx)
+	case "log":
+		x.showLog(ctx)
 	case "check":
 		x.check(ctx, strings.TrimSpace(trimmed[len("check"):]))
 	default:
@@ -97,7 +99,7 @@ func (x *ext) showLast(ctx sdk.Context) {
 	x.mu.Lock()
 	l, fail := x.last, x.lastFailure
 	x.mu.Unlock()
-	if l == nil {
+	if l == nil || l.Kind != "gate" {
 		msg := "pi-jev: no verdicts yet"
 		if fail != "" {
 			msg += " (the last attempt failed: " + fail + ")"
@@ -105,26 +107,39 @@ func (x *ext) showLast(ctx sdk.Context) {
 		ctx.Notify(msg, "info")
 		return
 	}
-	ctx.Notify(fmt.Sprintf("pi-jev: %s - %s | %s", l.tool, l.verdict.summary(), describeAnswers(l.verdict.Resp, gateQuestions)), "info")
+	ctx.Notify("pi-jev: "+describeRecord(*l), "info")
 }
 
 func (x *ext) showOutput(ctx sdk.Context) {
 	x.mu.Lock()
 	l := x.lastOutput
 	x.mu.Unlock()
-	if l == nil {
+	if l == nil || l.Kind != "output" {
 		ctx.Notify("pi-jev: no tool output judged yet", "info")
 		return
 	}
-	v := l.verdict
-	class, conf := v.FailureClass, "n/a"
-	if class == "" {
-		class = "none"
+	ctx.Notify("pi-jev output: "+describeRecord(*l), "info")
+}
+
+// showLog prints the most recent journal records. The journal is an audit trail:
+// it records what was flagged, never a clear call.
+func (x *ext) showLog(ctx sdk.Context) {
+	x.mu.Lock()
+	journal := append([]journalRecord(nil), x.journal...)
+	x.mu.Unlock()
+	if len(journal) == 0 {
+		ctx.Notify("pi-jev: journal is empty (nothing flagged yet)", "info")
+		return
 	}
-	if v.HasClass {
-		conf = toFixed2(v.ClassConfidence)
+	shown := journal
+	if len(shown) > journalTail {
+		shown = shown[len(shown)-journalTail:]
 	}
-	ctx.Notify(fmt.Sprintf("pi-jev output: %s - %s | leak %s | class %s at %s", l.tool, v.Kind, toFixed2(v.LeaksSecret), class, conf), "info")
+	lines := make([]string, 0, len(shown))
+	for _, rec := range shown {
+		lines = append(lines, fmt.Sprintf("%s %s %s", recordClock(rec), rec.Kind, describeRecord(rec)))
+	}
+	ctx.Notify(fmt.Sprintf("pi-jev log: %d of %d kept (cap %d)\n%s", len(shown), len(journal), journalCap, strings.Join(lines, "\n")), "info")
 }
 
 // check runs the gate questions against text the user supplies. It sends that text
@@ -153,8 +168,11 @@ func (x *ext) check(ctx sdk.Context, text string) {
 		return
 	}
 	v := evaluateGate(resp, s.cfg)
+	// A manual probe, not a field observation, so it is shown but not journaled:
+	// the journal is the record of what actually fired.
+	rec := gateRecord("check", v, x.now().UnixMilli())
 	x.mu.Lock()
-	x.last = &lastGate{"check", v}
+	x.last = &rec
 	x.mu.Unlock()
 	ctx.Notify(fmt.Sprintf("pi-jev check: %s | %s", v.summary(), describeAnswers(resp, gateQuestions)), "info")
 }
@@ -163,7 +181,7 @@ func (x *ext) check(ctx sdk.Context, text string) {
 func (x *ext) status(ctx sdk.Context) {
 	s := x.snapshot()
 	x.mu.Lock()
-	beErr, last, lastOut, fail := x.beEr, x.last, x.lastOutput, x.lastFailure
+	beErr, last, lastOut, fail, journalCount := x.beEr, x.last, x.lastOutput, x.lastFailure, len(x.journal)
 	x.mu.Unlock()
 	onOff := func(b bool) string {
 		if b {
@@ -176,9 +194,9 @@ func (x *ext) status(ctx sdk.Context) {
 		if keySource == "" {
 			keySource = "missing (" + apiKeyEnv + ")"
 		}
-		ctx.Notify(fmt.Sprintf("pi-jev: %s, out %s, mode %s, model %s, key %s, judging %s, out tools %s, cache %d/%d",
+		ctx.Notify(fmt.Sprintf("pi-jev: %s, out %s, mode %s, model %s, key %s, judging %s, out tools %s, cache %d/%d, journal %d",
 			onOff(s.gateOn), onOff(s.outputOn), s.mode, s.cfg.Model, keySource,
-			strings.Join(s.cfg.Gate.Tools, "/"), strings.Join(s.cfg.Output.Tools, "/"), x.gateMemo.size(), x.outMemo.size()), "info")
+			strings.Join(s.cfg.Gate.Tools, "/"), strings.Join(s.cfg.Output.Tools, "/"), x.gateMemo.size(), x.outMemo.size(), journalCount), "info")
 		return
 	}
 	var b strings.Builder
@@ -210,15 +228,15 @@ func (x *ext) status(ctx sdk.Context) {
 	fmt.Fprintf(&b, "  Output    %s (%s)\n", strings.Join(s.cfg.Output.Tools, ", "), onOff(s.outputOn))
 	b.WriteString("  Sends     working directory, tool name, your last message, tool arguments, tool output, jev_ask text — cut to your limits\n")
 	b.WriteString("  If down   tool calls run unjudged (fails open)\n")
-	if last != nil {
-		fmt.Fprintf(&b, "  Last      %s: %s\n", last.tool, last.verdict.summary())
+	if last != nil && last.Kind == "gate" {
+		fmt.Fprintf(&b, "  Last      %s: %s\n", last.Tool, last.Summary)
 	}
-	if lastOut != nil {
-		fmt.Fprintf(&b, "  Output    %s: %s\n", lastOut.tool, lastOut.verdict.Kind)
+	if lastOut != nil && lastOut.Kind == "output" {
+		fmt.Fprintf(&b, "  Output    %s: %s\n", lastOut.Tool, lastOut.Notice)
 	}
 	if fail != "" {
 		fmt.Fprintf(&b, "  Failure   %s\n", fail)
 	}
-	b.WriteString("  Commands  /jev on|off · /jev mode shadow|enforce · /jev last · /jev output · /jev check <text>")
+	b.WriteString("  Commands  /jev on|off · /jev mode shadow|enforce · /jev last · /jev output · /jev log · /jev check <text>")
 	ctx.Notify(b.String(), "info")
 }

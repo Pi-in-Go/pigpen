@@ -94,12 +94,12 @@ func readConfig() (cfg map[string]any, ok bool) {
 }
 
 func getDefaultMode() string {
-	if env := os.Getenv("PONYTAIL_DEFAULT_MODE"); env != "" && slices.Contains(runtimeModes, strings.ToLower(env)) {
-		return strings.ToLower(env)
+	if env := os.Getenv("PONYTAIL_DEFAULT_MODE"); normalizeMode(env) != "" {
+		return normalizeMode(env)
 	}
 	if cfg, ok := readConfig(); ok {
-		if s, isStr := cfg["defaultMode"].(string); isStr && slices.Contains(runtimeModes, strings.ToLower(s)) {
-			return strings.ToLower(s)
+		if s, isStr := cfg["defaultMode"].(string); isStr && normalizeMode(s) != "" {
+			return normalizeMode(s)
 		}
 	}
 	return defaultMode

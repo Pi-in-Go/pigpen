@@ -3,7 +3,7 @@ name: pigpen-tdd
 description: Test-driven development. Use when the user wants to build features or fix bugs test-first, mentions "red-green-refactor", or wants integration tests.
 ---
 
-Adapted from `skills/engineering/tdd/SKILL.md` of mattpocock/skills at d81f3a1 (MIT). The
+Adapted from `skills/engineering/tdd/SKILL.md` of mattpocock/skills at d1478fc (MIT). The
 changes are listed in the Package's CREDITS.md.
 
 # Test-Driven Development
@@ -26,7 +26,7 @@ A **seam** is the public boundary you test at: the interface where you observe b
 
 **Test only at pre-agreed seams.** Before writing any test, write down the seams under test and confirm them with the user. No test is written at an unconfirmed seam. You can't test everything, so agreeing the seams up front is how testing effort lands on the critical paths and complex logic instead of every edge case. Prefer existing seams, and the highest seam possible.
 
-Ask: "What's the public interface, and which seams should we test?"
+Ask: "What's the public interface, and which seams should we test?" Give each proposed seam a one-line note on what it catches and what it misses.
 
 ## Anti-patterns
 

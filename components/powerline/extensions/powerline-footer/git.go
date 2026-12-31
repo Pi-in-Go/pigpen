@@ -200,7 +200,8 @@ func getCurrentBranch(provider *string, cwd string) *string {
 }
 
 // getGitStatus returns the branch and, in "full" polling mode, the staged, unstaged and untracked counts.
-func getGitStatus(providerBranch *string, polling, cwd string) gitStatus {
+// statusTtlMs overrides the dirty-count cache lifetime (nil: one second).
+func getGitStatus(providerBranch *string, polling, cwd string, statusTtlMs *float64) gitStatus {
 	var branch *string
 	if polling == "off" {
 		branch = providerBranch
@@ -210,11 +211,15 @@ func getGitStatus(providerBranch *string, polling, cwd string) gitStatus {
 	if polling != "full" {
 		return gitStatus{Branch: branch}
 	}
+	ttl := float64(statusTTLMs)
+	if statusTtlMs != nil {
+		ttl = *statusTtlMs
+	}
 	now := clock()
 	gitMu.Lock()
 	cached := statusCache
 	gitMu.Unlock()
-	if !cached.ok || cached.cwd != cwd || now-cached.at >= statusTTLMs {
+	if !cached.ok || cached.cwd != cwd || float64(now-cached.at) >= ttl {
 		next := struct{ Staged, Unstaged, Untracked int }{}
 		if out, ok := runGit(cwd, gitStatusTimeout, "status", "--porcelain"); ok {
 			next.Staged, next.Unstaged, next.Untracked = parseGitStatusOutput(out)

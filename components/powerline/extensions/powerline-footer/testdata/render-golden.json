@@ -1335,7 +1335,7 @@
    },
    "70": {
     "footer": [
-     " \u001b[38;5;24mcache in: 2\u001b[39m \u001b[38;5;244m|\u001b[0m \u001b[38;5;26m$0.02\u001b[39m\u001b[0m "
+     " \u001b[38;5;24mcache in: 2\u001b[39m \u001b[38;5;244m|\u001b[0m \u001b[38;5;26m$0.52\u001b[39m\u001b[0m "
     ],
     "powerline-status": [],
     "powerline-top": [
@@ -1350,7 +1350,7 @@
     "footer": [],
     "powerline-status": [],
     "powerline-top": [
-     " \u001b[38;2;215;135;175mSonnet 4.5\u001b[0m \u001b[38;5;244m|\u001b[0m \u001b[38;5;56mthink:off\u001b[39m \u001b[38;5;244m|\u001b[0m \u001b[38;2;0;175;175mdir proj\u001b[0m \u001b[38;5;244m|\u001b[0m ◫ \u001b[38;5;25m19/200k (0.0%) AC\u001b[39m \u001b[38;5;244m|\u001b[0m \u001b[38;5;24mcache in: 2\u001b[39m \u001b[38;5;244m|\u001b[0m \u001b[38;5;26m$0.02\u001b[39m\u001b[0m "
+     " \u001b[38;2;215;135;175mSonnet 4.5\u001b[0m \u001b[38;5;244m|\u001b[0m \u001b[38;5;56mthink:off\u001b[39m \u001b[38;5;244m|\u001b[0m \u001b[38;2;0;175;175mdir proj\u001b[0m \u001b[38;5;244m|\u001b[0m ◫ \u001b[38;5;25m19/200k (0.0%) AC\u001b[39m \u001b[38;5;244m|\u001b[0m \u001b[38;5;24mcache in: 2\u001b[39m \u001b[38;5;244m|\u001b[0m \u001b[38;5;26m$0.52\u001b[39m\u001b[0m "
     ],
     "powerline-bash-transcript": [],
     "powerline-pending-send": [],

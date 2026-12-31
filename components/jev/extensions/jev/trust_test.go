@@ -88,7 +88,7 @@ func TestDisclosure_ShownAtStartUntilAcknowledged(t *testing.T) {
 		t.Fatalf("no disclosure: %q", h.notifications())
 	}
 	mustContain(t, "disclosure", note,
-		"working directory", "tool name", "last message", "tool arguments", "bash output",
+		"working directory", "tool name", "last message", "tool arguments", "bash/codemode output",
 		srv.srv.URL, "fail", "acknowledged")
 }
 

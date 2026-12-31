@@ -95,3 +95,63 @@ func TestReplayDecodesEveryTaskField(t *testing.T) {
 		eq(t, len(replayFromBranch([]map[string]any{other}).Tasks), 0, "tasks")
 	})
 }
+
+func stateEntry(details map[string]any) map[string]any {
+	return map[string]any{"type": "custom", "customType": "rpiv-todo-state", "data": details}
+}
+
+func TestReplayStateEntriesAndCorruption(t *testing.T) {
+	tw(t, fReplay, "rejects a snapshot whose tasks[] holds a malformed entry", func(t *testing.T) {
+		truncated := "[output-policy: array truncated, dropped 3 item(s)]"
+		eq(t, isTaskDetails(map[string]any{"tasks": []any{jt(1, "kept"), truncated}, "nextId": 58.0}), false, "truncated")
+		eq(t, isTaskDetails(map[string]any{"tasks": []any{map[string]any{"id": 1.0, "status": "pending"}}, "nextId": 2.0}), false, "missing subject")
+		eq(t, isTaskDetails(map[string]any{"tasks": []any{map[string]any{"id": 1.0, "subject": "x", "status": "done"}}, "nextId": 2.0}), false, "bad status")
+	})
+	tw(t, fReplay, "rejects optional fields the renderer would choke on", func(t *testing.T) {
+		for _, extra := range []map[string]any{{"activeForm": 7.0}, {"blockedBy": "#2"}, {"blockedBy": []any{"2"}}, {"owner": map[string]any{}}, {"metadata": "m"}} {
+			task := map[string]any{"id": 1.0, "subject": "x", "status": "pending"}
+			for k, v := range extra {
+				task[k] = v
+			}
+			eq(t, isTaskDetails(map[string]any{"tasks": []any{task}, "nextId": 2.0}), false, "extra")
+		}
+	})
+	tw(t, fReplay, "accepts a task carrying every optional field the tool writes", func(t *testing.T) {
+		full := map[string]any{"id": 2.0, "subject": "full", "status": "in_progress", "description": "d", "activeForm": "doing", "blockedBy": []any{1.0}, "owner": "me", "metadata": map[string]any{"k": 1.0}}
+		eq(t, isTaskDetails(map[string]any{"tasks": []any{jt(1, "a"), full}, "nextId": 3.0}), true, "full")
+	})
+	tw(t, fReplay, "replays a branch whose only snapshots are state entries", func(t *testing.T) {
+		s := replayFromBranch([]map[string]any{stateEntry(snap(2, jt(1, "A"))), stateEntry(snap(3, jt(1, "A"), jt(2, "B")))})
+		eq(t, len(s.Tasks), 2, "tasks")
+		eq(t, s.NextID, 3, "nextId")
+	})
+	tw(t, fReplay, "state entries are authoritative over a toolResult that lands after them", func(t *testing.T) {
+		completed := snap(2, map[string]any{"id": 1.0, "subject": "T", "status": "completed"})
+		inProgress := snap(2, map[string]any{"id": 1.0, "subject": "T", "status": "in_progress"})
+		s := replayFromBranch([]map[string]any{stateEntry(completed), branch(inProgress)[1]})
+		eq(t, at(s.Tasks, 0).Status, "completed", "status")
+	})
+	tw(t, fReplay, "a malformed snapshot keeps the last valid state on both replay sources", func(t *testing.T) {
+		truncated := map[string]any{"tasks": []any{jt(1, "A"), "[output-policy: truncated]"}, "nextId": 9.0}
+		fromEntries := replayFromBranch([]map[string]any{stateEntry(snap(2, jt(1, "A"))), stateEntry(truncated)})
+		eq(t, len(fromEntries.Tasks), 1, "entries tasks")
+		eq(t, fromEntries.NextID, 2, "entries nextId")
+		fromResults := replayFromBranch(append(branch(snap(2, jt(1, "A"))), map[string]any{"type": "message", "message": map[string]any{"role": "toolResult", "toolName": "todo", "details": truncated}}))
+		eq(t, len(fromResults.Tasks), 1, "results tasks")
+		eq(t, fromResults.NextID, 2, "results nextId")
+	})
+	tw(t, fReplay, "restores a cleared list from its empty snapshot instead of resurrecting tasks", func(t *testing.T) {
+		s := replayFromBranch([]map[string]any{stateEntry(snap(2, jt(1, "gone"))), stateEntry(snap(1))})
+		eq(t, len(s.Tasks), 0, "tasks")
+		eq(t, s.NextID, 1, "nextId")
+	})
+	tw(t, fReplay, "ignores malformed state entries and other custom entry types", func(t *testing.T) {
+		s := replayFromBranch([]map[string]any{
+			stateEntry(snap(2, jt(1, "good"))),
+			stateEntry(map[string]any{"tasks": "corrupt", "nextId": 9.0}),
+			{"type": "custom", "customType": "codemode-store", "data": map[string]any{"tasks": []any{}, "nextId": 1.0}},
+		})
+		eq(t, len(s.Tasks), 1, "tasks")
+		eq(t, at(s.Tasks, 0).Subject, "good", "subject")
+	})
+}

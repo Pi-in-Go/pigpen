@@ -11,7 +11,7 @@ import (
 // preview cut included.
 const (
 	packageName  = "@pi-in-go/pigpen-ask-user-question"
-	originalSpec = "npm:@juicesharp/rpiv-ask-user-question@2.11.0"
+	originalSpec = "npm:@juicesharp/rpiv-ask-user-question@2.16.0"
 )
 
 func unsupported(feature string) error {

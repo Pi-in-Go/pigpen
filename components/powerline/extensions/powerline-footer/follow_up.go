@@ -74,6 +74,16 @@ func (f *autoFollowUp) sessionShutdown() {
 	f.generation++
 }
 
+// beforeAgentStartEvent is the before_agent_start handler's part: a custom-message turn has no user prompt and preserves
+// the current task (index.ts:2011).
+func (f *autoFollowUp) beforeAgentStartEvent(data map[string]any) {
+	if messageType, has := data["messageType"]; has && messageType == "custom" {
+		return
+	}
+	prompt, _ := data["prompt"].(string)
+	f.beforeAgentStart(prompt)
+}
+
 // beforeAgentStart records the task Jev is told about (index.ts:1995).
 func (f *autoFollowUp) beforeAgentStart(prompt string) {
 	f.mu.Lock()

@@ -2,10 +2,10 @@
 
 | Input | Identity |
 |---|---|
-| Original | `@tintinweb/pi-tasks` 0.9.0 by tintinweb, https://github.com/tintinweb/pi-tasks, commit `00ecbd8110f1a4e267791f9cecb2612144c78f6e`, MIT |
+| Original | `@tintinweb/pi-tasks` 0.9.1 by tintinweb, https://github.com/tintinweb/pi-tasks, commit `c820715be1bf05db36d0739e88061b97b8c2c9d3`, MIT |
 | Oracle | Pi 1.0.3, Node 24.19.0, with the unmodified package at `port/oracle` (dependency `typebox` 1.x from npm; `@earendil-works/pi-coding-agent` and `pi-tui` are Pi's own) |
 | Target | PiG 0.4.1+1.0.3 (release v0.4.1, commit `3ee745c8cda3c1a9a8d71112c140790c4d64d78d`), go1.27.1 |
-| Original's tests | 389 `it` cases in 19 vitest files; 386 titles are in the ledger (`port/upstream-tests.json`; the two `it.each` cases of `task-sort.test.ts` have no literal title and are ported as ordinary subtests): **388 exact twins, 1 named skip** (PR 2: `pigeq twins check` on xd670) |
+| Original's tests | v0.9.0: 389 `it` cases in 19 vitest files; 386 titles are in the ledger (`port/upstream-tests.json`; the two `it.each` cases of `task-sort.test.ts` have no literal title and are ported as ordinary subtests): **388 exact twins, 1 named skip** (PR 2: `pigeq twins check` on xd670). v0.9.1 adds 13 cases in 2 new files (21 files, 402 `it` cases), covered by `sync091_test.go` |
 | Kind | 1: an extension, no CLI built-in, no provider |
 
 ## Mapping
@@ -127,6 +127,29 @@ bridged in PiG 0.4 (`Context.Events()`).
    check of the original under PiG was skipped for them: under load it reports a `setWidget` event ahead of
    `tool_execution_end`, a second ordering race, in the *original* running on PiG). `TestConcurrentCreatesAreAllKept`
    covers the concurrency itself: ten simultaneous creates are all kept and numbered once.
+
+## Upstream sync v0.9.1
+
+`@tintinweb/pi-tasks` v0.9.1 (`c820715be1bf05db36d0739e88061b97b8c2c9d3`) is ported on top of the v0.9.0 head;
+`port/oracle/` carries the v0.9.1 `src/`, `test/` and package files. The four behavioral deltas and their tests
+(`extensions/tintinweb-tasks/sync091_test.go`):
+
+- **Widget spinner disposal (#65)** — `session_shutdown` calls `widget.dispose()`, stopping the spinner ticker;
+  the next `session_start`'s `update()` restarts it when a task is still active. `TestWidgetSpinnerSessionShutdown`.
+- **`TaskStop` unconfirmed stops (#46/#69)** — `stopSubagent` reports whether the stop RPC was confirmed. A failed
+  or timed-out stop still marks the task completed, but the message says `stop requested — not confirmed` instead
+  of claiming a stop; a later `subagents:failed` reconciles the real outcome. `TaskStop`'s confirmed message is
+  now `Task #N stopped` (the process-tracker branch keeps `stopped successfully`). `TestTaskStopUnconfirmed`.
+- **`TaskUpdate` open-blocker warning (#71)** — moving a task to `in_progress` or `completed` (a status change)
+  while a `blockedBy` task is unfinished applies the change and appends
+  `#N set to <status> with open blockers: #…`; `TaskExecute` still refuses. `TestTaskUpdateWarnsOnOpenBlockers`.
+- **`TaskExecute` spawn timeout late reply (#48)** — a timed-out spawn leaves the task `in_progress`, returns
+  `spawn timed out …`, and keeps its reply listener for 5 minutes (`lateReplyWindow`). A late reply links the
+  agent if the task is still in_progress without an agent and belongs to the same store, otherwise stops the
+  agent; an expired window unsubscribes. Auto-cascade spawns behave the same. `TestTaskExecuteSpawnTimeoutLateReply`.
+
+`go test -race -count=1 ./...` passes for `extensions/tintinweb-tasks`; no API or `port/upstream-tests.json`
+change for the older cases.
 
 ## Run in PiG (tmux)
 

@@ -141,10 +141,15 @@ func formatGetLines(t task, s taskState) string {
 func formatContent(o op, s taskState) string {
 	switch o.Kind {
 	case "create":
-		if i := findByNumber(s.Tasks, float64(o.TaskID)); i != -1 {
-			return fmt.Sprintf("Created #%d: %s (pending)", s.Tasks[i].ID, sanitizeTerminalText(s.Tasks[i].Subject))
+		lines := make([]string, 0, len(o.TaskIDs))
+		for _, id := range o.TaskIDs {
+			if i := findByNumber(s.Tasks, float64(id)); i != -1 {
+				lines = append(lines, fmt.Sprintf("Created #%d: %s (pending)", s.Tasks[i].ID, sanitizeTerminalText(s.Tasks[i].Subject)))
+			} else {
+				lines = append(lines, fmt.Sprintf("Created #%d", id))
+			}
 		}
-		return fmt.Sprintf("Created #%d", o.TaskID)
+		return strings.Join(lines, "\n")
 	case "update":
 		if !o.Changed {
 			return fmt.Sprintf("No change: #%d already matches the requested values (status: %s)", o.ID, o.ToStatus)

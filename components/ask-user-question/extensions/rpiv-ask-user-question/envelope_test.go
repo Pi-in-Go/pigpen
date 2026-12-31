@@ -81,11 +81,11 @@ func TestEnvelope(t *testing.T) {
 		text := buildQuestionnaireResponse(r, single()).Text
 		eq(t, tail(text, len(" global note: n. "+suffix)), " global note: n. "+suffix, "tail")
 	})
-	tw(t, fMain, "zero answers + note is NOT a decline — answered envelope with details by reference", func(t *testing.T) {
+	tw(t, fMain, "zero answers + note is NOT a decline — answered envelope with the unanswered question named", func(t *testing.T) {
 		r := &questionnaireResult{GlobalNote: "just this"}
 		out := buildQuestionnaireResponse(r, single())
-		eq(t, out.Text, prefix+` global note: just this. `+suffix, "text")
-		eq(t, out.Details, *r, "details")
+		eq(t, out.Text, prefix+` unanswered: "Which?". global note: just this. `+suffix, "text")
+		eq(t, out.Details.Unanswered, []int{0}, "details.unanswered")
 	})
 	tw(t, fMain, "cancelled + note: DECLINE_MESSAGE text, answers forwarded AND globalNote preserved in details", func(t *testing.T) {
 		r := &questionnaireResult{Cancelled: true, GlobalNote: "kept", Answers: []questionAnswer{answerOpt(0, "Which?", "A")}}
@@ -111,9 +111,17 @@ func TestEnvelope(t *testing.T) {
 			t.Fatalf("envelope spans lines: %q", text)
 		}
 	})
-	tw(t, fMain, "skips unanswered questions (omits their segment from envelope)", func(t *testing.T) {
+	tw(t, fMain, "names unanswered questions in an unanswered segment and details.unanswered", func(t *testing.T) {
 		r := &questionnaireResult{Answers: []questionAnswer{answerOpt(1, "Q2?", "p")}}
-		eq(t, buildQuestionnaireResponse(r, twoQ()).Text, prefix+` "Q2?"="p". `+suffix, "text")
+		out := buildQuestionnaireResponse(r, twoQ())
+		eq(t, out.Text, prefix+` "Q2?"="p". unanswered: "Q1?". `+suffix, "text")
+		eq(t, out.Details.Unanswered, []int{0}, "details.unanswered")
+	})
+	tw(t, fMain, "a fully answered result stays byte-identical (no unanswered key)", func(t *testing.T) {
+		r := &questionnaireResult{Answers: []questionAnswer{answerOpt(0, "Which?", "A")}}
+		out := buildQuestionnaireResponse(r, single())
+		b, _ := json.Marshal(out.Details)
+		eq(t, string(b), `{"answers":[{"answer":"A","kind":"option","question":"Which?","questionIndex":0}],"cancelled":false}`, "wire")
 	})
 	tw(t, fMain, "preserves notes in details AND echoes them across multiple questions", func(t *testing.T) {
 		a, b := answerOpt(0, "Q1?", "x"), answerOpt(1, "Q2?", "p")
@@ -171,6 +179,12 @@ func TestAnswerSegmentOrdersPreviewBeforeNotes(t *testing.T) {
 
 func TestFormatAnswerScalar(t *testing.T) {
 	eq(t, formatAnswerScalar(answerMulti(0, "Q", "a", "b")), "a, b", "multi")
+	a := answerMulti(0, "Q", "a")
+	a.Answer = sp("custom text")
+	eq(t, formatAnswerScalar(a), "a, custom text", "multi with custom text")
+	c := answerMulti(0, "Q")
+	c.Answer = sp("only text")
+	eq(t, formatAnswerScalar(c), "only text", "multi custom only")
 	eq(t, formatAnswerScalar(answerMulti(0, "Q")), "(no input)", "multi empty")
 	eq(t, formatAnswerScalar(questionAnswer{Kind: "option"}), "(no input)", "option without answer")
 	eq(t, formatAnswerScalar(answerOpt(0, "Q", "")), "", "option with an empty answer keeps it (?? only replaces null)")

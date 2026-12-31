@@ -50,6 +50,13 @@ func decodeResult(v any) (*questionnaireResult, bool) {
 	r := &questionnaireResult{Cancelled: cancelled}
 	r.GlobalNote, _ = m["globalNote"].(string)
 	r.Error, _ = m["error"].(string)
+	if list, ok := m["unanswered"].([]any); ok {
+		for _, e := range list {
+			if n, ok := e.(float64); ok {
+				r.Unanswered = append(r.Unanswered, int(n))
+			}
+		}
+	}
 	for _, raw := range answers {
 		am, ok := raw.(map[string]any)
 		if !ok {

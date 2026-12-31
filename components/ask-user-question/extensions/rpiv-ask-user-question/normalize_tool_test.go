@@ -20,7 +20,7 @@ func TestNormalizedTextReachesEveryConsumer(t *testing.T) {
 		r := startRig(t, rpcOpts(), pick("1. OptionA (Recommended) — choice with stray CR"))
 		r.ask(crParams())
 		eq(t, at(r.emittedEvents(), 0).Channel, "rpiv:ask-user:prompt", "channel")
-		eq(t, at(r.emittedEvents(), 0).Payload, map[string]any{"questions": []any{
+		eq(t, at(r.emittedEvents(), 0).Payload, map[string]any{"toolCallId": "call-1", "questions": []any{
 			map[string]any{"question": "Which option is best?", "header": "Pick", "multiSelect": false, "options": []any{
 				map[string]any{"label": "OptionA (Recommended)", "description": "choice with stray CR", "hasPreview": false},
 				map[string]any{"label": "GEMBA_LOG_FILE", "description": "crlf\nline", "hasPreview": true}}},

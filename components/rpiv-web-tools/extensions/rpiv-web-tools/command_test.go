@@ -69,7 +69,7 @@ func home(t *testing.T) string {
 	t.Setenv("USERPROFILE", h)
 	t.Setenv("XDG_CONFIG_HOME", "")
 	os.Unsetenv("XDG_CONFIG_HOME")
-	for _, k := range []string{"WEB_SEARCH_PROVIDER", "BRAVE_SEARCH_API_KEY", "TAVILY_API_KEY", "SERPER_API_KEY", "EXA_API_KEY", "YOUCOM_API_KEY", "JINA_API_KEY",
+	for _, k := range []string{"WEB_SEARCH_PROVIDER", "BRAVE_SEARCH_API_KEY", "TAVILY_API_KEY", "SERPER_API_KEY", "EXA_API_KEY", "YOUCOM_API_KEY", "YDC_API_KEY", "JINA_API_KEY",
 		"FIRECRAWL_API_KEY", "PERPLEXITY_API_KEY", "SEARXNG_API_KEY", "SEARXNG_URL", "OLLAMA_API_KEY", "OLLAMA_HOST"} {
 		os.Unsetenv(k)
 	}
@@ -219,6 +219,31 @@ func TestWebToolsCommand(t *testing.T) {
 		}
 		if !found {
 			t.Fatalf("%v", r.selects[0])
+		}
+	})
+	tw(t, f, "a /web-tools save refreshes the schema without a restart", func(t *testing.T) {
+		home(t)
+		r := startRig(t, HostOptions{})
+		run(r, "", "Tavily", "tvly-key")
+		calls := r.CallsTo("registerTool")
+		if len(calls) == 0 {
+			t.Fatal("no registerTool call after save")
+		}
+		def := calls[len(calls)-1].Args
+		if def["name"] != "web_search" {
+			t.Fatalf("%v", def["name"])
+		}
+		params := def["parameters"].(obj)
+		provider := params["properties"].(obj)["provider"].(obj)
+		var names []string
+		for _, e := range provider["anyOf"].([]any) {
+			names = append(names, e.(obj)["const"].(string))
+		}
+		if len(names) != 1 || names[0] != "tavily" {
+			t.Fatalf("%v", names)
+		}
+		if !strings.Contains(provider["description"].(string), "Default provider: tavily (source: config)") {
+			t.Fatal(provider["description"])
 		}
 	})
 	tw(t, f, "notifies error and skips 'Saved …' when the underlying write fails", func(t *testing.T) {

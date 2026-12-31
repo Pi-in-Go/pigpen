@@ -9,7 +9,7 @@
       "name": "a2a-go",
       "authors": ["The A2A Authors"],
       "url": "https://github.com/a2aproject/a2a-go",
-      "revision": "ebf17c56ef7e63c72883a45454a538bbc0df66b8",
+      "revision": "c746bfd5e4db3806d423d0cea15dbf0919f9bbfa",
       "license": "Apache-2.0",
       "licenseFile": "port/a2a-go-LICENSE",
       "attributionFile": "CREDITS.md"

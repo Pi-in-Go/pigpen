@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"sync"
 
-	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 	"github.com/MichaelKinsy/pigpen/ask-user-question/internal/ui"
 	tui "github.com/MichaelKinsy/pigpen/components/pitui"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // The interactive questionnaire: the session of internal/ui in a focused component over Context.Custom.
@@ -115,7 +115,7 @@ func (r *overlayHandleRef) get() ui.OverlayHandle {
 
 // newQuestionnaireComponent is makeSessionFactory: it constructs the session (capturing it in ref) and exposes
 // its component.
-func newQuestionnaireComponent(h host, typed questionParams, itemsByTab [][]ui.WrappingSelectItem, collapseKey string, canReopenWhileHidden bool, ref *sessionRef) *questionnaireComponent {
+func newQuestionnaireComponent(h host, typed questionParams, itemsByTab [][]ui.WrappingSelectItem, collapseKey, notesKey string, canReopenWhileHidden bool, ref *sessionRef) *questionnaireComponent {
 	c := &questionnaireComponent{tui: &hostTUI{h: h}}
 	c.session = ui.NewQuestionnaireSession(ui.QuestionnaireSessionConfig{
 		TUI:                  c.tui,
@@ -126,6 +126,7 @@ func newQuestionnaireComponent(h host, typed questionParams, itemsByTab [][]ui.W
 		Keybindings:          h.Keybindings(),
 		EditInput:            editInput(h),
 		CollapseKey:          collapseKey,
+		NotesKey:             notesKey,
 		CanReopenWhileHidden: canReopenWhileHidden,
 	})
 	ref.set(c.session)

@@ -1,11 +1,35 @@
 package ui
 
 import (
+	"strings"
+
 	tui "github.com/MichaelKinsy/pigpen/components/pitui"
 )
 
-// NotesAffordanceText is shown below the bordered preview when focused on a preview-bearing option.
-const NotesAffordanceText = "Notes: press n to add notes"
+// Affordance templates shown below the bordered preview when focused on a preview-bearing option.
+// upstream: preview-block-renderer.ts NOTES_AFFORDANCE_TEMPLATE / NOTES_EDIT_AFFORDANCE_TEMPLATE.
+const (
+	NotesAffordanceTemplate     = "Notes: press {key} to add notes"
+	NotesEditAffordanceTemplate = "Note saved: press {key} to edit"
+	KeyPlaceholderForPreview    = "{key}"
+
+	NotesAffordanceAdd  = "add"
+	NotesAffordanceEdit = "edit"
+	NotesAffordanceNone = "none"
+)
+
+var (
+	NotesAffordanceText     = strings.Replace(NotesAffordanceTemplate, KeyPlaceholderForPreview, DefaultNotesKey, 1)
+	NotesEditAffordanceText = strings.Replace(NotesEditAffordanceTemplate, KeyPlaceholderForPreview, DefaultNotesKey, 1)
+)
+
+func affordanceText(affordance, notesKey string) string {
+	text := T("preview.notes_affordance", NotesAffordanceTemplate)
+	if affordance == NotesAffordanceEdit {
+		text = T("preview.notes_edit_affordance", NotesEditAffordanceTemplate)
+	}
+	return strings.Replace(text, KeyPlaceholderForPreview, FormatNotesKeyForDisplay(notesKey), 1)
+}
 
 func contentBudgetFor(mode PreviewLayoutMode) int {
 	cap := MaxPreviewHeightStacked
@@ -24,17 +48,24 @@ type PreviewBlockRendererConfig struct {
 	Question      QuestionData
 	Theme         Theme
 	MarkdownTheme *tui.MarkdownTheme
+	// NotesKey is the resolved notes key named by the affordance.
+	NotesKey string
 }
 
 // PreviewBlockRenderer renders the bordered markdown preview block for one question. Not a Component: a pure
 // render-and-measure helper consumed by PreviewPane. upstream: PreviewBlockRenderer.
 type PreviewBlockRenderer struct {
-	theme Theme
-	cache *MarkdownContentCache
+	theme    Theme
+	notesKey string
+	cache    *MarkdownContentCache
 }
 
 func NewPreviewBlockRenderer(config PreviewBlockRendererConfig) *PreviewBlockRenderer {
-	return &PreviewBlockRenderer{theme: config.Theme, cache: NewMarkdownContentCache(config.Question, config.Theme, config.MarkdownTheme)}
+	notesKey := config.NotesKey
+	if notesKey == "" {
+		notesKey = DefaultNotesKey
+	}
+	return &PreviewBlockRenderer{theme: config.Theme, notesKey: notesKey, cache: NewMarkdownContentCache(config.Question, config.Theme, config.MarkdownTheme)}
 }
 
 func (r *PreviewBlockRenderer) HasAnyPreview() bool      { return r.cache.HasAnyPreview() }
@@ -49,7 +80,9 @@ func (r *PreviewBlockRenderer) BlockHeight(width, optionIndex int, mode PreviewL
 }
 
 // RenderBlock renders bordered box + blank separator + affordance row (always emitted, empty when gated).
-func (r *PreviewBlockRenderer) RenderBlock(width, optionIndex int, mode PreviewLayoutMode, focused, notesVisible bool) []string {
+// affordance is NotesAffordanceAdd, NotesAffordanceEdit or NotesAffordanceNone.
+// upstream: preview-block-renderer.ts renderBlock.
+func (r *PreviewBlockRenderer) RenderBlock(width, optionIndex int, mode PreviewLayoutMode, affordance string) []string {
 	contentBudget := contentBudgetFor(mode)
 	maxInnerWidth := innerWidthFor(width)
 
@@ -66,11 +99,11 @@ func (r *PreviewBlockRenderer) RenderBlock(width, optionIndex int, mode PreviewL
 	colorFn := func(s string) string { return r.theme.Fg("accent", s) }
 	boxedLines := RenderBorderedBox(contentLines, boxWidth, colorFn, hidden)
 
-	affordance := ""
-	if focused && !notesVisible && r.cache.Has(optionIndex) {
-		affordance = r.theme.Fg("muted", T("preview.notes_affordance", NotesAffordanceText))
+	text := ""
+	if affordance != NotesAffordanceNone && r.cache.Has(optionIndex) {
+		text = r.theme.Fg("muted", affordanceText(affordance, r.notesKey))
 	}
 	out := make([]string, 0, len(boxedLines)+2)
 	out = append(out, boxedLines...)
-	return append(out, "", affordance)
+	return append(out, "", text)
 }

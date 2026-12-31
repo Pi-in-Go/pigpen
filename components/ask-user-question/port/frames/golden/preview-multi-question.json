@@ -1,478 +1,478 @@
 {
-	"scenario": "preview-multi-question",
-	"oracle": {
-		"package": "@juicesharp/rpiv-ask-user-question@2.11.0",
-		"pi": "1.3.0+1402973a9d"
-	},
-	"frames": [
-		{
-			"step": 0,
-			"label": "initial",
-			"lines": [
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────────────────────────</fg>",
-				" ← <bg:selectedBg><fg:text> □ Database </fg></bg> <fg:muted> □ Template </fg> <fg:muted> □ Library </fg> <fg:dim> ✓ Submit </fg> →",
-				"",
-				"",
-				" <b>Which database fits the workload?</b>                                                                  ",
-				"",
-				"<fg:accent><b>❯ 1. SQLite</b></fg>                                             <fg:accent>┌──────────────────────────────────────────┐</fg>",
-				"     <fg:muted>Embedded, zero setup</fg>                               <fg:accent>│</fg> file.db                                 <reset> <fg:accent>│</fg>",
-				"  2. Postgres                                           <fg:accent>│</fg>   └─ one file                           <reset> <fg:accent>│</fg>",
-				"     <fg:muted>Server, concurrent</fg>                                 <fg:accent>└──────────────────────────────────────────┘</fg>",
-				"     <fg:muted>writers</fg>                    ",
-				"  3. DuckDB                                             <fg:muted>Notes: press n to add notes</fg>",
-				"     <fg:muted>Columnar analytics</fg>         ",
-				"  4. Type something.            ",
-				"",
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────────────────────────</fg>",
-				"",
-				" <fg:dim>Enter to select · ↑/↓ to navigate · n to add notes · Tab to switch questions · Esc to cancel · Ctr<reset>…<reset>",
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────────────────────────</fg>",
-				"",
-				" <fg:dim>Enter to select · ↑/↓ to navigate · n to add notes · Tab to switch questions · Esc to cancel · Ctr<reset>…<reset>"
-			],
-			"hidden": false,
-			"renders": 1
-		},
-		{
-			"step": 1,
-			"label": "down",
-			"input": "\u001b[B",
-			"lines": [
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────────────────────────</fg>",
-				" ← <bg:selectedBg><fg:text> □ Database </fg></bg> <fg:muted> □ Template </fg> <fg:muted> □ Library </fg> <fg:dim> ✓ Submit </fg> →",
-				"",
-				"",
-				" <b>Which database fits the workload?</b>                                                                  ",
-				"",
-				"  1. SQLite                                             <fg:accent>┌──────────────────────────────────────────┐</fg>",
-				"     <fg:muted>Embedded, zero setup</fg>                               <fg:accent>│</fg> app ──▶ pg                              <reset> <fg:accent>│</fg>",
-				"<fg:accent><b>❯ 2. Postgres</b></fg>                                           <fg:accent>│</fg>        └─ WAL                           <reset> <fg:accent>│</fg>",
-				"     <fg:muted>Server, concurrent</fg>                                 <fg:accent>└──────────────────────────────────────────┘</fg>",
-				"     <fg:muted>writers</fg>                    ",
-				"  3. DuckDB                                             <fg:muted>Notes: press n to add notes</fg>",
-				"     <fg:muted>Columnar analytics</fg>         ",
-				"  4. Type something.            ",
-				"",
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────────────────────────</fg>",
-				"",
-				" <fg:dim>Enter to select · ↑/↓ to navigate · n to add notes · Tab to switch questions · Esc to cancel · Ctr<reset>…<reset>",
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────────────────────────</fg>",
-				"",
-				" <fg:dim>Enter to select · ↑/↓ to navigate · n to add notes · Tab to switch questions · Esc to cancel · Ctr<reset>…<reset>"
-			],
-			"hidden": false,
-			"renders": 2
-		},
-		{
-			"step": 2,
-			"label": "tab",
-			"input": "\t",
-			"lines": [
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────────────────────────</fg>",
-				" ← <fg:muted> □ Database </fg> <bg:selectedBg><fg:text> □ Template </fg></bg> <fg:muted> □ Library </fg> <fg:dim> ✓ Submit </fg> →",
-				"",
-				"",
-				" <b>Which template?</b>                                                                                    ",
-				"",
-				"<fg:accent><b>❯ 1. Rich</b></fg>                                              <fg:accent>┌───────────────────────────────────────────┐</fg>",
-				"     <fg:muted>Markdown showcase</fg>                                 <fg:accent>│</fg> <fg:mdHeading><b><u>Heading one</u></b></fg>                              <reset> <fg:accent>│</fg>",
-				"  2. Plain                                             <fg:accent>│</fg>                                          <reset> <fg:accent>│</fg>",
-				"     <fg:muted>Just text</fg>                                         <fg:accent>│</fg> Some <b>bold</b>, <i>italic</i>, <fg:mdCode>inline code</fg> and a <fg:mdLink><u>link<reset> <fg:accent>│</fg>",
-				"  3. Code                                              <fg:accent>│</fg> <fg:mdLinkUrl>(https://example.com)</fg>.                   <reset> <fg:accent>│</fg>",
-				"     <fg:muted>Fenced code</fg>                                       <fg:accent>│</fg>                                          <reset> <fg:accent>│</fg>",
-				"  4. Type something.                                   <fg:accent>│</fg> <fg:mdListBullet>- </fg>first item                             <reset> <fg:accent>│</fg>",
-				"                                                       <fg:accent>│</fg> <fg:mdListBullet>- </fg>second item                            <reset> <fg:accent>│</fg>",
-				"                                                       <fg:accent>│</fg>     <fg:mdListBullet>- </fg>nested item                        <reset> <fg:accent>│</fg>",
-				"                                                       <fg:accent>│</fg>                                          <reset> <fg:accent>│</fg>",
-				"                                                       <fg:accent>│</fg> <fg:mdListBullet>1. </fg>one                                   <reset> <fg:accent>│</fg>",
-				"                                                       <fg:accent>│</fg> <fg:mdListBullet>2. </fg>two                                   <reset> <fg:accent>│</fg>",
-				"                                                       <fg:accent>│</fg>                                          <reset> <fg:accent>│</fg>",
-				"                                                       <fg:accent>│</fg> <fg:mdQuoteBorder>│ </fg><fg:mdQuote><i>a quoted line</i></fg>                          <reset> <fg:accent>│</fg>",
-				"<fg:dim>↓</fg>",
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────────────────────────</fg>",
-				"",
-				" <fg:dim>Enter to select · ↑/↓ to navigate · n to add notes · Tab to switch questions · Esc to cancel · Ctr<reset>…<reset>"
-			],
-			"hidden": false,
-			"renders": 3
-		},
-		{
-			"step": 3,
-			"label": "down",
-			"input": "\u001b[B",
-			"lines": [
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────────────────────────</fg>",
-				" ← <fg:muted> □ Database </fg> <bg:selectedBg><fg:text> □ Template </fg></bg> <fg:muted> □ Library </fg> <fg:dim> ✓ Submit </fg> →",
-				"",
-				"",
-				" <b>Which template?</b>                                                                                    ",
-				"",
-				"  1. Rich                         <fg:accent>┌────────────────────────────────────────────────────────────────┐</fg>",
-				"     <fg:muted>Markdown showcase</fg>            <fg:accent>│</fg> no markup here, only a sentence that is long enough to wrap in<reset> <fg:accent>│</fg>",
-				"<fg:accent><b>❯ 2. Plain</b></fg>                        <fg:accent>│</fg> a narrow pane.                                                <reset> <fg:accent>│</fg>",
-				"     <fg:muted>Just text</fg>                    <fg:accent>└────────────────────────────────────────────────────────────────┘</fg>",
-				"  3. Code                       ",
-				"     <fg:muted>Fenced code</fg>                  <fg:muted>Notes: press n to add notes</fg>",
-				"  4. Type something.            ",
-				"",
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────────────────────────</fg>",
-				"",
-				" <fg:dim>Enter to select · ↑/↓ to navigate · n to add notes · Tab to switch questions · Esc to cancel · Ctr<reset>…<reset>",
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────────────────────────</fg>",
-				"",
-				" <fg:dim>Enter to select · ↑/↓ to navigate · n to add notes · Tab to switch questions · Esc to cancel · Ctr<reset>…<reset>"
-			],
-			"hidden": false,
-			"renders": 4
-		},
-		{
-			"step": 4,
-			"label": "tab",
-			"input": "\t",
-			"lines": [
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────────────────────────</fg>",
-				" ← <fg:muted> □ Database </fg> <fg:muted> □ Template </fg> <bg:selectedBg><fg:text> □ Library </fg></bg> <fg:dim> ✓ Submit </fg> →",
-				"",
-				"",
-				" <b>Which library should we use for date formatting?</b>                                                   ",
-				"",
-				"<fg:accent><b>❯ 1. date-fns (Recommended)</b></fg>",
-				"     <fg:muted>Modular, tree-shakeable functions</fg>",
-				"  2. Luxon",
-				"     <fg:muted>Immutable wrapper with time zone support</fg>",
-				"  3. Day.js",
-				"     <fg:muted>Tiny Moment-compatible API</fg>",
-				"  4. Type something.",
-				"",
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────────────────────────</fg>",
-				"",
-				" <fg:dim>Enter to select · ↑/↓ to navigate · n to add notes · Tab to switch questions · Esc to cancel · Ctr<reset>…<reset>",
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────────────────────────</fg>",
-				"",
-				" <fg:dim>Enter to select · ↑/↓ to navigate · n to add notes · Tab to switch questions · Esc to cancel · Ctr<reset>…<reset>"
-			],
-			"hidden": false,
-			"renders": 5
-		},
-		{
-			"step": 5,
-			"label": "tab",
-			"input": "\t",
-			"lines": [
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────────────────────────</fg>",
-				" ← <fg:muted> □ Database </fg> <fg:muted> □ Template </fg> <fg:muted> □ Library </fg> <bg:selectedBg><fg:text> ✓ Submit </fg></bg> →",
-				"",
-				"",
-				" <b><fg:accent>Review your answers</fg></b>                                                                                ",
-				"",
-				"",
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────────────────────────</fg>",
-				"",
-				" <fg:warning>⚠ Answer remaining questions before submitting: Database, Template, Library</fg>                        ",
-				"❯ 1. <fg:accent><b>Submit answers</b></fg>",
-				"  2. <fg:text>Cancel</fg>",
-				" <fg:dim>Enter to select · ↑/↓ to navigate · n to add a note · Esc to cancel</fg>",
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────────────────────────</fg>",
-				"",
-				" <fg:warning>⚠ Answer remaining questions before submitting: Database, Template, Library</fg>                        ",
-				"❯ 1. <fg:accent><b>Submit answers</b></fg>",
-				"  2. <fg:text>Cancel</fg>",
-				" <fg:dim>Enter to select · ↑/↓ to navigate · n to add a note · Esc to cancel</fg>"
-			],
-			"hidden": false,
-			"renders": 6
-		},
-		{
-			"step": 6,
-			"label": "stab",
-			"input": "\u001b[Z",
-			"lines": [
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────────────────────────</fg>",
-				" ← <fg:muted> □ Database </fg> <fg:muted> □ Template </fg> <bg:selectedBg><fg:text> □ Library </fg></bg> <fg:dim> ✓ Submit </fg> →",
-				"",
-				"",
-				" <b>Which library should we use for date formatting?</b>                                                   ",
-				"",
-				"<fg:accent><b>❯ 1. date-fns (Recommended)</b></fg>",
-				"     <fg:muted>Modular, tree-shakeable functions</fg>",
-				"  2. Luxon",
-				"     <fg:muted>Immutable wrapper with time zone support</fg>",
-				"  3. Day.js",
-				"     <fg:muted>Tiny Moment-compatible API</fg>",
-				"  4. Type something.",
-				"",
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────────────────────────</fg>",
-				"",
-				" <fg:dim>Enter to select · ↑/↓ to navigate · n to add notes · Tab to switch questions · Esc to cancel · Ctr<reset>…<reset>",
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────────────────────────</fg>",
-				"",
-				" <fg:dim>Enter to select · ↑/↓ to navigate · n to add notes · Tab to switch questions · Esc to cancel · Ctr<reset>…<reset>"
-			],
-			"hidden": false,
-			"renders": 7
-		},
-		{
-			"step": 7,
-			"label": "stab",
-			"input": "\u001b[Z",
-			"lines": [
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────────────────────────</fg>",
-				" ← <fg:muted> □ Database </fg> <bg:selectedBg><fg:text> □ Template </fg></bg> <fg:muted> □ Library </fg> <fg:dim> ✓ Submit </fg> →",
-				"",
-				"",
-				" <b>Which template?</b>                                                                                    ",
-				"",
-				"<fg:accent><b>❯ 1. Rich</b></fg>                                              <fg:accent>┌───────────────────────────────────────────┐</fg>",
-				"     <fg:muted>Markdown showcase</fg>                                 <fg:accent>│</fg> <fg:mdHeading><b><u>Heading one</u></b></fg>                              <reset> <fg:accent>│</fg>",
-				"  2. Plain                                             <fg:accent>│</fg>                                          <reset> <fg:accent>│</fg>",
-				"     <fg:muted>Just text</fg>                                         <fg:accent>│</fg> Some <b>bold</b>, <i>italic</i>, <fg:mdCode>inline code</fg> and a <fg:mdLink><u>link<reset> <fg:accent>│</fg>",
-				"  3. Code                                              <fg:accent>│</fg> <fg:mdLinkUrl>(https://example.com)</fg>.                   <reset> <fg:accent>│</fg>",
-				"     <fg:muted>Fenced code</fg>                                       <fg:accent>│</fg>                                          <reset> <fg:accent>│</fg>",
-				"  4. Type something.                                   <fg:accent>│</fg> <fg:mdListBullet>- </fg>first item                             <reset> <fg:accent>│</fg>",
-				"                                                       <fg:accent>│</fg> <fg:mdListBullet>- </fg>second item                            <reset> <fg:accent>│</fg>",
-				"                                                       <fg:accent>│</fg>     <fg:mdListBullet>- </fg>nested item                        <reset> <fg:accent>│</fg>",
-				"                                                       <fg:accent>│</fg>                                          <reset> <fg:accent>│</fg>",
-				"                                                       <fg:accent>│</fg> <fg:mdListBullet>1. </fg>one                                   <reset> <fg:accent>│</fg>",
-				"                                                       <fg:accent>│</fg> <fg:mdListBullet>2. </fg>two                                   <reset> <fg:accent>│</fg>",
-				"                                                       <fg:accent>│</fg>                                          <reset> <fg:accent>│</fg>",
-				"                                                       <fg:accent>│</fg> <fg:mdQuoteBorder>│ </fg><fg:mdQuote><i>a quoted line</i></fg>                          <reset> <fg:accent>│</fg>",
-				"<fg:dim>↓</fg>",
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────────────────────────</fg>",
-				"",
-				" <fg:dim>Enter to select · ↑/↓ to navigate · n to add notes · Tab to switch questions · Esc to cancel · Ctr<reset>…<reset>"
-			],
-			"hidden": false,
-			"renders": 8
-		},
-		{
-			"step": 8,
-			"label": "enter",
-			"input": "\r",
-			"lines": [
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────────────────────────</fg>",
-				" ← <fg:muted> □ Database </fg> <fg:success> ■ Template </fg> <bg:selectedBg><fg:text> □ Library </fg></bg> <fg:dim> ✓ Submit </fg> →",
-				"",
-				"",
-				" <b>Which library should we use for date formatting?</b>                                                   ",
-				"",
-				"<fg:accent><b>❯ 1. date-fns (Recommended)</b></fg>",
-				"     <fg:muted>Modular, tree-shakeable functions</fg>",
-				"  2. Luxon",
-				"     <fg:muted>Immutable wrapper with time zone support</fg>",
-				"  3. Day.js",
-				"     <fg:muted>Tiny Moment-compatible API</fg>",
-				"  4. Type something.",
-				"",
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────────────────────────</fg>",
-				"",
-				" <fg:dim>Enter to select · ↑/↓ to navigate · n to add notes · Tab to switch questions · Esc to cancel · Ctr<reset>…<reset>",
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────────────────────────</fg>",
-				"",
-				" <fg:dim>Enter to select · ↑/↓ to navigate · n to add notes · Tab to switch questions · Esc to cancel · Ctr<reset>…<reset>"
-			],
-			"hidden": false,
-			"renders": 9
-		},
-		{
-			"step": 9,
-			"label": "enter",
-			"input": "\r",
-			"lines": [
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────────────────────────</fg>",
-				" ← <fg:muted> □ Database </fg> <fg:success> ■ Template </fg> <fg:success> ■ Library </fg> <bg:selectedBg><fg:text> ✓ Submit </fg></bg> →",
-				"",
-				"",
-				" <b><fg:accent>Review your answers</fg></b>                                                                                ",
-				"",
-				" <fg:muted> ● Template</fg>                                                                                        ",
-				"    <fg:muted>→</fg> <fg:text>Rich</fg>                                                                                          ",
-				" <fg:muted> ● Library</fg>                                                                                         ",
-				"    <fg:muted>→</fg> <fg:text>date-fns (Recommended)</fg>                                                                        ",
-				"",
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────────────────────────</fg>",
-				"",
-				" <fg:warning>⚠ Answer remaining questions before submitting: Database</fg>                                           ",
-				"❯ 1. <fg:accent><b>Submit answers</b></fg>",
-				"  2. <fg:text>Cancel</fg>",
-				" <fg:dim>Enter to select · ↑/↓ to navigate · n to add a note · Esc to cancel</fg>",
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────────────────────────</fg>",
-				"",
-				" <fg:warning>⚠ Answer remaining questions before submitting: Database</fg>                                           ",
-				"❯ 1. <fg:accent><b>Submit answers</b></fg>",
-				"  2. <fg:text>Cancel</fg>",
-				" <fg:dim>Enter to select · ↑/↓ to navigate · n to add a note · Esc to cancel</fg>"
-			],
-			"hidden": false,
-			"renders": 10
-		},
-		{
-			"step": 10,
-			"label": "enter",
-			"input": "\r",
-			"lines": [
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────────────────────────</fg>",
-				" ← <fg:muted> □ Database </fg> <fg:success> ■ Template </fg> <fg:success> ■ Library </fg> <bg:selectedBg><fg:text> ✓ Submit </fg></bg> →",
-				"",
-				"",
-				" <b><fg:accent>Review your answers</fg></b>                                                                                ",
-				"",
-				" <fg:muted> ● Template</fg>                                                                                        ",
-				"    <fg:muted>→</fg> <fg:text>Rich</fg>                                                                                          ",
-				" <fg:muted> ● Library</fg>                                                                                         ",
-				"    <fg:muted>→</fg> <fg:text>date-fns (Recommended)</fg>                                                                        ",
-				"",
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────────────────────────</fg>",
-				"",
-				" <fg:warning>⚠ Answer remaining questions before submitting: Database</fg>                                           ",
-				"❯ 1. <fg:accent><b>Submit answers</b></fg>",
-				"  2. <fg:text>Cancel</fg>",
-				" <fg:dim>Enter to select · ↑/↓ to navigate · n to add a note · Esc to cancel</fg>",
-				"<fg:accent>────────────────────────────────────────────────────────────────────────────────────────────────────</fg>",
-				"",
-				" <fg:warning>⚠ Answer remaining questions before submitting: Database</fg>                                           ",
-				"❯ 1. <fg:accent><b>Submit answers</b></fg>",
-				"  2. <fg:text>Cancel</fg>",
-				" <fg:dim>Enter to select · ↑/↓ to navigate · n to add a note · Esc to cancel</fg>"
-			],
-			"hidden": false,
-			"renders": 11
-		}
-	],
-	"result": {
-		"answers": [
-			{
-				"questionIndex": 1,
-				"question": "Which template?",
-				"kind": "option",
-				"answer": "Rich",
-				"preview": "# Heading one\n\nSome **bold**, *italic*, `inline code` and a [link](https://example.com).\n\n- first item\n- second item\n  - nested item\n\n1. one\n2. two\n\n> a quoted line\n\n```\nplain fence\n  indented\n```\n\n---\n\n| a | b |\n|---|---|\n| 1 | 2 |"
-			},
-			{
-				"questionIndex": 2,
-				"question": "Which library should we use for date formatting?",
-				"kind": "option",
-				"answer": "date-fns (Recommended)"
-			}
-		],
-		"cancelled": false
-	},
-	"toolResult": {
-		"content": [
-			{
-				"type": "text",
-				"text": "User has answered your questions: \"Which template?\"=\"Rich\". selected preview: # Heading one\n\nSome **bold**, *italic*, `inline code` and a [link](https://example.com).\n\n- first item\n- second item\n  - nested item\n\n1. one\n2. two\n\n> a quoted line\n\n```\nplain fence\n  indented\n```\n\n---\n\n| a | b |\n|---|---|\n| 1 | 2 |. \"Which library should we use for date formatting?\"=\"date-fns (Recommended)\". You can now continue with the user's answers in mind."
-			}
-		],
-		"details": {
-			"answers": [
-				{
-					"questionIndex": 1,
-					"question": "Which template?",
-					"kind": "option",
-					"answer": "Rich",
-					"preview": "# Heading one\n\nSome **bold**, *italic*, `inline code` and a [link](https://example.com).\n\n- first item\n- second item\n  - nested item\n\n1. one\n2. two\n\n> a quoted line\n\n```\nplain fence\n  indented\n```\n\n---\n\n| a | b |\n|---|---|\n| 1 | 2 |"
-				},
-				{
-					"questionIndex": 2,
-					"question": "Which library should we use for date formatting?",
-					"kind": "option",
-					"answer": "date-fns (Recommended)"
-				}
-			],
-			"cancelled": false
-		}
-	},
-	"events": [
-		{
-			"channel": "rpiv:ask-user:prompt",
-			"payload": {
-				"questions": [
-					{
-						"question": "Which database fits the workload?",
-						"header": "Database",
-						"multiSelect": false,
-						"options": [
-							{
-								"label": "SQLite",
-								"description": "Embedded, zero setup",
-								"hasPreview": true
-							},
-							{
-								"label": "Postgres",
-								"description": "Server, concurrent writers",
-								"hasPreview": true
-							},
-							{
-								"label": "DuckDB",
-								"description": "Columnar analytics",
-								"hasPreview": true
-							}
-						]
-					},
-					{
-						"question": "Which template?",
-						"header": "Template",
-						"multiSelect": false,
-						"options": [
-							{
-								"label": "Rich",
-								"description": "Markdown showcase",
-								"hasPreview": true
-							},
-							{
-								"label": "Plain",
-								"description": "Just text",
-								"hasPreview": true
-							},
-							{
-								"label": "Code",
-								"description": "Fenced code",
-								"hasPreview": true
-							}
-						]
-					},
-					{
-						"question": "Which library should we use for date formatting?",
-						"header": "Library",
-						"multiSelect": false,
-						"options": [
-							{
-								"label": "date-fns (Recommended)",
-								"description": "Modular, tree-shakeable functions",
-								"hasPreview": false
-							},
-							{
-								"label": "Luxon",
-								"description": "Immutable wrapper with time zone support",
-								"hasPreview": false
-							},
-							{
-								"label": "Day.js",
-								"description": "Tiny Moment-compatible API",
-								"hasPreview": false
-							}
-						]
-					}
-				]
-			}
-		},
-		{
-			"channel": "rpiv:ask-user:blocked",
-			"payload": {
-				"active": true
-			}
-		},
-		{
-			"channel": "rpiv:ask-user:blocked",
-			"payload": {
-				"active": false
-			}
-		}
-	],
-	"notifications": [],
-	"listener": {
-		"registered": true,
-		"removed": true
-	}
+  "scenario": "preview-multi-question",
+  "frames": [
+    {
+      "step": 0,
+      "label": "initial",
+      "lines": [
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        " ← \u003cbg:selectedBg\u003e\u003cfg:text\u003e □ Database \u003c/fg\u003e\u003c/bg\u003e \u003cfg:muted\u003e □ Template \u003c/fg\u003e \u003cfg:muted\u003e □ Library \u003c/fg\u003e \u003cfg:dim\u003e ✓ Submit \u003c/fg\u003e →",
+        "",
+        "",
+        " \u003cb\u003eWhich database fits the workload?\u003c/b\u003e                                                                  ",
+        "",
+        "\u003cfg:accent\u003e\u003cb\u003e❯ 1. SQLite\u003c/b\u003e\u003c/fg\u003e                                             \u003cfg:accent\u003e┌──────────────────────────────────────────┐\u003c/fg\u003e",
+        "     \u003cfg:muted\u003eEmbedded, zero setup\u003c/fg\u003e                               \u003cfg:accent\u003e│\u003c/fg\u003e file.db                                 \u003creset\u003e \u003cfg:accent\u003e│\u003c/fg\u003e",
+        "  2. Postgres                                           \u003cfg:accent\u003e│\u003c/fg\u003e   └─ one file                           \u003creset\u003e \u003cfg:accent\u003e│\u003c/fg\u003e",
+        "     \u003cfg:muted\u003eServer, concurrent\u003c/fg\u003e                                 \u003cfg:accent\u003e└──────────────────────────────────────────┘\u003c/fg\u003e",
+        "     \u003cfg:muted\u003ewriters\u003c/fg\u003e                    ",
+        "  3. DuckDB                                             \u003cfg:muted\u003eNotes: press n to add notes\u003c/fg\u003e",
+        "     \u003cfg:muted\u003eColumnar analytics\u003c/fg\u003e         ",
+        "  4. Type something.            ",
+        "",
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "",
+        " \u003cfg:dim\u003eEnter to select · ↑/↓ to navigate · n to add notes · Tab to switch questions · Esc to cancel · Ctr\u003creset\u003e…\u003creset\u003e",
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "",
+        " \u003cfg:dim\u003eEnter to select · ↑/↓ to navigate · n to add notes · Tab to switch questions · Esc to cancel · Ctr\u003creset\u003e…\u003creset\u003e"
+      ],
+      "hidden": false,
+      "renders": 0,
+      "consumed": false
+    },
+    {
+      "step": 1,
+      "label": "down",
+      "lines": [
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        " ← \u003cbg:selectedBg\u003e\u003cfg:text\u003e □ Database \u003c/fg\u003e\u003c/bg\u003e \u003cfg:muted\u003e □ Template \u003c/fg\u003e \u003cfg:muted\u003e □ Library \u003c/fg\u003e \u003cfg:dim\u003e ✓ Submit \u003c/fg\u003e →",
+        "",
+        "",
+        " \u003cb\u003eWhich database fits the workload?\u003c/b\u003e                                                                  ",
+        "",
+        "  1. SQLite                                             \u003cfg:accent\u003e┌──────────────────────────────────────────┐\u003c/fg\u003e",
+        "     \u003cfg:muted\u003eEmbedded, zero setup\u003c/fg\u003e                               \u003cfg:accent\u003e│\u003c/fg\u003e app ──▶ pg                              \u003creset\u003e \u003cfg:accent\u003e│\u003c/fg\u003e",
+        "\u003cfg:accent\u003e\u003cb\u003e❯ 2. Postgres\u003c/b\u003e\u003c/fg\u003e                                           \u003cfg:accent\u003e│\u003c/fg\u003e        └─ WAL                           \u003creset\u003e \u003cfg:accent\u003e│\u003c/fg\u003e",
+        "     \u003cfg:muted\u003eServer, concurrent\u003c/fg\u003e                                 \u003cfg:accent\u003e└──────────────────────────────────────────┘\u003c/fg\u003e",
+        "     \u003cfg:muted\u003ewriters\u003c/fg\u003e                    ",
+        "  3. DuckDB                                             \u003cfg:muted\u003eNotes: press n to add notes\u003c/fg\u003e",
+        "     \u003cfg:muted\u003eColumnar analytics\u003c/fg\u003e         ",
+        "  4. Type something.            ",
+        "",
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "",
+        " \u003cfg:dim\u003eEnter to select · ↑/↓ to navigate · n to add notes · Tab to switch questions · Esc to cancel · Ctr\u003creset\u003e…\u003creset\u003e",
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "",
+        " \u003cfg:dim\u003eEnter to select · ↑/↓ to navigate · n to add notes · Tab to switch questions · Esc to cancel · Ctr\u003creset\u003e…\u003creset\u003e"
+      ],
+      "hidden": false,
+      "renders": 1,
+      "consumed": false
+    },
+    {
+      "step": 2,
+      "label": "tab",
+      "lines": [
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        " ← \u003cfg:muted\u003e □ Database \u003c/fg\u003e \u003cbg:selectedBg\u003e\u003cfg:text\u003e □ Template \u003c/fg\u003e\u003c/bg\u003e \u003cfg:muted\u003e □ Library \u003c/fg\u003e \u003cfg:dim\u003e ✓ Submit \u003c/fg\u003e →",
+        "",
+        "",
+        " \u003cb\u003eWhich template?\u003c/b\u003e                                                                                    ",
+        "",
+        "\u003cfg:accent\u003e\u003cb\u003e❯ 1. Rich\u003c/b\u003e\u003c/fg\u003e                                              \u003cfg:accent\u003e┌───────────────────────────────────────────┐\u003c/fg\u003e",
+        "     \u003cfg:muted\u003eMarkdown showcase\u003c/fg\u003e                                 \u003cfg:accent\u003e│\u003c/fg\u003e \u003cfg:mdHeading\u003e\u003cb\u003e\u003cu\u003eHeading one\u003c/u\u003e\u003c/b\u003e\u003c/fg\u003e                              \u003creset\u003e \u003cfg:accent\u003e│\u003c/fg\u003e",
+        "  2. Plain                                             \u003cfg:accent\u003e│\u003c/fg\u003e                                          \u003creset\u003e \u003cfg:accent\u003e│\u003c/fg\u003e",
+        "     \u003cfg:muted\u003eJust text\u003c/fg\u003e                                         \u003cfg:accent\u003e│\u003c/fg\u003e Some \u003cb\u003ebold\u003c/b\u003e, \u003ci\u003eitalic\u003c/i\u003e, \u003cfg:mdCode\u003einline code\u003c/fg\u003e and a \u003cfg:mdLink\u003e\u003cu\u003elink\u003creset\u003e \u003cfg:accent\u003e│\u003c/fg\u003e",
+        "  3. Code                                              \u003cfg:accent\u003e│\u003c/fg\u003e \u003cfg:mdLinkUrl\u003e(https://example.com)\u003c/fg\u003e.                   \u003creset\u003e \u003cfg:accent\u003e│\u003c/fg\u003e",
+        "     \u003cfg:muted\u003eFenced code\u003c/fg\u003e                                       \u003cfg:accent\u003e│\u003c/fg\u003e                                          \u003creset\u003e \u003cfg:accent\u003e│\u003c/fg\u003e",
+        "  4. Type something.                                   \u003cfg:accent\u003e│\u003c/fg\u003e \u003cfg:mdListBullet\u003e- \u003c/fg\u003efirst item                             \u003creset\u003e \u003cfg:accent\u003e│\u003c/fg\u003e",
+        "                                                       \u003cfg:accent\u003e│\u003c/fg\u003e \u003cfg:mdListBullet\u003e- \u003c/fg\u003esecond item                            \u003creset\u003e \u003cfg:accent\u003e│\u003c/fg\u003e",
+        "                                                       \u003cfg:accent\u003e│\u003c/fg\u003e     \u003cfg:mdListBullet\u003e- \u003c/fg\u003enested item                        \u003creset\u003e \u003cfg:accent\u003e│\u003c/fg\u003e",
+        "                                                       \u003cfg:accent\u003e│\u003c/fg\u003e                                          \u003creset\u003e \u003cfg:accent\u003e│\u003c/fg\u003e",
+        "                                                       \u003cfg:accent\u003e│\u003c/fg\u003e \u003cfg:mdListBullet\u003e1. \u003c/fg\u003eone                                   \u003creset\u003e \u003cfg:accent\u003e│\u003c/fg\u003e",
+        "                                                       \u003cfg:accent\u003e│\u003c/fg\u003e \u003cfg:mdListBullet\u003e2. \u003c/fg\u003etwo                                   \u003creset\u003e \u003cfg:accent\u003e│\u003c/fg\u003e",
+        "                                                       \u003cfg:accent\u003e│\u003c/fg\u003e                                          \u003creset\u003e \u003cfg:accent\u003e│\u003c/fg\u003e",
+        "                                                       \u003cfg:accent\u003e│\u003c/fg\u003e \u003cfg:mdQuoteBorder\u003e│ \u003c/fg\u003e\u003cfg:mdQuote\u003e\u003ci\u003ea quoted line\u003c/i\u003e\u003c/fg\u003e                          \u003creset\u003e \u003cfg:accent\u003e│\u003c/fg\u003e",
+        "\u003cfg:dim\u003e↓\u003c/fg\u003e",
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "",
+        " \u003cfg:dim\u003eEnter to select · ↑/↓ to navigate · n to add notes · Tab to switch questions · Esc to cancel · Ctr\u003creset\u003e…\u003creset\u003e"
+      ],
+      "hidden": false,
+      "renders": 2,
+      "consumed": false
+    },
+    {
+      "step": 3,
+      "label": "down",
+      "lines": [
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        " ← \u003cfg:muted\u003e □ Database \u003c/fg\u003e \u003cbg:selectedBg\u003e\u003cfg:text\u003e □ Template \u003c/fg\u003e\u003c/bg\u003e \u003cfg:muted\u003e □ Library \u003c/fg\u003e \u003cfg:dim\u003e ✓ Submit \u003c/fg\u003e →",
+        "",
+        "",
+        " \u003cb\u003eWhich template?\u003c/b\u003e                                                                                    ",
+        "",
+        "  1. Rich                         \u003cfg:accent\u003e┌────────────────────────────────────────────────────────────────┐\u003c/fg\u003e",
+        "     \u003cfg:muted\u003eMarkdown showcase\u003c/fg\u003e            \u003cfg:accent\u003e│\u003c/fg\u003e no markup here, only a sentence that is long enough to wrap in\u003creset\u003e \u003cfg:accent\u003e│\u003c/fg\u003e",
+        "\u003cfg:accent\u003e\u003cb\u003e❯ 2. Plain\u003c/b\u003e\u003c/fg\u003e                        \u003cfg:accent\u003e│\u003c/fg\u003e a narrow pane.                                                \u003creset\u003e \u003cfg:accent\u003e│\u003c/fg\u003e",
+        "     \u003cfg:muted\u003eJust text\u003c/fg\u003e                    \u003cfg:accent\u003e└────────────────────────────────────────────────────────────────┘\u003c/fg\u003e",
+        "  3. Code                       ",
+        "     \u003cfg:muted\u003eFenced code\u003c/fg\u003e                  \u003cfg:muted\u003eNotes: press n to add notes\u003c/fg\u003e",
+        "  4. Type something.            ",
+        "",
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "",
+        " \u003cfg:dim\u003eEnter to select · ↑/↓ to navigate · n to add notes · Tab to switch questions · Esc to cancel · Ctr\u003creset\u003e…\u003creset\u003e",
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "",
+        " \u003cfg:dim\u003eEnter to select · ↑/↓ to navigate · n to add notes · Tab to switch questions · Esc to cancel · Ctr\u003creset\u003e…\u003creset\u003e"
+      ],
+      "hidden": false,
+      "renders": 3,
+      "consumed": false
+    },
+    {
+      "step": 4,
+      "label": "tab",
+      "lines": [
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        " ← \u003cfg:muted\u003e □ Database \u003c/fg\u003e \u003cfg:muted\u003e □ Template \u003c/fg\u003e \u003cbg:selectedBg\u003e\u003cfg:text\u003e □ Library \u003c/fg\u003e\u003c/bg\u003e \u003cfg:dim\u003e ✓ Submit \u003c/fg\u003e →",
+        "",
+        "",
+        " \u003cb\u003eWhich library should we use for date formatting?\u003c/b\u003e                                                   ",
+        "",
+        "\u003cfg:accent\u003e\u003cb\u003e❯ 1. date-fns (Recommended)\u003c/b\u003e\u003c/fg\u003e",
+        "     \u003cfg:muted\u003eModular, tree-shakeable functions\u003c/fg\u003e",
+        "  2. Luxon",
+        "     \u003cfg:muted\u003eImmutable wrapper with time zone support\u003c/fg\u003e",
+        "  3. Day.js",
+        "     \u003cfg:muted\u003eTiny Moment-compatible API\u003c/fg\u003e",
+        "  4. Type something.",
+        "",
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "",
+        " \u003cfg:dim\u003eEnter to select · ↑/↓ to navigate · n to add notes · Tab to switch questions · Esc to cancel · Ctr\u003creset\u003e…\u003creset\u003e",
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "",
+        " \u003cfg:dim\u003eEnter to select · ↑/↓ to navigate · n to add notes · Tab to switch questions · Esc to cancel · Ctr\u003creset\u003e…\u003creset\u003e"
+      ],
+      "hidden": false,
+      "renders": 4,
+      "consumed": false
+    },
+    {
+      "step": 5,
+      "label": "tab",
+      "lines": [
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        " ← \u003cfg:muted\u003e □ Database \u003c/fg\u003e \u003cfg:muted\u003e □ Template \u003c/fg\u003e \u003cfg:muted\u003e □ Library \u003c/fg\u003e \u003cbg:selectedBg\u003e\u003cfg:text\u003e ✓ Submit \u003c/fg\u003e\u003c/bg\u003e →",
+        "",
+        "",
+        " \u003cb\u003e\u003cfg:accent\u003eReview your answers\u003c/fg\u003e\u003c/b\u003e                                                                                ",
+        "",
+        "",
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "",
+        " \u003cfg:warning\u003e⚠ Answer remaining questions before submitting: Database, Template, Library\u003c/fg\u003e                        ",
+        "❯ 1. \u003cfg:accent\u003e\u003cb\u003eSubmit answers\u003c/b\u003e\u003c/fg\u003e",
+        "  2. \u003cfg:text\u003eCancel\u003c/fg\u003e",
+        " \u003cfg:dim\u003eEnter to select · ↑/↓ to navigate · n to add a note · Esc to cancel\u003c/fg\u003e",
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "",
+        " \u003cfg:warning\u003e⚠ Answer remaining questions before submitting: Database, Template, Library\u003c/fg\u003e                        ",
+        "❯ 1. \u003cfg:accent\u003e\u003cb\u003eSubmit answers\u003c/b\u003e\u003c/fg\u003e",
+        "  2. \u003cfg:text\u003eCancel\u003c/fg\u003e",
+        " \u003cfg:dim\u003eEnter to select · ↑/↓ to navigate · n to add a note · Esc to cancel\u003c/fg\u003e"
+      ],
+      "hidden": false,
+      "renders": 5,
+      "consumed": false
+    },
+    {
+      "step": 6,
+      "label": "stab",
+      "lines": [
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        " ← \u003cfg:muted\u003e □ Database \u003c/fg\u003e \u003cfg:muted\u003e □ Template \u003c/fg\u003e \u003cbg:selectedBg\u003e\u003cfg:text\u003e □ Library \u003c/fg\u003e\u003c/bg\u003e \u003cfg:dim\u003e ✓ Submit \u003c/fg\u003e →",
+        "",
+        "",
+        " \u003cb\u003eWhich library should we use for date formatting?\u003c/b\u003e                                                   ",
+        "",
+        "\u003cfg:accent\u003e\u003cb\u003e❯ 1. date-fns (Recommended)\u003c/b\u003e\u003c/fg\u003e",
+        "     \u003cfg:muted\u003eModular, tree-shakeable functions\u003c/fg\u003e",
+        "  2. Luxon",
+        "     \u003cfg:muted\u003eImmutable wrapper with time zone support\u003c/fg\u003e",
+        "  3. Day.js",
+        "     \u003cfg:muted\u003eTiny Moment-compatible API\u003c/fg\u003e",
+        "  4. Type something.",
+        "",
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "",
+        " \u003cfg:dim\u003eEnter to select · ↑/↓ to navigate · n to add notes · Tab to switch questions · Esc to cancel · Ctr\u003creset\u003e…\u003creset\u003e",
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "",
+        " \u003cfg:dim\u003eEnter to select · ↑/↓ to navigate · n to add notes · Tab to switch questions · Esc to cancel · Ctr\u003creset\u003e…\u003creset\u003e"
+      ],
+      "hidden": false,
+      "renders": 6,
+      "consumed": false
+    },
+    {
+      "step": 7,
+      "label": "stab",
+      "lines": [
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        " ← \u003cfg:muted\u003e □ Database \u003c/fg\u003e \u003cbg:selectedBg\u003e\u003cfg:text\u003e □ Template \u003c/fg\u003e\u003c/bg\u003e \u003cfg:muted\u003e □ Library \u003c/fg\u003e \u003cfg:dim\u003e ✓ Submit \u003c/fg\u003e →",
+        "",
+        "",
+        " \u003cb\u003eWhich template?\u003c/b\u003e                                                                                    ",
+        "",
+        "\u003cfg:accent\u003e\u003cb\u003e❯ 1. Rich\u003c/b\u003e\u003c/fg\u003e                                              \u003cfg:accent\u003e┌───────────────────────────────────────────┐\u003c/fg\u003e",
+        "     \u003cfg:muted\u003eMarkdown showcase\u003c/fg\u003e                                 \u003cfg:accent\u003e│\u003c/fg\u003e \u003cfg:mdHeading\u003e\u003cb\u003e\u003cu\u003eHeading one\u003c/u\u003e\u003c/b\u003e\u003c/fg\u003e                              \u003creset\u003e \u003cfg:accent\u003e│\u003c/fg\u003e",
+        "  2. Plain                                             \u003cfg:accent\u003e│\u003c/fg\u003e                                          \u003creset\u003e \u003cfg:accent\u003e│\u003c/fg\u003e",
+        "     \u003cfg:muted\u003eJust text\u003c/fg\u003e                                         \u003cfg:accent\u003e│\u003c/fg\u003e Some \u003cb\u003ebold\u003c/b\u003e, \u003ci\u003eitalic\u003c/i\u003e, \u003cfg:mdCode\u003einline code\u003c/fg\u003e and a \u003cfg:mdLink\u003e\u003cu\u003elink\u003creset\u003e \u003cfg:accent\u003e│\u003c/fg\u003e",
+        "  3. Code                                              \u003cfg:accent\u003e│\u003c/fg\u003e \u003cfg:mdLinkUrl\u003e(https://example.com)\u003c/fg\u003e.                   \u003creset\u003e \u003cfg:accent\u003e│\u003c/fg\u003e",
+        "     \u003cfg:muted\u003eFenced code\u003c/fg\u003e                                       \u003cfg:accent\u003e│\u003c/fg\u003e                                          \u003creset\u003e \u003cfg:accent\u003e│\u003c/fg\u003e",
+        "  4. Type something.                                   \u003cfg:accent\u003e│\u003c/fg\u003e \u003cfg:mdListBullet\u003e- \u003c/fg\u003efirst item                             \u003creset\u003e \u003cfg:accent\u003e│\u003c/fg\u003e",
+        "                                                       \u003cfg:accent\u003e│\u003c/fg\u003e \u003cfg:mdListBullet\u003e- \u003c/fg\u003esecond item                            \u003creset\u003e \u003cfg:accent\u003e│\u003c/fg\u003e",
+        "                                                       \u003cfg:accent\u003e│\u003c/fg\u003e     \u003cfg:mdListBullet\u003e- \u003c/fg\u003enested item                        \u003creset\u003e \u003cfg:accent\u003e│\u003c/fg\u003e",
+        "                                                       \u003cfg:accent\u003e│\u003c/fg\u003e                                          \u003creset\u003e \u003cfg:accent\u003e│\u003c/fg\u003e",
+        "                                                       \u003cfg:accent\u003e│\u003c/fg\u003e \u003cfg:mdListBullet\u003e1. \u003c/fg\u003eone                                   \u003creset\u003e \u003cfg:accent\u003e│\u003c/fg\u003e",
+        "                                                       \u003cfg:accent\u003e│\u003c/fg\u003e \u003cfg:mdListBullet\u003e2. \u003c/fg\u003etwo                                   \u003creset\u003e \u003cfg:accent\u003e│\u003c/fg\u003e",
+        "                                                       \u003cfg:accent\u003e│\u003c/fg\u003e                                          \u003creset\u003e \u003cfg:accent\u003e│\u003c/fg\u003e",
+        "                                                       \u003cfg:accent\u003e│\u003c/fg\u003e \u003cfg:mdQuoteBorder\u003e│ \u003c/fg\u003e\u003cfg:mdQuote\u003e\u003ci\u003ea quoted line\u003c/i\u003e\u003c/fg\u003e                          \u003creset\u003e \u003cfg:accent\u003e│\u003c/fg\u003e",
+        "\u003cfg:dim\u003e↓\u003c/fg\u003e",
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "",
+        " \u003cfg:dim\u003eEnter to select · ↑/↓ to navigate · n to add notes · Tab to switch questions · Esc to cancel · Ctr\u003creset\u003e…\u003creset\u003e"
+      ],
+      "hidden": false,
+      "renders": 7,
+      "consumed": false
+    },
+    {
+      "step": 8,
+      "label": "enter",
+      "lines": [
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        " ← \u003cfg:muted\u003e □ Database \u003c/fg\u003e \u003cfg:success\u003e ■ Template \u003c/fg\u003e \u003cbg:selectedBg\u003e\u003cfg:text\u003e □ Library \u003c/fg\u003e\u003c/bg\u003e \u003cfg:dim\u003e ✓ Submit \u003c/fg\u003e →",
+        "",
+        "",
+        " \u003cb\u003eWhich library should we use for date formatting?\u003c/b\u003e                                                   ",
+        "",
+        "\u003cfg:accent\u003e\u003cb\u003e❯ 1. date-fns (Recommended)\u003c/b\u003e\u003c/fg\u003e",
+        "     \u003cfg:muted\u003eModular, tree-shakeable functions\u003c/fg\u003e",
+        "  2. Luxon",
+        "     \u003cfg:muted\u003eImmutable wrapper with time zone support\u003c/fg\u003e",
+        "  3. Day.js",
+        "     \u003cfg:muted\u003eTiny Moment-compatible API\u003c/fg\u003e",
+        "  4. Type something.",
+        "",
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "",
+        " \u003cfg:dim\u003eEnter to select · ↑/↓ to navigate · n to add notes · Tab to switch questions · Esc to cancel · Ctr\u003creset\u003e…\u003creset\u003e",
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "",
+        " \u003cfg:dim\u003eEnter to select · ↑/↓ to navigate · n to add notes · Tab to switch questions · Esc to cancel · Ctr\u003creset\u003e…\u003creset\u003e"
+      ],
+      "hidden": false,
+      "renders": 8,
+      "consumed": false
+    },
+    {
+      "step": 9,
+      "label": "enter",
+      "lines": [
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        " ← \u003cfg:muted\u003e □ Database \u003c/fg\u003e \u003cfg:success\u003e ■ Template \u003c/fg\u003e \u003cfg:success\u003e ■ Library \u003c/fg\u003e \u003cbg:selectedBg\u003e\u003cfg:text\u003e ✓ Submit \u003c/fg\u003e\u003c/bg\u003e →",
+        "",
+        "",
+        " \u003cb\u003e\u003cfg:accent\u003eReview your answers\u003c/fg\u003e\u003c/b\u003e                                                                                ",
+        "",
+        " \u003cfg:muted\u003e ● Template\u003c/fg\u003e                                                                                        ",
+        "    \u003cfg:muted\u003e→\u003c/fg\u003e \u003cfg:text\u003eRich\u003c/fg\u003e                                                                                          ",
+        " \u003cfg:muted\u003e ● Library\u003c/fg\u003e                                                                                         ",
+        "    \u003cfg:muted\u003e→\u003c/fg\u003e \u003cfg:text\u003edate-fns (Recommended)\u003c/fg\u003e                                                                        ",
+        "",
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "",
+        " \u003cfg:warning\u003e⚠ Answer remaining questions before submitting: Database\u003c/fg\u003e                                           ",
+        "❯ 1. \u003cfg:accent\u003e\u003cb\u003eSubmit answers\u003c/b\u003e\u003c/fg\u003e",
+        "  2. \u003cfg:text\u003eCancel\u003c/fg\u003e",
+        " \u003cfg:dim\u003eEnter to select · ↑/↓ to navigate · n to add a note · Esc to cancel\u003c/fg\u003e",
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "",
+        " \u003cfg:warning\u003e⚠ Answer remaining questions before submitting: Database\u003c/fg\u003e                                           ",
+        "❯ 1. \u003cfg:accent\u003e\u003cb\u003eSubmit answers\u003c/b\u003e\u003c/fg\u003e",
+        "  2. \u003cfg:text\u003eCancel\u003c/fg\u003e",
+        " \u003cfg:dim\u003eEnter to select · ↑/↓ to navigate · n to add a note · Esc to cancel\u003c/fg\u003e"
+      ],
+      "hidden": false,
+      "renders": 9,
+      "consumed": false
+    },
+    {
+      "step": 10,
+      "label": "enter",
+      "lines": [
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        " ← \u003cfg:muted\u003e □ Database \u003c/fg\u003e \u003cfg:success\u003e ■ Template \u003c/fg\u003e \u003cfg:success\u003e ■ Library \u003c/fg\u003e \u003cbg:selectedBg\u003e\u003cfg:text\u003e ✓ Submit \u003c/fg\u003e\u003c/bg\u003e →",
+        "",
+        "",
+        " \u003cb\u003e\u003cfg:accent\u003eReview your answers\u003c/fg\u003e\u003c/b\u003e                                                                                ",
+        "",
+        " \u003cfg:muted\u003e ● Template\u003c/fg\u003e                                                                                        ",
+        "    \u003cfg:muted\u003e→\u003c/fg\u003e \u003cfg:text\u003eRich\u003c/fg\u003e                                                                                          ",
+        " \u003cfg:muted\u003e ● Library\u003c/fg\u003e                                                                                         ",
+        "    \u003cfg:muted\u003e→\u003c/fg\u003e \u003cfg:text\u003edate-fns (Recommended)\u003c/fg\u003e                                                                        ",
+        "",
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "",
+        " \u003cfg:warning\u003e⚠ Answer remaining questions before submitting: Database\u003c/fg\u003e                                           ",
+        "❯ 1. \u003cfg:accent\u003e\u003cb\u003eSubmit answers\u003c/b\u003e\u003c/fg\u003e",
+        "  2. \u003cfg:text\u003eCancel\u003c/fg\u003e",
+        " \u003cfg:dim\u003eEnter to select · ↑/↓ to navigate · n to add a note · Esc to cancel\u003c/fg\u003e",
+        "\u003cfg:accent\u003e────────────────────────────────────────────────────────────────────────────────────────────────────\u003c/fg\u003e",
+        "",
+        " \u003cfg:warning\u003e⚠ Answer remaining questions before submitting: Database\u003c/fg\u003e                                           ",
+        "❯ 1. \u003cfg:accent\u003e\u003cb\u003eSubmit answers\u003c/b\u003e\u003c/fg\u003e",
+        "  2. \u003cfg:text\u003eCancel\u003c/fg\u003e",
+        " \u003cfg:dim\u003eEnter to select · ↑/↓ to navigate · n to add a note · Esc to cancel\u003c/fg\u003e"
+      ],
+      "hidden": false,
+      "renders": 10,
+      "consumed": false
+    }
+  ],
+  "result": {
+    "answers": [
+      {
+        "answer": "Rich",
+        "kind": "option",
+        "preview": "# Heading one\n\nSome **bold**, *italic*, `inline code` and a [link](https://example.com).\n\n- first item\n- second item\n  - nested item\n\n1. one\n2. two\n\n\u003e a quoted line\n\n```\nplain fence\n  indented\n```\n\n---\n\n| a | b |\n|---|---|\n| 1 | 2 |",
+        "question": "Which template?",
+        "questionIndex": 1
+      },
+      {
+        "answer": "date-fns (Recommended)",
+        "kind": "option",
+        "question": "Which library should we use for date formatting?",
+        "questionIndex": 2
+      }
+    ],
+    "cancelled": false
+  },
+  "toolResult": {
+    "content": [
+      {
+        "type": "text",
+        "text": "User has answered your questions: \"Which template?\"=\"Rich\". selected preview: # Heading one\n\nSome **bold**, *italic*, `inline code` and a [link](https://example.com).\n\n- first item\n- second item\n  - nested item\n\n1. one\n2. two\n\n\u003e a quoted line\n\n```\nplain fence\n  indented\n```\n\n---\n\n| a | b |\n|---|---|\n| 1 | 2 |. \"Which library should we use for date formatting?\"=\"date-fns (Recommended)\". unanswered: \"Which database fits the workload?\". You can now continue with the user's answers in mind."
+      }
+    ],
+    "details": {
+      "answers": [
+        {
+          "answer": "Rich",
+          "kind": "option",
+          "preview": "# Heading one\n\nSome **bold**, *italic*, `inline code` and a [link](https://example.com).\n\n- first item\n- second item\n  - nested item\n\n1. one\n2. two\n\n\u003e a quoted line\n\n```\nplain fence\n  indented\n```\n\n---\n\n| a | b |\n|---|---|\n| 1 | 2 |",
+          "question": "Which template?",
+          "questionIndex": 1
+        },
+        {
+          "answer": "date-fns (Recommended)",
+          "kind": "option",
+          "question": "Which library should we use for date formatting?",
+          "questionIndex": 2
+        }
+      ],
+      "cancelled": false,
+      "unanswered": [
+        0
+      ]
+    }
+  },
+  "events": [
+    {
+      "channel": "rpiv:ask-user:prompt",
+      "payload": {
+        "questions": [
+          {
+            "header": "Database",
+            "multiSelect": false,
+            "options": [
+              {
+                "description": "Embedded, zero setup",
+                "hasPreview": true,
+                "label": "SQLite"
+              },
+              {
+                "description": "Server, concurrent writers",
+                "hasPreview": true,
+                "label": "Postgres"
+              },
+              {
+                "description": "Columnar analytics",
+                "hasPreview": true,
+                "label": "DuckDB"
+              }
+            ],
+            "question": "Which database fits the workload?"
+          },
+          {
+            "header": "Template",
+            "multiSelect": false,
+            "options": [
+              {
+                "description": "Markdown showcase",
+                "hasPreview": true,
+                "label": "Rich"
+              },
+              {
+                "description": "Just text",
+                "hasPreview": true,
+                "label": "Plain"
+              },
+              {
+                "description": "Fenced code",
+                "hasPreview": true,
+                "label": "Code"
+              }
+            ],
+            "question": "Which template?"
+          },
+          {
+            "header": "Library",
+            "multiSelect": false,
+            "options": [
+              {
+                "description": "Modular, tree-shakeable functions",
+                "hasPreview": false,
+                "label": "date-fns (Recommended)"
+              },
+              {
+                "description": "Immutable wrapper with time zone support",
+                "hasPreview": false,
+                "label": "Luxon"
+              },
+              {
+                "description": "Tiny Moment-compatible API",
+                "hasPreview": false,
+                "label": "Day.js"
+              }
+            ],
+            "question": "Which library should we use for date formatting?"
+          }
+        ]
+      }
+    },
+    {
+      "channel": "rpiv:ask-user:blocked",
+      "payload": {
+        "active": true
+      }
+    },
+    {
+      "channel": "rpiv:ask-user:blocked",
+      "payload": {
+        "active": false
+      }
+    }
+  ],
+  "notifications": [],
+  "listener": {
+    "registered": true,
+    "removed": true
+  }
 }

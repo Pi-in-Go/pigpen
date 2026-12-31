@@ -2,7 +2,6 @@ package rpiv_web_tools
 
 import (
 	"fmt"
-	"os"
 	"strings"
 
 	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
@@ -112,10 +111,7 @@ func formatShowConfigMessage(cfg webToolsConfig) string {
 	name, source := activeProvider(cfg)
 	lines = append(lines, fmt.Sprintf("  active provider: %s (source: %s)", name, source))
 	for _, meta := range providers {
-		envKey := ""
-		if meta.EnvVar != "" {
-			envKey = envTrim(meta.EnvVar)
-		}
+		envKey := envAPIKey(&meta)
 		configKey, hasConfig := cfg.apiKey(meta.Name)
 		configKey = jsTrim(configKey)
 		legacyKey := ""
@@ -126,7 +122,7 @@ func formatShowConfigMessage(cfg webToolsConfig) string {
 		// `envKey ?? configKey ?? legacyKey`: the first defined value wins, even when it is empty.
 		resolved, resolvedSet := "", false
 		switch {
-		case meta.EnvVar != "" && os.Getenv(meta.EnvVar) != "" || false:
+		case envKey != "":
 			resolved, resolvedSet = envKey, true
 		case hasConfig:
 			resolved, resolvedSet = configKey, true
@@ -217,12 +213,7 @@ func webToolsCommand(ctx sdk.Context, args string) error {
 		}
 	}
 	hasKey := func(p providerMeta) bool {
-		if p.BaseURLEnvVar != "" {
-			u, _ := current.baseURL(p.Name)
-			return envTrim(p.BaseURLEnvVar) != "" || jsTrim(u) != ""
-		}
-		_, ok := resolveProviderAPIKey(p.Name, current)
-		return ok
+		return isProviderConfigured(&p, current)
 	}
 	labelOf := func(p providerMeta) string {
 		var markers []string
@@ -287,6 +278,7 @@ func webToolsCommand(ctx sdk.Context, args string) error {
 			ctx.Notify(fmt.Sprintf("Failed to save %s config to %s — disk write failed", meta.Label, configPath()), "error")
 			return nil
 		}
+		refreshWebSearchSchema(ctx)
 		if result.BaseURL != "" {
 			ctx.Notify(fmt.Sprintf("Saved %s config (url: %s) to %s", meta.Label, result.BaseURL, configPath()), "info")
 		} else {
@@ -328,12 +320,19 @@ func webToolsCommand(ctx sdk.Context, args string) error {
 		ctx.Notify(fmt.Sprintf("Failed to save %s API key to %s — disk write failed", meta.Label, configPath()), "error")
 		return nil
 	}
+	refreshWebSearchSchema(ctx)
 	if trimmed != "" {
 		ctx.Notify(fmt.Sprintf("Saved %s API key to %s", meta.Label, configPath()), "info")
 	} else {
 		ctx.Notify(fmt.Sprintf("Active provider set to %s; existing key kept", meta.Label), "info")
 	}
 	return nil
+}
+
+// refreshWebSearchSchema re-registers web_search from the saved config so the model sees the updated
+// provider enum and default without a restart (#204).
+func refreshWebSearchSchema(ctx sdk.Context) {
+	ctx.RegisterTool(webSearchToolDefinition(readConfig()))
 }
 
 func cloneConfig(c webToolsConfig) webToolsConfig {

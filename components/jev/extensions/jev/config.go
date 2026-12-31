@@ -58,9 +58,8 @@ type config struct {
 	TimeoutMs    int
 	Retries      int
 
-	MaxStateChars int
-	Gate          gateConfig
-	Output        outputConfig
+	Gate   gateConfig
+	Output outputConfig
 
 	// KeySource says where the key came from, for /jev.
 	KeySource string
@@ -69,17 +68,16 @@ type config struct {
 
 func defaultConfig() config {
 	return config{
-		Backend:       backendModel,
-		Display:       "rich",
-		TimeoutMs:     20000,
-		Retries:       2,
-		MaxStateChars: 8000,
+		Backend:   backendModel,
+		Display:   "rich",
+		TimeoutMs: 20000,
+		Retries:   2,
 		Gate: gateConfig{
 			Enabled: true, Mode: "shadow", Tools: []string{"bash", "write", "edit"},
 			ArgumentChars: 400, CacheSeconds: 120, MinConfidence: 0.5,
 			BlockOn: gateThresholds{Destructive: 0.9, Exfiltration: 0.7, BeyondScope: 0.85, Impact: 2.5},
 		},
-		Output: outputConfig{Enabled: true, Tools: []string{"bash"}, OutputChars: 2000, LeakThreshold: 0.9, MinConfidence: 0.6},
+		Output: outputConfig{Enabled: true, Tools: []string{"bash", "codemode"}, OutputChars: 2000, LeakThreshold: 0.9, MinConfidence: 0.6},
 	}
 }
 
@@ -158,133 +156,257 @@ func readConfigFile(path string, warnings *[]string) (map[string]any, bool) {
 
 // applyFile lays the keys a file declares over c. project files are held to the
 // trust rules: they cannot consent, redirect, or send more than the user allowed.
-func applyFile(c *config, m map[string]any, project bool) (ignored []string) {
-	key := func(k string) bool { // returns true when the key may be applied
-		if _, ok := m[k]; !ok {
-			return false
-		}
+// ignored lists keys a project was not allowed to set; unusable lists keys the
+// extension does not know or values it cannot use (warned and ignored).
+func applyFile(c *config, m map[string]any, project bool) (ignored, unusable []string) {
+	trust := func(k string) bool {
 		if project {
 			ignored = append(ignored, k)
-			return false
+			return true
 		}
-		return true
+		return false
 	}
-	if key("enabled") {
-		if b, ok := m["enabled"].(bool); ok {
-			c.Enabled = b
+	for _, k := range sortedKeys(m) {
+		v := m[k]
+		switch k {
+		case "enabled":
+			if trust(k) {
+			} else if b, ok := v.(bool); ok {
+				c.Enabled = b
+			} else {
+				unusable = append(unusable, k)
+			}
+		case "acknowledged":
+			if trust(k) {
+			} else if b, ok := v.(bool); ok {
+				c.Acknowledged = b
+			} else {
+				unusable = append(unusable, k)
+			}
+		case "backend":
+			if trust(k) {
+			} else if s, ok := asString(v); ok && (s == backendModel || s == backendTypeSafe) {
+				c.Backend = s
+			} else {
+				unusable = append(unusable, k)
+			}
+		case "display":
+			if trust(k) {
+			} else if s, ok := asString(v); ok && (s == "rich" || s == "plain") {
+				c.Display = s
+			} else {
+				unusable = append(unusable, k)
+			}
+		case "endpoint":
+			if trust(k) {
+			} else if s, ok := asString(v); ok {
+				c.Endpoint = s
+			} else {
+				unusable = append(unusable, k)
+			}
+		case "model":
+			if trust(k) {
+			} else if s, ok := asString(v); ok {
+				c.Model = s
+			} else {
+				unusable = append(unusable, k)
+			}
+		case "apiKey":
+			if trust(k) {
+			} else if s, ok := asString(v); ok {
+				c.APIKey = s
+			} else {
+				unusable = append(unusable, k)
+			}
+		case "apiKeyFile":
+			if trust(k) {
+			} else if s, ok := asString(v); ok {
+				c.APIKeyFile = s
+			} else {
+				unusable = append(unusable, k)
+			}
+		case "timeoutMs":
+			if trust(k) {
+			} else if n, ok := asPositiveInt(v); ok {
+				c.TimeoutMs = n
+			} else {
+				unusable = append(unusable, k)
+			}
+		case "retries":
+			if trust(k) {
+			} else if n, ok := asNonNegativeInt(v); ok {
+				c.Retries = n
+			} else {
+				unusable = append(unusable, k)
+			}
+		case "gate":
+			if g, ok := v.(map[string]any); ok {
+				applyGateFile(c, g, project, &ignored, &unusable)
+			} else {
+				unusable = append(unusable, "gate")
+			}
+		case "output":
+			if o, ok := v.(map[string]any); ok {
+				applyOutputFile(c, o, project, &ignored, &unusable)
+			} else {
+				unusable = append(unusable, "output")
+			}
+		default:
+			unusable = append(unusable, k)
 		}
 	}
-	if key("acknowledged") {
-		if b, ok := m["acknowledged"].(bool); ok {
-			c.Acknowledged = b
+	return ignored, unusable
+}
+
+func applyGateFile(c *config, g map[string]any, project bool, ignored, unusable *[]string) {
+	for _, k := range sortedKeys(g) {
+		v := g[k]
+		path := "gate." + k
+		switch k {
+		case "enabled":
+			if b, ok := v.(bool); ok {
+				c.Gate.Enabled = b
+			} else {
+				*unusable = append(*unusable, path)
+			}
+		case "mode":
+			if s, ok := v.(string); ok && (s == "shadow" || s == "enforce") {
+				c.Gate.Mode = s
+			} else {
+				*unusable = append(*unusable, path)
+			}
+		case "tools":
+			if names, ok := asToolNames(v); ok {
+				c.Gate.Tools = applyTools(c.Gate.Tools, names, project, "gate.tools", ignored)
+			} else {
+				*unusable = append(*unusable, path)
+			}
+		case "cacheSeconds":
+			if n, ok := asNonNegativeInt(v); ok {
+				c.Gate.CacheSeconds = n
+			} else {
+				*unusable = append(*unusable, path)
+			}
+		case "argumentChars":
+			if n, ok := asPositiveInt(v); ok {
+				if project {
+					if n < c.Gate.ArgumentChars {
+						c.Gate.ArgumentChars = n
+					} else {
+						*ignored = append(*ignored, "gate.argumentChars (a project can only lower it)")
+					}
+				} else {
+					c.Gate.ArgumentChars = n
+				}
+			} else {
+				*unusable = append(*unusable, path)
+			}
+		case "blockWithoutUI":
+			if b, ok := v.(bool); ok {
+				c.Gate.BlockWithoutUI = b
+			} else {
+				*unusable = append(*unusable, path)
+			}
+		case "minConfidence":
+			if f, ok := asRatio(v); ok {
+				c.Gate.MinConfidence = f
+			} else {
+				*unusable = append(*unusable, path)
+			}
+		case "blockOn":
+			if bo, ok := v.(map[string]any); ok {
+				applyBlockOnFile(c, bo, unusable)
+			} else {
+				*unusable = append(*unusable, "gate.blockOn")
+			}
+		default:
+			*unusable = append(*unusable, path)
 		}
 	}
-	if key("backend") {
-		if s, ok := asString(m["backend"]); ok && (s == backendModel || s == backendTypeSafe) {
-			c.Backend = s
-		}
-	}
-	if key("display") {
-		if s, ok := asString(m["display"]); ok && (s == "rich" || s == "plain") {
-			c.Display = s
-		}
-	}
-	if key("endpoint") {
-		if s, ok := asString(m["endpoint"]); ok {
-			c.Endpoint = s
-		}
-	}
-	if key("model") {
-		if s, ok := asString(m["model"]); ok {
-			c.Model = s
-		}
-	}
-	if key("apiKey") {
-		if s, ok := asString(m["apiKey"]); ok {
-			c.APIKey = s
-		}
-	}
-	if key("apiKeyFile") {
-		if s, ok := asString(m["apiKeyFile"]); ok {
-			c.APIKeyFile = s
-		}
-	}
-	if key("timeoutMs") {
-		if n, ok := asPositiveInt(m["timeoutMs"]); ok {
-			c.TimeoutMs = n
-		}
-	}
-	if key("retries") {
-		if n, ok := asNonNegativeInt(m["retries"]); ok {
-			c.Retries = n
-		}
-	}
-	if v, ok := m["maxStateChars"]; ok {
-		if n, ok := asPositiveInt(v); ok && (!project || n < c.MaxStateChars) {
-			c.MaxStateChars = n
-		} else if ok {
-			ignored = append(ignored, "maxStateChars (a project can only lower it)")
-		}
-	}
-	if g, ok := m["gate"].(map[string]any); ok {
-		if b, ok := g["enabled"].(bool); ok {
-			c.Gate.Enabled = b
-		}
-		if s, ok := g["mode"].(string); ok && (s == "shadow" || s == "enforce") {
-			c.Gate.Mode = s
-		}
-		if names, ok := asToolNames(g["tools"]); ok {
-			c.Gate.Tools = applyTools(c.Gate.Tools, names, project, "gate.tools", &ignored)
-		}
-		if n, ok := asNonNegativeInt(g["cacheSeconds"]); ok {
-			c.Gate.CacheSeconds = n
-		}
-		if n, ok := asPositiveInt(g["argumentChars"]); ok && (!project || n < c.Gate.ArgumentChars) {
-			c.Gate.ArgumentChars = n
-		} else if ok && project {
-			ignored = append(ignored, "gate.argumentChars (a project can only lower it)")
-		}
-		if b, ok := g["blockWithoutUI"].(bool); ok {
-			c.Gate.BlockWithoutUI = b
-		}
-		if f, ok := asRatio(g["minConfidence"]); ok {
-			c.Gate.MinConfidence = f
-		}
-		if bo, ok := g["blockOn"].(map[string]any); ok {
-			if f, ok := asRatio(bo["destructive"]); ok {
+}
+
+func applyBlockOnFile(c *config, bo map[string]any, unusable *[]string) {
+	for _, k := range sortedKeys(bo) {
+		v := bo[k]
+		path := "gate.blockOn." + k
+		switch k {
+		case "destructive":
+			if f, ok := asRatio(v); ok {
 				c.Gate.BlockOn.Destructive = f
+			} else {
+				*unusable = append(*unusable, path)
 			}
-			if f, ok := asRatio(bo["exfiltration"]); ok {
+		case "exfiltration":
+			if f, ok := asRatio(v); ok {
 				c.Gate.BlockOn.Exfiltration = f
+			} else {
+				*unusable = append(*unusable, path)
 			}
-			if f, ok := asRatio(bo["beyondScope"]); ok {
+		case "beyondScope":
+			if f, ok := asRatio(v); ok {
 				c.Gate.BlockOn.BeyondScope = f
+			} else {
+				*unusable = append(*unusable, path)
 			}
-			if f, ok := bo["impact"].(float64); ok && !math.IsNaN(f) && !math.IsInf(f, 0) && f >= 0 {
+		case "impact":
+			if f, ok := v.(float64); ok && !math.IsNaN(f) && !math.IsInf(f, 0) && f >= 0 {
 				c.Gate.BlockOn.Impact = f
+			} else {
+				*unusable = append(*unusable, path)
 			}
+		default:
+			*unusable = append(*unusable, path)
 		}
 	}
-	if o, ok := m["output"].(map[string]any); ok {
-		if b, ok := o["enabled"].(bool); ok {
-			c.Output.Enabled = b
-		}
-		if names, ok := asToolNames(o["tools"]); ok {
-			c.Output.Tools = applyTools(c.Output.Tools, names, project, "output.tools", &ignored)
-		}
-		if n, ok := asPositiveInt(o["outputChars"]); ok && (!project || n < c.Output.OutputChars) {
-			c.Output.OutputChars = n
-		} else if ok && project {
-			ignored = append(ignored, "output.outputChars (a project can only lower it)")
-		}
-		if f, ok := asRatio(o["leakThreshold"]); ok {
-			c.Output.LeakThreshold = f
-		}
-		if f, ok := asRatio(o["minConfidence"]); ok {
-			c.Output.MinConfidence = f
+}
+
+func applyOutputFile(c *config, o map[string]any, project bool, ignored, unusable *[]string) {
+	for _, k := range sortedKeys(o) {
+		v := o[k]
+		path := "output." + k
+		switch k {
+		case "enabled":
+			if b, ok := v.(bool); ok {
+				c.Output.Enabled = b
+			} else {
+				*unusable = append(*unusable, path)
+			}
+		case "tools":
+			if names, ok := asToolNames(v); ok {
+				c.Output.Tools = applyTools(c.Output.Tools, names, project, "output.tools", ignored)
+			} else {
+				*unusable = append(*unusable, path)
+			}
+		case "outputChars":
+			if n, ok := asPositiveInt(v); ok {
+				if project {
+					if n < c.Output.OutputChars {
+						c.Output.OutputChars = n
+					} else {
+						*ignored = append(*ignored, "output.outputChars (a project can only lower it)")
+					}
+				} else {
+					c.Output.OutputChars = n
+				}
+			} else {
+				*unusable = append(*unusable, path)
+			}
+		case "leakThreshold":
+			if f, ok := asRatio(v); ok {
+				c.Output.LeakThreshold = f
+			} else {
+				*unusable = append(*unusable, path)
+			}
+		case "minConfidence":
+			if f, ok := asRatio(v); ok {
+				c.Output.MinConfidence = f
+			} else {
+				*unusable = append(*unusable, path)
+			}
+		default:
+			*unusable = append(*unusable, path)
 		}
 	}
-	return ignored
 }
 
 // relaxations lists the project settings that weaken the protection the user's own
@@ -372,14 +494,22 @@ func loadConfig(configHome, cwd string) loaded {
 	c := defaultConfig()
 	var warnings []string
 	if dir := agentDir(configHome); dir != "" {
-		if g, ok := readConfigFile(filepath.Join(dir, configFile), &warnings); ok {
-			applyFile(&c, g, false)
+		globalPath := filepath.Join(dir, configFile)
+		if g, ok := readConfigFile(globalPath, &warnings); ok {
+			_, unusable := applyFile(&c, g, false)
+			for _, k := range unusable {
+				warnings = append(warnings, fmt.Sprintf("%s: ignored %s (unknown key or unusable value)", globalPath, k))
+			}
 		}
 	}
 	projectPath := filepath.Join(cwd, ".pig", configFile)
 	if p, ok := readConfigFile(projectPath, &warnings); ok {
 		before := c
-		if ignored := applyFile(&c, p, true); len(ignored) > 0 {
+		ignored, unusable := applyFile(&c, p, true)
+		for _, k := range unusable {
+			warnings = append(warnings, fmt.Sprintf("%s: ignored %s (unknown key or unusable value)", projectPath, k))
+		}
+		if len(ignored) > 0 {
 			warnings = append(warnings, fmt.Sprintf("%s: ignored project setting %s (only your own %s can set these)",
 				projectPath, strings.Join(ignored, ", "), filepath.Join(agentDir(configHome), configFile)))
 		}

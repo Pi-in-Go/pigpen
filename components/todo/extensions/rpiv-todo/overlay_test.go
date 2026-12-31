@@ -517,3 +517,34 @@ func TestOverlayExactSummaryAndClear(t *testing.T) {
 		contains(t, join(r.render()), "done")
 	})
 }
+
+func TestOverlayMaxWidgetLinesZero(t *testing.T) {
+	tw(t, fRender, "renders nothing while off, and the full panel on the next repaint after the config changes", func(t *testing.T) {
+		w, remove := configHome(t)
+		w(`{"maxWidgetLines":0}`)
+		r := newRig(act{"action": "create", "subject": "a"}, act{"action": "create", "subject": "b"})
+		eq(t, len(r.render()), 0, "off")
+		remove()
+		lines := r.render()
+		eq(t, len(lines), 4, "heading + 2 tasks + trailing spacer")
+		contains(t, lines[0], "Todos (0/2)")
+	})
+	tw(t, fRender, "stays off in tool-output expansion mode", func(t *testing.T) {
+		w, _ := configHome(t)
+		w(`{"maxWidgetLines":0}`)
+		r := newRig(act{"action": "create", "subject": "a"})
+		r.env.toolsExpanded = true
+		eq(t, len(r.render()), 0, "off")
+	})
+	tw(t, fRender, "does not queue completed tasks for hide while off", func(t *testing.T) {
+		w, remove := configHome(t)
+		w(`{"maxWidgetLines":0}`)
+		r := newRig(completes("done", 1, 1)...)
+		r.render()
+		r.ov.hideCompletedTasksFromPreviousTurn(r.env)
+		remove()
+		shown := join(r.render())
+		contains(t, shown, "done")
+		contains(t, shown, "✓")
+	})
+}

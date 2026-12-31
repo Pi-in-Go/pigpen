@@ -97,7 +97,7 @@ func TestPreviewBlockRenderer(t *testing.T) {
 	})
 	tw(t, previewBlockKey, "emits bordered box + blank + affordance when focused on preview-bearing option", func(t *testing.T) {
 		installFakeMarkdown(t)
-		lines := newR(previewQuestion).RenderBlock(60, 0, LayoutSideBySide, true, false)
+		lines := newR(previewQuestion).RenderBlock(60, 0, LayoutSideBySide, NotesAffordanceAdd)
 		if !anyLine(lines, func(l string) bool { return strings.HasPrefix(l, "┌") }) ||
 			!anyLine(lines, func(l string) bool { return strings.HasPrefix(l, "└") }) ||
 			!anyLineContains(lines, NotesAffordanceText) {
@@ -106,14 +106,14 @@ func TestPreviewBlockRenderer(t *testing.T) {
 	})
 	tw(t, previewBlockKey, "hides affordance when notesVisible=true (notes mode active)", func(t *testing.T) {
 		installFakeMarkdown(t)
-		lines := newR(previewQuestion).RenderBlock(60, 0, LayoutSideBySide, true, true)
+		lines := newR(previewQuestion).RenderBlock(60, 0, LayoutSideBySide, NotesAffordanceNone)
 		if anyLineContains(lines, NotesAffordanceText) {
 			t.Fatal("affordance must be hidden")
 		}
 	})
 	tw(t, previewBlockKey, "hides affordance when focused=false (cursor elsewhere)", func(t *testing.T) {
 		installFakeMarkdown(t)
-		lines := newR(previewQuestion).RenderBlock(60, 0, LayoutSideBySide, false, false)
+		lines := newR(previewQuestion).RenderBlock(60, 0, LayoutSideBySide, NotesAffordanceNone)
 		if anyLineContains(lines, NotesAffordanceText) {
 			t.Fatal("affordance must be hidden")
 		}
@@ -121,8 +121,8 @@ func TestPreviewBlockRenderer(t *testing.T) {
 	tw(t, previewBlockKey, "hides affordance when focused option lacks a preview (height contract preserved)", func(t *testing.T) {
 		installFakeMarkdown(t)
 		r := newR(previewQuestion)
-		linesA := r.RenderBlock(60, 0, LayoutSideBySide, true, false)
-		linesB := r.RenderBlock(60, 2, LayoutSideBySide, true, false)
+		linesA := r.RenderBlock(60, 0, LayoutSideBySide, NotesAffordanceAdd)
+		linesB := r.RenderBlock(60, 2, LayoutSideBySide, NotesAffordanceAdd)
 		if !anyLineContains(linesA, NotesAffordanceText) || anyLineContains(linesB, NotesAffordanceText) {
 			t.Fatal("affordance gating wrong")
 		}
@@ -135,7 +135,7 @@ func TestPreviewBlockRenderer(t *testing.T) {
 		r := newR(previewQuestion)
 		for _, idx := range []int{0, 1, 2} {
 			for _, mode := range []PreviewLayoutMode{LayoutSideBySide, LayoutStacked} {
-				if got, want := r.BlockHeight(60, idx, mode), len(r.RenderBlock(60, idx, mode, true, false)); got != want {
+				if got, want := r.BlockHeight(60, idx, mode), len(r.RenderBlock(60, idx, mode, NotesAffordanceAdd)); got != want {
 					t.Fatalf("idx %d %s: blockHeight %d != %d", idx, mode, got, want)
 				}
 			}
@@ -144,15 +144,15 @@ func TestPreviewBlockRenderer(t *testing.T) {
 	tw(t, previewBlockKey, "creates one Markdown per option lazily; revisit hits cache", func(t *testing.T) {
 		installFakeMarkdown(t)
 		r := newR(previewQuestion)
-		r.RenderBlock(60, 0, LayoutSideBySide, true, false)
+		r.RenderBlock(60, 0, LayoutSideBySide, NotesAffordanceAdd)
 		if previewMarkdownConstructed != 1 {
 			t.Fatalf("got %d", previewMarkdownConstructed)
 		}
-		r.RenderBlock(60, 1, LayoutSideBySide, true, false)
+		r.RenderBlock(60, 1, LayoutSideBySide, NotesAffordanceAdd)
 		if previewMarkdownConstructed != 2 {
 			t.Fatalf("got %d", previewMarkdownConstructed)
 		}
-		r.RenderBlock(60, 0, LayoutSideBySide, true, false)
+		r.RenderBlock(60, 0, LayoutSideBySide, NotesAffordanceAdd)
 		if previewMarkdownConstructed != 2 {
 			t.Fatalf("got %d", previewMarkdownConstructed)
 		}
@@ -160,12 +160,12 @@ func TestPreviewBlockRenderer(t *testing.T) {
 	tw(t, previewBlockKey, "invalidate() does NOT delete instances; subsequent renders re-use cache", func(t *testing.T) {
 		installFakeMarkdown(t)
 		r := newR(previewQuestion)
-		r.RenderBlock(60, 0, LayoutSideBySide, true, false)
+		r.RenderBlock(60, 0, LayoutSideBySide, NotesAffordanceAdd)
 		if previewMarkdownConstructed != 1 {
 			t.Fatalf("got %d", previewMarkdownConstructed)
 		}
 		r.Invalidate()
-		r.RenderBlock(60, 0, LayoutSideBySide, true, false)
+		r.RenderBlock(60, 0, LayoutSideBySide, NotesAffordanceAdd)
 		if previewMarkdownConstructed != 1 {
 			t.Fatalf("got %d", previewMarkdownConstructed)
 		}

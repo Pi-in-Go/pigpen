@@ -9,10 +9,12 @@ import (
 )
 
 const (
-	notesHeader       = "Notes:"
-	globalNotesHeader = "Global note:"
-	reviewGlobalHint  = "n to add a note"
-	reviewNoteLabel   = "Note"
+	notesHeader              = "Notes:"
+	globalNotesHeader        = "Global note:"
+	reviewGlobalHintTemplate = KeyPlaceholder + " to add a note"
+	reviewNoteLabel          = "Note"
+	// savedNoteLabel labels a question's saved note on the tab and the review (#197).
+	savedNoteLabel = "Note for this answer:"
 
 	noInputPlaceholder = "(no input)"
 )
@@ -90,6 +92,8 @@ type QuestionTabStrategyConfig struct {
 	GetCurrentBodyHeight func(width int) int
 	// CollapseKey is the resolved collapse key spec ("ctrl+]", "alt+o", or "off"); drives the footer's collapse hint.
 	CollapseKey string
+	// NotesKey is the resolved notes key; the footer hints name it.
+	NotesKey string
 }
 
 type QuestionTabStrategy struct {
@@ -145,14 +149,26 @@ func (s *QuestionTabStrategy) BodyHeight(width int, _ *DialogState) int {
 }
 
 func (s *QuestionTabStrategy) MidRows(state *DialogState) []tui.Component {
-	if !state.NotesVisible {
+	if state.NotesVisible {
+		return []tui.Component{
+			tui.NewText(s.config.Theme.Fg("muted", T("notes.header", notesHeader)), 1, 0, nil),
+			s.config.NotesInput,
+			tui.NewSpacer(1),
+		}
+	}
+	// A saved note stays visible once its editor closes (#197): one clipped row, so a long or
+	// multi-line note cannot crowd the options — the notes key reopens it in full.
+	note, ok := SelectSavedNote(state.NotesByTab, state.Answers, state.CurrentTab)
+	if !ok {
 		return []tui.Component{}
 	}
-	return []tui.Component{
-		tui.NewText(s.config.Theme.Fg("muted", T("notes.header", notesHeader)), 1, 0, nil),
-		s.config.NotesInput,
-		tui.NewSpacer(1),
+	firstLine, rest, hasRest := strings.Cut(note, "\n")
+	text := T("notes.saved_label", savedNoteLabel) + " " + firstLine
+	if hasRest {
+		text += " …"
 	}
+	_ = rest
+	return []tui.Component{&oneLineClippedText{text: s.config.Theme.Fg("dim", text), paddingLeft: 1}}
 }
 
 // FooterRows uses oneLineClippedText (not pi-tui Text): BuildHintText includes the collapse affordance, pushing
@@ -162,7 +178,7 @@ func (s *QuestionTabStrategy) FooterRows(state *DialogState) []tui.Component {
 	question := s.question(state)
 	return []tui.Component{
 		tui.NewSpacer(1),
-		&oneLineClippedText{text: s.config.Theme.Fg("dim", BuildHintText(question, s.config.IsMulti, state, s.config.CollapseKey)), paddingLeft: 1},
+		&oneLineClippedText{text: s.config.Theme.Fg("dim", BuildHintText(question, s.config.IsMulti, state, s.config.CollapseKey, s.config.NotesKey)), paddingLeft: 1},
 	}
 }
 
@@ -183,6 +199,8 @@ type SubmitTabStrategyConfig struct {
 	SubmitPicker tui.Component
 	// NotesInput is the shared notes Editor, mounted into MidRows while the global-note editor is open on this tab.
 	NotesInput tui.Component
+	// NotesKey is the resolved notes key; the footer hint names it.
+	NotesKey string
 }
 
 type SubmitTabStrategy struct {
@@ -220,7 +238,7 @@ func (s *SubmitTabStrategy) BodyComponent(state *DialogState) tui.Component {
 		c.AddChild(tui.NewText(th.Fg("muted", " ● "+label), 1, 0, nil))
 		c.AddChild(tui.NewText("   "+th.Fg("muted", "→")+" "+th.Fg("text", answerText), 1, 0, nil))
 		if a.Notes != "" {
-			c.AddChild(tui.NewText(th.Fg("dim", "     notes: "+a.Notes), 1, 0, nil))
+			c.AddChild(tui.NewText(th.Fg("dim", "     "+T("notes.saved_label", savedNoteLabel)+" "+a.Notes), 1, 0, nil))
 		}
 	}
 	// Committed global note (#182) as a review entry. Same presence predicate as the reducer's doneFor lift.
@@ -276,7 +294,7 @@ func (s *SubmitTabStrategy) FooterRows(state *DialogState) []tui.Component {
 	}
 	// Bottom key-hint row, mirroring QuestionTabStrategy's footer idiom. Always present so footerRowCount stays
 	// exactly 5.
-	out = append(out, &oneLineClippedText{text: s.config.Theme.Fg("dim", BuildSubmitHintText(state)), paddingLeft: 1})
+	out = append(out, &oneLineClippedText{text: s.config.Theme.Fg("dim", BuildSubmitHintText(state, s.config.NotesKey)), paddingLeft: 1})
 	return out
 }
 
@@ -291,13 +309,13 @@ func (s *SubmitTabStrategy) FocusedItemRowRange(int, *DialogState) (int, int, bo
 // NOTES is part of the resting (notes-closed) core: it drops while the notes editor or custom-answer input has
 // the keyboard. The collapse part interpolates the configured collapseKey (display-cased) and is omitted entirely
 // when the shortcut is "off".
-func BuildHintText(question *QuestionData, isMulti bool, state *DialogState, collapseKey string) string {
+func BuildHintText(question *QuestionData, isMulti bool, state *DialogState, collapseKey, notesKey string) string {
 	parts := []string{T("hint.enter", HintPartEnter), T("hint.navigate", HintPartNav)}
 	if question != nil && question.MultiSelect {
 		parts = append(parts, T("hint.toggle", HintPartToggle))
 	}
 	if question != nil && !state.NotesVisible && !state.InputMode {
-		parts = append(parts, T("hint.notes", HintPartNotes))
+		parts = append(parts, notesHint("hint.notes", HintPartNotesTemplate, notesKey))
 	}
 	if isMulti {
 		parts = append(parts, T("hint.tab", HintPartTab))
@@ -318,14 +336,19 @@ func BuildHintText(question *QuestionData, isMulti bool, state *DialogState, col
 // BuildSubmitHintText is the Submit-tab counterpart of BuildHintText. Resting: Enter · ↑/↓ · `n to add a note` ·
 // Esc. While the global-note editor is open the note part drops and the Shift+Enter newline hint is appended
 // after cancel.
-func BuildSubmitHintText(state *DialogState) string {
+func BuildSubmitHintText(state *DialogState, notesKey string) string {
 	parts := []string{T("hint.enter", HintPartEnter), T("hint.navigate", HintPartNav)}
 	if !state.NotesVisible {
-		parts = append(parts, T("review.global_hint", reviewGlobalHint))
+		parts = append(parts, notesHint("review.global_hint", reviewGlobalHintTemplate, notesKey))
 	}
 	parts = append(parts, T("hint.cancel", HintPartCancel))
 	if state.NotesVisible {
 		parts = append(parts, T("hint.newline", HintPartNewLine))
 	}
 	return strings.Join(parts, " · ")
+}
+
+// notesHint is a notes hint with the configured key in place of {key}.
+func notesHint(key, template, notesKey string) string {
+	return strings.Replace(T(key, template), KeyPlaceholder, FormatNotesKeyForDisplay(notesKey), 1)
 }

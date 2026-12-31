@@ -10,13 +10,13 @@ import (
 	"strings"
 )
 
-// A Go port of skills/writing-skills/render-graphs.js (obra/superpowers v7.0.0): the ```dot blocks of a Skill's SKILL.md
+// A Go port of skills/writing-skills/render-graphs.js (obra/superpowers v7.1.0): the ```dot blocks of a Skill's SKILL.md
 // rendered to SVG with graphviz's dot.
 
 type dotBlock struct{ name, content string }
 
 var (
-	dotFenceRe  = regexp.MustCompile("(?s)```dot\n(.*?)```")
+	dotFenceRe  = regexp.MustCompile("(?s)```dot\r?\n(.*?)```")
 	digraphName = regexp.MustCompile(`digraph\s+(\w+)`)
 	graphBodyRe = regexp.MustCompile(`(?s)digraph\s+\w+\s*\{(.*)\}`)
 	rankdirRe   = regexp.MustCompile(`(?m)^[ \t\f\v\r\n]*rankdir[ \t\f\v\r\n]*=[ \t\f\v\r\n]*\w+[ \t\f\v\r\n]*;?[ \t\f\v\r\n]*$`)
@@ -120,7 +120,7 @@ func RenderGraphs(skillDirArg string, combine bool, dot string) (string, error) 
 	}
 	fmt.Fprintf(&out, "\nOutput: %s/\n", outputDir)
 	if len(failures) > 0 {
-		out.WriteString(strings.Join(failures, "\n") + "\n")
+		return out.String(), fmt.Errorf("%s", strings.Join(failures, "\n"))
 	}
 	return out.String(), nil
 }

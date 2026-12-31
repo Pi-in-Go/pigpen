@@ -1,6 +1,10 @@
 package ui
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/MichaelKinsy/pigpen/components/pitui/jsstring"
+)
 
 // Per-component props projections. upstream: state/selectors/projections.ts.
 
@@ -8,7 +12,7 @@ func emptyMultiSelectProps(ctx PerTabBindingContext) MultiSelectViewProps {
 	return MultiSelectViewProps{
 		Rows: []MultiSelectRow{},
 		Other: MultiSelectOtherRowProps{
-			Active: false, InputMode: false, InputBuffer: ctx.InputBuffer, InputCursorOffset: ctx.InputCursorOffset,
+			Active: false, Checked: false, InputMode: false, InputBuffer: ctx.InputBuffer, InputCursorOffset: ctx.InputCursorOffset,
 		},
 		NextActive: false,
 		NextLabel:  DisplayLabel(KindNext),
@@ -38,7 +42,7 @@ func SelectMultiSelectProps(state QuestionnaireState, ctx PerTabBindingContext) 
 	return MultiSelectViewProps{
 		Rows: rows,
 		Other: MultiSelectOtherRowProps{
-			Active: otherActive, InputMode: state.InputMode, InputBuffer: ctx.InputBuffer, InputCursorOffset: ctx.InputCursorOffset,
+			Active: otherActive, Checked: jsstring.Trim(ctx.InputBuffer) != "", InputMode: state.InputMode, InputBuffer: ctx.InputBuffer, InputCursorOffset: ctx.InputCursorOffset,
 		},
 		NextActive: nextActive,
 		NextLabel:  nextLabelFor(ctx),
@@ -71,8 +75,10 @@ func SelectSubmitPickerProps(state QuestionnaireState, ctx BindingContext) Submi
 
 // SelectPreviewPaneProps is selectPreviewPaneProps.
 func SelectPreviewPaneProps(state QuestionnaireState, ctx PerTabBindingContext) PreviewPaneProps {
+	_, hasNote := SelectSavedNote(state.NotesByTab, state.Answers, ctx.I)
 	return PreviewPaneProps{
 		NotesVisible:  state.NotesVisible,
+		HasNote:       hasNote,
 		SelectedIndex: state.OptionIndex,
 		Focused:       ctx.ActiveView == ActiveViewOptions,
 		InputMode:     state.InputMode,

@@ -9,7 +9,20 @@ const (
 	DefaultCollapseKey = "ctrl+]"
 	// CollapseKeyOff disables the collapse shortcut entirely.
 	CollapseKeyOff = "off"
+	// DefaultNotesKey is the notes shortcut when notesKey is missing or invalid.
+	DefaultNotesKey = "n"
 )
+
+// FormatNotesKeyForDisplay shows a single-character key as configured; a spec is display-cased.
+func FormatNotesKeyForDisplay(notesKey string) string {
+	if notesKey == "" {
+		notesKey = DefaultNotesKey
+	}
+	if len([]rune(notesKey)) == 1 {
+		return notesKey
+	}
+	return FormatKeySpecForDisplay(notesKey)
+}
 
 // FormatKeySpecForDisplay renders a key spec for a hint: `ctrl+]` as `Ctrl+]`, `pageup` as `PageUp`. Matching
 // always uses the raw lowercase spec, so never feed the result back into it. upstream: config.ts.

@@ -126,8 +126,11 @@ func TestBridgeArtifactsAndMissingRuntimeDiagnostics(t *testing.T) {
 		`(:tool "autolith_session"`,
 		`(:command "autolith"`,
 		`Autolith exited with status ~D and wrote no result.`,
-		`Autolith session exited with status ~D.`,
+		`Autolith ~A exited with status ~D.`,
 		`(defun autolith-cli-style`,
+		`(defun job-mode-for-version`,
+		`(defun autolith-job-mode`,
+		`(defun run-autolith-job-scripted`,
 	} {
 		if !strings.Contains(lisp, required) {
 			t.Fatalf("autolith-bridge.lisp missing expected contract/diagnostic %q", required)

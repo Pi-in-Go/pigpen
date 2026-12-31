@@ -17,8 +17,8 @@ The extension in extensions/superpowers embeds two files this script writes, so 
 import os, re, shutil, sys, hashlib
 
 here = os.path.dirname(os.path.abspath(__file__))
-VERSION = "v7.0.0"
-COMMIT = "bb92a77741419a4ab5f06e711a283343f1ada0c3"
+VERSION = "v7.1.0"
+COMMIT = "522986dabe61efd8bee711a6ffe30df679cf6195"
 src = os.path.join(here, "oracle", "skills")
 dst = os.path.join(here, "..", "skills")
 shutil.rmtree(dst, ignore_errors=True)

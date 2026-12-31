@@ -4,8 +4,8 @@ The `a2a` Package is original work by Michael Kinsy (MIT, see [LICENSE](LICENSE)
 between PiG and the Agent2Agent (A2A) protocol and contains no copied source. It **depends on** and
 links the upstream Go SDK:
 
-- **a2a-go**, the A2A Go SDK, `github.com/a2aproject/a2a-go/v2` **v2.6.0**
-  (commit `ebf17c56ef7e63c72883a45454a538bbc0df66b8`, tag `v2.6.0`), © The A2A Authors, Linux Foundation,
+- **a2a-go**, the A2A Go SDK, `github.com/a2aproject/a2a-go/v2` **v2.9.0**
+  (commit `c746bfd5e4db3806d423d0cea15dbf0919f9bbfa`, tag `v2.9.0`), © The A2A Authors, Linux Foundation,
   licensed under the **Apache License 2.0** ([port/a2a-go-LICENSE](port/a2a-go-LICENSE), unmodified).
   <https://github.com/a2aproject/a2a-go>. The SDK implements the A2A protocol version 1.0
   (<https://a2a-protocol.org>). It is used unmodified: `a2asrv` (server), `a2aclient` and

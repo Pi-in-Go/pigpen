@@ -1,6 +1,6 @@
 # UI Prototype
 
-> Adapted from `skills/engineering/prototype/UI.md` of mattpocock/skills at d81f3a1 (MIT). The changes are listed in the Package's CREDITS.md.
+> Adapted from `skills/engineering/prototype/UI.md` of mattpocock/skills at d1478fc (MIT). The changes are listed in the Package's CREDITS.md.
 
 Generate **several radically different UI variations** on a single route, switchable from a floating bottom bar. The user flips between variants in the browser, picks one (or steals bits from each), then throws the rest away.
 

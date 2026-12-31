@@ -296,11 +296,11 @@ func TestKeyRouter(t *testing.T) {
 	mrt := func(cur int, extra ...func(*rtOpts)) QuestionnaireRuntime {
 		return krRuntime(append([]func(*rtOpts){withQuestions(multiQ), notMulti, withItems(items5...), withCurrent(items5[cur])}, extra...)...)
 	}
-	tw(t, f, "Enter on the 'Type something.' row (inputMode) → confirm kind:'custom' with the buffer", func(t *testing.T) {
-		a := RouteKey(sentinel(krCONFIRM), krState(atOption(3), inputModeOn), mrt(3, withInputBuffer("typed answer")))
-		eqv(t, a.Kind, ActionConfirm)
-		eqv(t, a.Answer.Kind, "custom")
-		eqv(t, *a.Answer.Answer, "typed answer")
+	tw(t, f, "Enter on the 'Type something.' row commits checked options with the custom text", func(t *testing.T) {
+		a := RouteKey(sentinel(krCONFIRM), krState(atOption(3), inputModeOn, checked(0, 2)), mrt(3, withInputBuffer("typed answer")))
+		eqv(t, a.Kind, ActionMultiConfirm)
+		eqv(t, a.Selected, []string{"FE", "Tests"})
+		eqv(t, *a.MultiAnswer, "typed answer")
 	})
 	tw(t, f, "Space on the 'Type something.' row (defensive, !inputMode) → ignore (no phantom toggle)", func(t *testing.T) {
 		eqAction(t, RouteKey(byteSpace, krState(atOption(3)), mrt(3)), ignore)

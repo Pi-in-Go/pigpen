@@ -15,7 +15,7 @@ func TestToolRegistration(t *testing.T) {
 		eq(t, d.Label, "Todo", "label")
 		eq(t, d.PromptSnippet, "Manage a task list to track multi-step progress", "snippet")
 		eq(t, d.PromptGuidelines, defaultPromptGuidelines, "guidelines")
-		eq(t, len(defaultPromptGuidelines), 8, "default guideline count")
+		eq(t, len(defaultPromptGuidelines), 9, "default guideline count")
 		if d.Execute == nil || d.RenderCall == nil || d.RenderResult == nil {
 			t.Fatal("execute, renderCall and renderResult must all be set")
 		}
@@ -25,11 +25,26 @@ func TestToolRegistration(t *testing.T) {
 		eq(t, asMap(props["action"])["enum"], []any{"create", "update", "list", "get", "delete", "clear"}, "actions")
 		eq(t, toolParameters()["required"], []any{"action"}, "required")
 		eq(t, asMap(props["status"])["enum"], []any{"pending", "in_progress", "completed", "deleted"}, "statuses")
-		for _, name := range []string{"subject", "description", "activeForm", "blockedBy", "addBlockedBy", "removeBlockedBy", "owner", "metadata", "id", "includeDeleted"} {
+		for _, name := range []string{"subject", "description", "activeForm", "blockedBy", "addBlockedBy", "removeBlockedBy", "owner", "metadata", "id", "includeDeleted", "tasks"} {
 			if _, ok := props[name]; !ok {
 				t.Fatalf("schema lacks %q", name)
 			}
 		}
+		eq(t, asMap(props["action"])["description"], "Required in every call — the operation to perform: create (one task by subject, or several with tasks[]), update (change an existing task by id), list, get (one task by id), delete (tombstone by id), clear (reset all).", "action description")
+		tasks := asMap(props["tasks"])
+		eq(t, asMap(tasks["items"])["required"], []any{"subject"}, "tasks item required")
+		contains(t, toolDescription, "tasks[]")
+	})
+	tw(t, fReg, "decodes a double-encoded tasks[] before validation", func(t *testing.T) {
+		d := newApp().toolDefinition(validateGuidanceFields(loadConfig().Guidance))
+		if d.PrepareArguments == nil {
+			t.Fatal("PrepareArguments is not set")
+		}
+		out, err := d.PrepareArguments(map[string]any{"action": "create", "tasks": `[{"subject":"a"}]`})
+		if err != nil {
+			t.Fatal(err)
+		}
+		eq(t, out["tasks"], []any{map[string]any{"subject": "a"}}, "tasks")
 	})
 }
 
@@ -57,7 +72,7 @@ func TestToolRenderers(t *testing.T) {
 		eq(t, call(params{"action": "clear"}, emptyState()), "todo ∅", "text")
 	})
 	res := func(action string, p params, tasks ...task) string {
-		return renderTodoResult(&taskDetails{Action: action, Params: p, Tasks: tasks}, th)
+		return renderTodoResult(&taskDetails{Action: action, Params: p, Tasks: tasks}, th, false, "")
 	}
 	tw(t, fReg, "create renders the new task's status label (pending)", func(t *testing.T) {
 		contains(t, res("create", params{}, tk(1, "a")), "pending")
@@ -73,7 +88,7 @@ func TestToolRenderers(t *testing.T) {
 	})
 	tw(t, fReg, "get renders the plain '✓' fallback", func(t *testing.T) { eq(t, res("get", params{"id": 1.0}, tk(1, "a")), "✓", "text") })
 	tw(t, fReg, "clear renders the plain '✓' fallback", func(t *testing.T) { eq(t, res("clear", params{}), "✓", "text") })
-	tw(t, fReg, "missing details falls back to plain '✓'", func(t *testing.T) { eq(t, renderTodoResult(nil, th), "✓", "text") })
+	tw(t, fReg, "missing details falls back to plain '✓'", func(t *testing.T) { eq(t, renderTodoResult(nil, th, false, ""), "✓", "text") })
 }
 
 func TestGuidance(t *testing.T) {

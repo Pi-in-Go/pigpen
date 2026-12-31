@@ -4,10 +4,11 @@ package rpiv_todo
 // upstream: tool/types.ts:11-22. The tool name "todo" is the key session replay filters toolResult
 // entries by, so it is never renamed.
 const (
-	toolName    = "todo"
-	toolLabel   = "Todo"
-	commandName = "todos"
-	widgetKey   = "rpiv-todos" // upstream: todo-overlay.ts:22
+	toolName       = "todo"
+	toolLabel      = "Todo"
+	commandName    = "todos"
+	widgetKey      = "rpiv-todos"      // upstream: todo-overlay.ts:22
+	stateEntryType = "rpiv-todo-state" // custom session entry carrying the details snapshot; upstream: STATE_ENTRY_TYPE
 
 	errRequiresInteractive = "/todos requires interactive mode"
 	msgNoTodos             = "No todos yet. Ask the agent to add some!"
@@ -51,7 +52,7 @@ type params = map[string]any
 // upstream: state/state-reducer.ts:20-27.
 type op struct {
 	Kind           string
-	TaskID         int    // create
+	TaskIDs        []int  // create
 	ID             int    // update, delete
 	FromStatus     string // update
 	ToStatus       string // update

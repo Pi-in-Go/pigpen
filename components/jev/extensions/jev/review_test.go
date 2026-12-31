@@ -3,7 +3,6 @@ package jev_test
 import (
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -126,8 +125,7 @@ func TestReview_ModelSelectedLaterEnablesTheDefaultJudge(t *testing.T) {
 }
 
 // R3. The disclosure lists what leaves the machine. jev_ask sends text the model
-// chooses (up to maxStateChars) and /jev check sends the user's text; neither was
-// listed.
+// chooses and /jev check sends the user's text; neither was listed.
 func TestReview_DisclosureNamesJevAskAndCheck(t *testing.T) {
 	e := newEnv(t)
 	t.Setenv("TYPESAFE_API_KEY", testKey)
@@ -142,7 +140,7 @@ func TestReview_DisclosureNamesJevAskAndCheck(t *testing.T) {
 	if len(c) != 1 {
 		t.Fatalf("confirm calls = %d", len(c))
 	}
-	mustContain(t, "disclosure", c[0]["message"].(string), "jev_ask", "8000", "/jev check")
+	mustContain(t, "disclosure", c[0]["message"].(string), "jev_ask", "/jev check")
 }
 
 // R4. A repository's .pig/pi-jev.json may tune the gate, but relaxing the
@@ -284,27 +282,5 @@ func TestReview_OutputCacheIsPerTool(t *testing.T) {
 	h.toolResult("read", map[string]any{"path": "x"}, text("same text"), false)
 	if srv.count() != 2 {
 		t.Errorf("requests = %d, want one per tool", srv.count())
-	}
-}
-
-// R5d. PORT.md C3: when shortening is not enough, the arguments go before the
-// user's request (which by then is shortened too).
-func TestReview_StateCapDropsArgumentsBeforeTheRequest(t *testing.T) {
-	e := newEnv(t)
-	t.Setenv("TYPESAFE_API_KEY", testKey)
-	srv := newFakeJev(t, always(clearGate()))
-	e.writeGlobal(t, jevConfig(srv, map[string]any{"maxStateChars": 300}))
-	hs := newHostState()
-	hs.user = "tidy the build"
-	h := start(t, e, hs, HostOptions{})
-	in := map[string]any{}
-	for i := 0; i < 40; i++ {
-		in["k"+strconv.Itoa(i)] = i
-	}
-	h.toolCall("bash", in)
-	st := stateOf(t, srv.first(t))
-	user, _ := st["user_request"].(string)
-	if st["arguments"] != "…[elided to fit maxStateChars]" || !strings.HasPrefix(user, "tidy the") {
-		t.Errorf("state = %v", st)
 	}
 }

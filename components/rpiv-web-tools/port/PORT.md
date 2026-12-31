@@ -2,7 +2,7 @@
 
 | Input | Identity |
 |---|---|
-| Original | `@juicesharp/rpiv-web-tools` 2.12.0 by juicesharp, https://github.com/juicesharp/rpiv-mono (`packages/rpiv-web-tools`), commit `7c9bc924c5bfd148f36d7ebc9f7bd0a9469d633f`, MIT |
+| Original | `@juicesharp/rpiv-web-tools` 2.16.0 by juicesharp, https://github.com/juicesharp/rpiv-mono (`packages/rpiv-web-tools`), commit `7c669d0837cd08497dc34c53a7a17fdfa1a949ee` (synced from 2.12.0), MIT |
 | Oracle | Pi 1.0.3, Node 24.19.0, with the unmodified package at `port/oracle` (its dependency `@juicesharp/rpiv-config` from npm) |
 | Target | PiG 0.4.1+1.0.3 (release v0.4.1, commit `3ee745c8cda3c1a9a8d71112c140790c4d64d78d`), go1.27.1 |
 | Original's tests | the `it` cases in the vitest files listed in `port/upstream-tests.json`: **82 exact twins, 2 named skips, 190 deferred by name** (`index` 106, GitHub interceptor 78, interceptor chain 6; `port/slices.json`) |
@@ -46,7 +46,7 @@ the scenarios, re-run one at a time).
 1. **The GitHub interceptor (890 lines, opt-in) is not ported.** It answers `github.com` URLs from a cached shallow
    clone made with `gh` or `git`. Slice 2: the 84 interceptor cases are deferred by name. With the option on, a
    repository root, blob or tree URL is refused (`refusal.go`, `refusal_test.go`: the message names the package and
-   the original, `npm:@juicesharp/rpiv-web-tools@2.12.0`) and `/web-tools --show` says so; with it off nothing changes.
+   the original, `npm:@juicesharp/rpiv-web-tools@2.16.0`) and `/web-tools --show` says so; with it off nothing changes.
 2. **Order of work.** Unlike the tintinweb-tasks port, the implementation was written before the twins, so there is no
    red commit. The substitute proof is the 14 Pi-recorded scenarios, the differential test and the mutation run.
 3. **106 cases of `index.test.ts` are deferred** (the per-provider matrix, the `--show` variants and so on). Their
@@ -66,3 +66,12 @@ the scenarios, re-run one at a time).
    that resolves to a private address (`127.0.0.1.nip.io`), `localhost.` with a trailing dot, an IPv4-mapped IPv6
    address (`[::ffff:7f00:1]`) and a redirect to a private address are fetched; redirects are followed (Go's limit of
    10, Node's 20); the body is read whole (`res.text()`) before truncation, with no size cap. The README says so.
+
+
+## Sync to 2.16.0 (`7c669d0837cd08497dc34c53a7a17fdfa1a949ee`)
+
+- `web_search`'s `provider` parameter lists only configured providers (a resolved key, or an explicit base URL for
+  self-hosted providers) plus the active one; its description names the default provider and source. A successful
+  `/web-tools` save re-registers `web_search` so the list refreshes live; an unchanged run leaves it as registered.
+- You.com reads `YDC_API_KEY` as a fallback after `YOUCOM_API_KEY` (`fallbackEnvVar` in the provider metadata),
+  including in `/web-tools --show` and the picker's configured markers.

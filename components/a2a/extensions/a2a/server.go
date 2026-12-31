@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"log"
 	"log/slog"
 	"net"
@@ -97,12 +98,14 @@ func NewServer(cfg Config, worker Worker, getenv func(string) string) (*Server, 
 	if n := store.interrupted(); n > 0 {
 		s.logf("%d task(s) that were running when the listener stopped were interrupted; they are reported as failed", n)
 	}
+	enabled := cfg.Capabilities.enabledSet()
 	handler := a2asrv.NewHandler(s.exec,
 		a2asrv.WithTaskStore(store),
-		a2asrv.WithCallInterceptors(guard{store: store, enabled: cfg.Capabilities.enabledSet()}),
+		a2asrv.WithCallInterceptors(guard{store: store, enabled: enabled}),
 		// The a2a-go logger writes to stderr, which is PiG's terminal when the extension is fused.
 		a2asrv.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
 	)
+	handler = versionedHandler{RequestHandler: handler, allow03: enabled["protocol03"]}
 	mux := http.NewServeMux()
 	mux.Handle("POST /{$}", http.MaxBytesHandler(a2asrv.NewJSONRPCHandler(handler), maxBodyBytes))
 	mux.HandleFunc(a2asrv.WellKnownAgentCardPath, s.serveCard)
@@ -258,6 +261,122 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		<-served
 	}
 	return errors.Join(errs...)
+}
+
+// versionedHandler enforces the pinned A2A protocol version before a2a-go's own check runs. Since a2a-go v2.7
+// the SDK rejects a missing or non-1.0 A2A-Version itself, before call interceptors, with a different message
+// and without accepting the repeated header kagent's client sends ("1.0, 1.0"). This wrapper keeps the
+// listener's one refusal sentence and its repeated-header tolerance, then lets the SDK handler run without
+// its own version comparison.
+type versionedHandler struct {
+	a2asrv.RequestHandler
+	allow03 bool
+}
+
+func (h versionedHandler) check(ctx context.Context) error {
+	callCtx, ok := a2asrv.CallContextFrom(ctx)
+	if !ok {
+		return nil
+	}
+	v, _ := callCtx.ServiceParams().Get(a2a.SvcParamVersion)
+	if err := checkVersion(v, h.allow03); err != nil {
+		return err
+	}
+	// checkProtocolVersion in a2a-go rejects several values or a folded "1.0, 1.0"; checkVersion above
+	// already decided, so the SDK's copy of the check is bypassed.
+	callCtx.ProtocolVersion = ""
+	return nil
+}
+
+func (h versionedHandler) GetTask(ctx context.Context, req *a2a.GetTaskRequest) (*a2a.Task, error) {
+	if err := h.check(ctx); err != nil {
+		return nil, err
+	}
+	return h.RequestHandler.GetTask(ctx, req)
+}
+
+func (h versionedHandler) ListTasks(ctx context.Context, req *a2a.ListTasksRequest) (*a2a.ListTasksResponse, error) {
+	if err := h.check(ctx); err != nil {
+		return nil, err
+	}
+	return h.RequestHandler.ListTasks(ctx, req)
+}
+
+func (h versionedHandler) CancelTask(ctx context.Context, req *a2a.CancelTaskRequest) (*a2a.Task, error) {
+	if err := h.check(ctx); err != nil {
+		return nil, err
+	}
+	return h.RequestHandler.CancelTask(ctx, req)
+}
+
+func (h versionedHandler) SendMessage(ctx context.Context, req *a2a.SendMessageRequest) (a2a.SendMessageResult, error) {
+	if err := h.check(ctx); err != nil {
+		return nil, err
+	}
+	return h.RequestHandler.SendMessage(ctx, req)
+}
+
+func (h versionedHandler) SubscribeToTask(ctx context.Context, req *a2a.SubscribeToTaskRequest) iter.Seq2[a2a.Event, error] {
+	return func(yield func(a2a.Event, error) bool) {
+		if err := h.check(ctx); err != nil {
+			yield(nil, err)
+			return
+		}
+		for ev, err := range h.RequestHandler.SubscribeToTask(ctx, req) {
+			if !yield(ev, err) {
+				return
+			}
+		}
+	}
+}
+
+func (h versionedHandler) SendStreamingMessage(ctx context.Context, req *a2a.SendMessageRequest) iter.Seq2[a2a.Event, error] {
+	return func(yield func(a2a.Event, error) bool) {
+		if err := h.check(ctx); err != nil {
+			yield(nil, err)
+			return
+		}
+		for ev, err := range h.RequestHandler.SendStreamingMessage(ctx, req) {
+			if !yield(ev, err) {
+				return
+			}
+		}
+	}
+}
+
+func (h versionedHandler) GetTaskPushConfig(ctx context.Context, req *a2a.GetTaskPushConfigRequest) (*a2a.PushConfig, error) {
+	if err := h.check(ctx); err != nil {
+		return nil, err
+	}
+	return h.RequestHandler.GetTaskPushConfig(ctx, req)
+}
+
+func (h versionedHandler) ListTaskPushConfigs(ctx context.Context, req *a2a.ListTaskPushConfigRequest) (*a2a.ListTaskPushConfigResponse, error) {
+	if err := h.check(ctx); err != nil {
+		return nil, err
+	}
+	return h.RequestHandler.ListTaskPushConfigs(ctx, req)
+}
+
+func (h versionedHandler) CreateTaskPushConfig(ctx context.Context, req *a2a.PushConfig) (*a2a.PushConfig, error) {
+	if err := h.check(ctx); err != nil {
+		return nil, err
+	}
+	return h.RequestHandler.CreateTaskPushConfig(ctx, req)
+}
+
+func (h versionedHandler) DeleteTaskPushConfig(ctx context.Context, req *a2a.DeleteTaskPushConfigRequest) error {
+	if err := h.check(ctx); err != nil {
+		return err
+	}
+	return h.RequestHandler.DeleteTaskPushConfig(ctx, req)
+}
+
+func (h versionedHandler) GetExtendedAgentCard(ctx context.Context, req *a2a.GetExtendedAgentCardRequest) (*a2a.AgentCard, error) {
+	if err := h.check(ctx); err != nil {
+		return nil, err
+	}
+	return h.RequestHandler.GetExtendedAgentCard(ctx, req)
 }
 
 // guard is the call interceptor that enforces the pinned protocol version, attaches the

@@ -65,13 +65,13 @@ type powerline struct {
 	compacting       bool
 	customCompaction bool
 
-	branchCache sessionBranchCache
-	usageCache  coreContextUsageCache
-	ui          installedUI
-	base        *segmentContext
-	left        []string
-	right       []string
-	secondary   []string
+	tokenCache sessionUsageCache
+	usageCache coreContextUsageCache
+	ui         installedUI
+	base       *segmentContext
+	left       []string
+	right      []string
+	secondary  []string
 
 	// frame is what the footer renderer lays out. The SDK runs that renderer on its own goroutine (again after every width
 	// change) while handlers rebuild the snapshot, so it reads only this frame, which refresh publishes whole.
@@ -80,9 +80,11 @@ type powerline struct {
 
 // footerFrame is a published snapshot: the render context with the statuses, the segment order and the separator style.
 type footerFrame struct {
-	ctx   segmentContext
-	ids   []string
-	style string
+	ctx     segmentContext
+	ids     []string
+	style   string
+	padding int
+	wrap    bool
 }
 
 func newPowerline(h hostAPI) *powerline {
@@ -195,6 +197,12 @@ func (p *powerline) warnInvalidSegmentSettings() {
 	if p.config.InvalidPlacement != nil {
 		p.notify("Ignoring invalid powerline placement: " + marshalJSON(*p.config.InvalidPlacement, ""))
 	}
+	if p.config.InvalidSecondaryOverflow != nil {
+		p.notify("Ignoring invalid powerline secondaryOverflow: " + marshalJSON(*p.config.InvalidSecondaryOverflow, ""))
+	}
+	if p.config.InvalidWorkingIndicatorPlacement != nil {
+		p.notify("Ignoring invalid powerline workingIndicatorPlacement: " + marshalJSON(*p.config.InvalidWorkingIndicatorPlacement, ""))
+	}
 }
 
 func (p *powerline) notify(message string) {
@@ -204,13 +212,11 @@ func (p *powerline) notify(message string) {
 }
 
 func (p *powerline) sessionStart(reason string) {
+	p.cleanSessionState()
 	p.sessionStart_ = clock()
 	invalidateGitStatus()
 	invalidateGitBranch()
-	p.branchCache.reset()
-	p.usageCache.reset()
 	p.customCompaction = detectCustomCompactionEnabled(p.h.Cwd())
-	p.isStreaming, p.liveUsage, p.compacting = false, nil, false
 	p.config = parsePowerlineConfig(readSettings(p.h.Cwd())["powerline"], presetNames)
 	p.warnInvalidSegmentSettings()
 	p.currentThinking = p.h.ThinkingLevel()
@@ -223,6 +229,16 @@ func (p *powerline) sessionStart(reason string) {
 	if p.enabled && p.h.HasUI() {
 		p.setup()
 	}
+}
+
+// cleanSessionState clears everything the previous session left behind, so a new, resumed or reloaded session starts fresh.
+func (p *powerline) cleanSessionState() {
+	p.tokenCache.reset()
+	p.usageCache.reset()
+	p.base = nil
+	p.frame.Store(nil)
+	p.isStreaming, p.liveUsage, p.compacting = false, nil, false
+	p.currentThinking = nil
 }
 
 func (p *powerline) event(name string, data map[string]any) {
@@ -239,6 +255,7 @@ func (p *powerline) event(name string, data map[string]any) {
 			p.currentThinking = nil
 		}
 	case "session_tree":
+		p.tokenCache.reset()
 		p.currentThinking, p.liveUsage = nil, nil
 	case "tool_result":
 		toolName, _ := data["toolName"].(string)
@@ -247,9 +264,12 @@ func (p *powerline) event(name string, data map[string]any) {
 		}
 		if toolName == "bash" {
 			if input, ok := data["input"].(map[string]any); ok {
-				if cmd, ok := input["command"].(string); ok && mightChangeGitBranch(cmd) {
+				if cmd, ok := input["command"].(string); ok && cmd != "" {
+					// Any bash command can change the working tree; only some change the branch.
 					invalidateGitStatus()
-					invalidateGitBranch()
+					if mightChangeGitBranch(cmd) {
+						invalidateGitBranch()
+					}
 				}
 			}
 		}
@@ -464,7 +484,7 @@ func (p *powerline) refresh() {
 	ctx := p.buildContext(d, all)
 	p.base = &ctx
 	if c, ok := p.renderContext(); ok {
-		p.frame.Store(&footerFrame{ctx: c, ids: all, style: p.separatorStyle()})
+		p.frame.Store(&footerFrame{ctx: c, ids: all, style: p.separatorStyle(), padding: p.config.Padding, wrap: p.config.SecondaryOverflow == "wrap"})
 	}
 }
 
@@ -473,8 +493,7 @@ func (p *powerline) buildContext(d presetDef, all []string) segmentContext {
 	if colors == nil {
 		colors = defaultColors
 	}
-	events := p.branchCache.get(p.h.Session())
-	stats := computeSessionTokenStats(events)
+	stats := p.tokenCache.get(p.h.Session())
 	var latest map[string]any
 	if p.isStreaming && p.liveUsage != nil {
 		latest = p.liveUsage
@@ -516,7 +535,7 @@ func (p *powerline) buildContext(d presetDef, all []string) segmentContext {
 		if gitOpts.Polling != nil {
 			polling = *gitOpts.Polling
 		}
-		git = getGitStatus(p.h.ProviderGitBranch(), polling, p.h.Cwd())
+		git = getGitStatus(p.h.ProviderGitBranch(), polling, p.h.Cwd(), gitOpts.StatusTtlMs)
 	}
 	thinking := "off"
 	switch {
@@ -529,14 +548,15 @@ func (p *powerline) buildContext(d presetDef, all []string) segmentContext {
 	}
 	c := segmentContext{
 		Model: model, ThinkingLevel: thinking, SessionID: p.h.SessionID(), SessionName: p.h.SessionName(), CWD: p.h.Cwd(),
-		Usage:         usageStats{stats.Input, stats.Output, stats.CacheRead, stats.CacheWrite, stats.Cost, stats.SubagentCost},
-		ContextTokens: display.Tokens, ContextPercent: display.Percent, ContextWindow: display.Window,
+		Usage:            usageStats{stats.Input, stats.Output, stats.CacheRead, stats.CacheWrite, stats.Cost, stats.SubagentCost},
+		LastRequestCache: stats.LastRequestCache,
+		ContextTokens:    display.Tokens, ContextPercent: display.Percent, ContextWindow: display.Window,
 		ContextApproximate: false,
 		AutoCompactEnabled: p.h.AutoCompactEnabled(), CustomCompactionEnabled: p.customCompaction,
 		UsingSubscription: model != nil && p.h.UsingOAuth(),
 		Queue:             queueSummary{Compacting: p.compacting},
 		SessionStart:      p.sessionStart_, Git: git,
-		HiddenStatusKeys: collectHiddenExtensionStatusKeys(p.config.CustomItems), CustomItems: map[string]customItem{},
+		HiddenStatusKeys: collectHiddenExtensionStatusKeys(p.config.CustomItems, p.config.HiddenExtensionStatusKeys), CustomItems: map[string]customItem{},
 		Options: opts, Theme: p.h.Theme(), Colors: colors,
 	}
 	for _, it := range p.config.CustomItems {
@@ -568,12 +588,13 @@ type renderedPart struct {
 	width   int
 }
 
-func buildContentFromParts(parts []string, style string) string {
+func buildContentFromParts(parts []string, style string, padding int) string {
 	if len(parts) == 0 {
 		return ""
 	}
 	sep := getSeparator(style).Left
-	return " " + strings.Join(parts, " "+separatorAnsi+sep+ansiReset+" ") + ansiReset + " "
+	pad := strings.Repeat(" ", padding)
+	return pad + strings.Join(parts, " "+separatorAnsi+sep+ansiReset+" ") + ansiReset + pad
 }
 
 func (p *powerline) separatorStyle() string {
@@ -584,12 +605,12 @@ func (p *powerline) separatorStyle() string {
 	return style
 }
 
-// computeResponsiveLayout fits the segments into the top bar and lets what does not fit overflow into the secondary row.
-func (p *powerline) computeResponsiveLayout(ctx segmentContext, ids []string, available int) (top, secondary string) {
-	return layoutSegments(ctx, ids, p.separatorStyle(), available)
+// computeResponsiveLayout fits the segments into the top bar and lets what does not fit overflow into secondary rows.
+func (p *powerline) computeResponsiveLayout(ctx segmentContext, ids []string, available int) (top string, secondary []string) {
+	return layoutSegments(ctx, ids, p.separatorStyle(), available, p.config.Padding, p.config.SecondaryOverflow == "wrap")
 }
 
-func layoutSegments(ctx segmentContext, ids []string, style string, available int) (top, secondary string) {
+func layoutSegments(ctx segmentContext, ids []string, style string, available, padding int, wrap bool) (top string, secondary []string) {
 	sepWidth := visibleWidth(getSeparator(style).Left) + 2
 	var rendered []renderedPart
 	for _, id := range ids {
@@ -599,10 +620,11 @@ func layoutSegments(ctx segmentContext, ids []string, style string, available in
 		}
 	}
 	if len(rendered) == 0 {
-		return "", ""
+		return "", []string{}
 	}
-	const overhead = 2
-	cur := overhead
+	// Reserve the configured outer padding on both edges of every row.
+	baseOverhead := 2 * padding
+	cur := baseOverhead
 	var topSegs []string
 	var overflow []renderedPart
 	over := false
@@ -619,27 +641,46 @@ func layoutSegments(ctx segmentContext, ids []string, style string, available in
 			overflow = append(overflow, seg)
 		}
 	}
-	secW := overhead
-	var secSegs []string
+	// Fit overflow segments into secondary rows (same width constraint).
+	// Drop mode stops at the first non-fitting segment to preserve ordering.
+	// Wrap mode starts a new row instead, skipping segments too wide for any row.
+	secondaryRows := [][]string{{}}
+	secondaryWidth := baseOverhead
 	for _, seg := range overflow {
+		row := secondaryRows[len(secondaryRows)-1]
 		need := seg.width
-		if len(secSegs) > 0 {
+		if len(row) > 0 {
 			need += sepWidth
 		}
-		if secW+need <= available {
-			secSegs = append(secSegs, seg.content)
-			secW += need
-		} else {
-			break
+		if secondaryWidth+need > available {
+			if !wrap {
+				break
+			}
+			if baseOverhead+seg.width > available {
+				continue
+			}
+			row = nil
+			secondaryRows = append(secondaryRows, row)
+			secondaryWidth = baseOverhead
+			need = seg.width
+		}
+		row = append(row, seg.content)
+		secondaryRows[len(secondaryRows)-1] = row
+		secondaryWidth += need
+	}
+	lines := []string{}
+	for _, row := range secondaryRows {
+		if len(row) > 0 {
+			lines = append(lines, buildContentFromParts(row, style, padding))
 		}
 	}
-	return buildContentFromParts(topSegs, style), buildContentFromParts(secSegs, style)
+	return buildContentFromParts(topSegs, style, padding), lines
 }
 
-func (p *powerline) layout(width int) (top, secondary string) {
+func (p *powerline) layout(width int) (top string, secondary []string) {
 	ctx, ok := p.renderContext()
 	if !ok {
-		return "", ""
+		return "", []string{}
 	}
 	ids := append(append(slices.Clone(p.left), p.right...), p.secondary...)
 	return p.computeResponsiveLayout(ctx, ids, width)
@@ -653,8 +694,8 @@ func (p *powerline) renderTop(width int) []string {
 }
 
 func (p *powerline) renderFooter(width int) []string {
-	if _, sec := p.layout(width); sec != "" {
-		return []string{sec}
+	if _, sec := p.layout(width); len(sec) > 0 {
+		return sec
 	}
 	return []string{}
 }
@@ -665,7 +706,7 @@ func (p *powerline) renderStatus(width int) []string {
 	if !p.enabled || len(statuses) == 0 {
 		return []string{}
 	}
-	hidden := collectHiddenExtensionStatusKeys(p.config.CustomItems)
+	hidden := collectHiddenExtensionStatusKeys(p.config.CustomItems, p.config.HiddenExtensionStatusKeys)
 	notes := []string{}
 	for _, v := range getNotificationExtensionStatuses(statuses, hidden) {
 		line := " " + v

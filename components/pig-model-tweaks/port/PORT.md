@@ -1,7 +1,9 @@
 # Port record: pig-model-tweaks
 
-Original: **`@liyu1981/pi-tweaks` 0.1.1** by Yu Li (MIT), commit `65e6ccfbb77956aa15ce34e7ca9735e1d476c292`,
-kept unmodified in [`oracle/`](oracle). Built against **PiG 0.4.1**'s public Go SDK
+Original: **`@liyu1981/pi-tweaks` 0.1.1** by Yu Li (MIT), commit `44f8885661b5f3aba3b32bca034df7356a5b7157`,
+kept unmodified in [`oracle/`](oracle) for the three ported extensions and the shared
+`src/` they use (`pt-subagent.ts`, `src/subagent.ts` and the subagent section of
+`src/store.ts` are out of scope and not vendored). Built against **PiG 0.4.1**'s public Go SDK
 (`github.com/MichaelKinsy/PiG/extensions/sdk`). Credits: [`../CREDITS.md`](../CREDITS.md).
 
 Kind 1: a Pi TypeScript extension, proven against the original under Pi 1.3.0.1402973a
@@ -13,7 +15,7 @@ The three model extensions are ported; this is not a whole-repository port.
 
 | Ported | Not ported |
 |---|---|
-| `pt-remember-model` → `pmt-remember-model` | `pt-subagent` (upstream's fourth extension, added after the pinned `v0.1.1` release): out of scope until the original's pin moves past `v0.1.1`; it spawns isolated child `pi` processes, a separate concern |
+| `pt-remember-model` → `pmt-remember-model` | `pt-subagent` (upstream's fourth extension, added in the pinned commit): out of scope until explicitly ported; it spawns isolated child `pi` processes, a separate concern |
 | `pt-openrouter-lock-provider` → `pmt-openrouter-lock-provider` | |
 | `pt-model-guard` → `pmt-model-guard-pref` | |
 
@@ -63,8 +65,8 @@ original still does what the original does, with the original's texts (scenarios
   load order.
 - **Model identity is read from the host event and `getModelInfo`**, since PiG exposes models as
   untyped maps where pi had typed objects.
-- **`pt-subagent` is not provided** (no command or tool is registered): upstream added it after the
-  pinned release, so it stays out of scope until the original's pin moves.
+- **`pt-subagent` is not provided** (no command or tool is registered): upstream added it in the
+  pinned commit, so it stays out of scope until explicitly ported.
 
 ## Equivalence runs
 
@@ -97,7 +99,8 @@ component frames and keys (`ui.custom` is a no-op in RPC, so the trace never sho
 confirmed picker flows (add, remove, bare, lock picker with its provider input), `new` restore,
 `remember-model` on a `model_select` for an OpenRouter model (the scenarios cannot `set_model` onto
 one: see finding 2), the legacy-file migration, the host's agent directory, and everything TUI-only:
-the input handler's confirm (#1) and the model_select ask-and-revert (#2).
+- the input handler's confirm (#1) and the model_select ask-and-revert (#2), and the
+  `PT_SUBAGENT_CHILD=1` early return (`home_test.go`).
 
 ## Results (this revision)
 
@@ -136,6 +139,16 @@ the input handler's confirm (#1) and the model_select ask-and-revert (#2).
 4. **Pi oracle version string.** `pigeq env` of the `pigeq-normalize` branch wants a Pi that prints
    `1.3.0` and whose source checkout is at the pinned commit (`--pi-source pi-src`, 1402973a); the oracle
    wrapper used here prints `1.3.0` for `--version` and runs the same build. The goldens' host label is `pi 1.3.0`.
+
+## Synced from upstream
+
+0.2.2 (upstream commit `44f8885661b5f3aba3b32bca034df7356a5b7157`):
+
+- `pt-remember-model.ts` returns early when `PT_SUBAGENT_CHILD=1`, so a subagent child's explicit
+  `--model` is not overridden by the remembered default and the child's model selection does not
+  clobber the remembered defaults. Ported: `registerRememberModel` registers nothing and
+  `restoreRememberedModel` returns immediately when the environment variable is `1`. The other two
+  ported extensions are unchanged; `pt-subagent` remains out of scope.
 
 ## Fixed against the original
 
@@ -178,4 +191,4 @@ the input handler's confirm (#1) and the model_select ask-and-revert (#2).
 Tracked in `handoffs/pigpen-parity/status/pig-model-tweaks.md`: the input-handler confirm (#1, needs an
 SDK capability). The model_select ask-and-revert (#2), the allow-list extensions (#6), the names (#15)
 and the lock's extra forms are kept additions (owner decision, see above). `pt-subagent` (#14) is out of
-scope until the original's pin moves.
+scope until explicitly ported; its `PT_SUBAGENT_CHILD=1` guard in `pt-remember-model.ts` is ported.

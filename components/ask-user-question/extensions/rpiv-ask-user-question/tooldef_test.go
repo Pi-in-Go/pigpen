@@ -29,14 +29,43 @@ func (r *rig) ToolDef(name string) ToolDef {
 	hostSide, extSide := net.Pipe()
 	done := make(chan error, 1)
 	go func() { done <- ask.Extension().RunWithConn(extSide) }()
-	var hdr [4]byte
-	if _, err := io.ReadFull(hostSide, hdr[:]); err != nil {
-		t.Fatalf("read register header: %v", err)
+	readFrame := func() ([]byte, string) {
+		var hdr [4]byte
+		if _, err := io.ReadFull(hostSide, hdr[:]); err != nil {
+			t.Fatalf("read frame header: %v", err)
+		}
+		data := make([]byte, binary.BigEndian.Uint32(hdr[:]))
+		if _, err := io.ReadFull(hostSide, data); err != nil {
+			t.Fatalf("read frame: %v", err)
+		}
+		var meta struct {
+			Type string `json:"type"`
+			ID   string `json:"id"`
+		}
+		_ = json.Unmarshal(data, &meta)
+		return data, meta.Type + " " + meta.ID
 	}
-	data := make([]byte, binary.BigEndian.Uint32(hdr[:]))
-	if _, err := io.ReadFull(hostSide, data); err != nil {
-		t.Fatalf("read register frame: %v", err)
+	writeFrame := func(v any) {
+		data, _ := json.Marshal(v)
+		var hdr [4]byte
+		binary.BigEndian.PutUint32(hdr[:], uint32(len(data)))
+		_, _ = hostSide.Write(append(hdr[:], data...))
 	}
+	data, meta := readFrame()
+	// A factory-time event subscription calls the host before the extension registers.
+	for {
+		var call struct {
+			Type string `json:"type"`
+			ID   string `json:"id"`
+		}
+		_ = json.Unmarshal(data, &call)
+		if call.Type != "call" {
+			break
+		}
+		writeFrame(map[string]any{"type": "call_result", "id": call.ID, "call_result": map[string]any{"result": map[string]any{}}})
+		data, meta = readFrame()
+	}
+	_ = meta
 	_ = hostSide.Close()
 	select {
 	case <-done:

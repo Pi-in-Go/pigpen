@@ -14,26 +14,20 @@
  {
   "name": "project-can-consent",
   "file": "config.go",
-  "find": "if project {\n\t\t\tignored = append(ignored, k)\n\t\t\treturn false\n\t\t}",
-  "replace": "if false {\n\t\t\treturn false\n\t\t}"
+  "find": "if project {\n\t\t\tignored = append(ignored, k)\n\t\t\treturn true\n\t\t}",
+  "replace": "if false {\n\t\t\treturn true\n\t\t}"
  },
  {
   "name": "project-widens-argument-chars",
   "file": "config.go",
-  "find": "(!project || n < c.Gate.ArgumentChars)",
-  "replace": "true"
+  "find": "if n < c.Gate.ArgumentChars {",
+  "replace": "if true {"
  },
  {
   "name": "project-widens-output-chars",
   "file": "config.go",
-  "find": "(!project || n < c.Output.OutputChars)",
-  "replace": "true"
- },
- {
-  "name": "project-widens-state-cap",
-  "file": "config.go",
-  "find": "(!project || n < c.MaxStateChars)",
-  "replace": "true"
+  "find": "if n < c.Output.OutputChars {",
+  "replace": "if true {"
  },
  {
   "name": "project-widens-tools",
@@ -106,12 +100,6 @@
   "file": "gate.go",
   "find": "(!imp.HasConfidence || imp.Confidence >= c.Gate.MinConfidence)",
   "replace": "true"
- },
- {
-  "name": "state-cap-dropped",
-  "file": "gate.go",
-  "find": "for utf16Len(string(out)) > maxState && (argChars > 8 || userChars > 8) {",
-  "replace": "for false {"
  },
  {
   "name": "user-request-1000",
@@ -415,7 +403,7 @@
  },
  {
   "name": "output-verdict-kind",
-  "file": "command.go",
+  "file": "journal.go",
   "find": "%s - %s | leak %s | class %s at %s\"",
   "replace": "%s %s | leak %s | class %s at %s\""
  },
@@ -480,12 +468,6 @@
   "replace": "if s.be == nil {"
  },
  {
-  "name": "ask-state-uncapped",
-  "file": "ask.go",
-  "find": "elide(state, s.cfg.MaxStateChars)",
-  "replace": "state"
- },
- {
   "name": "review-confirm-failure-fails-open",
   "file": "extension.go",
   "find": "return map[string]any{\"block\": true, \"reason\": fmt.Sprintf(\"%s (not confirmed: %s)\", reason, x.redact(cerr.Error()))}, nil",
@@ -512,7 +494,7 @@
  {
   "name": "review-disclosure-omits-jev-ask",
   "file": "render.go",
-  "find": "fmt.Fprintf(&b, \"Also sent: text the model passes to jev_ask (up to %d characters) and text you pass to /jev check.\\n\", c.MaxStateChars)\n",
+  "find": "b.WriteString(\"Also sent: text the model passes to jev_ask and text you pass to /jev check.\\n\")",
   "replace": ""
  },
  {
@@ -536,26 +518,26 @@
  {
   "name": "review-project-keyfile",
   "file": "config.go",
-  "find": "\tif key(\"apiKeyFile\") {",
-  "replace": "\tif _, ok := m[\"apiKeyFile\"]; ok {"
+  "find": "case \"apiKeyFile\":\n\t\t\tif trust(k) {",
+  "replace": "case \"apiKeyFile\":\n\t\t\tif false {"
  },
  {
   "name": "review-project-backend",
   "file": "config.go",
-  "find": "\tif key(\"backend\") {",
-  "replace": "\tif _, ok := m[\"backend\"]; ok {"
+  "find": "case \"backend\":\n\t\t\tif trust(k) {",
+  "replace": "case \"backend\":\n\t\t\tif false {"
  },
  {
   "name": "review-project-model",
   "file": "config.go",
-  "find": "\tif key(\"model\") {",
-  "replace": "\tif _, ok := m[\"model\"]; ok {"
+  "find": "case \"model\":\n\t\t\tif trust(k) {",
+  "replace": "case \"model\":\n\t\t\tif false {"
  },
  {
   "name": "review-project-ack",
   "file": "config.go",
-  "find": "\tif key(\"acknowledged\") {",
-  "replace": "\tif _, ok := m[\"acknowledged\"]; ok {"
+  "find": "case \"acknowledged\":\n\t\t\tif trust(k) {",
+  "replace": "case \"acknowledged\":\n\t\t\tif false {"
  },
  {
   "name": "review-loopback-any",
@@ -570,9 +552,33 @@
   "replace": "key := out"
  },
  {
-  "name": "review-drop-user-before-args",
-  "file": "gate.go",
-  "find": "\t\tout = build(argChars, userChars, true, false)\n",
-  "replace": "\t\tout = build(argChars, userChars, false, true)\n"
+  "name": "codemode-nested-judged",
+  "file": "extension.go",
+  "find": "if p, _ := data[\"parentToolCallId\"].(string); p != \"\" {",
+  "replace": "if false {"
+ },
+ {
+  "name": "codemode-default-removed",
+  "file": "config.go",
+  "find": "Tools: []string{\"bash\", \"codemode\"}",
+  "replace": "Tools: []string{\"bash\"}"
+ },
+ {
+  "name": "codemode-drops-structured",
+  "file": "extension.go",
+  "find": "result[\"structuredContent\"] = sc",
+  "replace": "_ = sc"
+ },
+ {
+  "name": "journal-cap-unbounded",
+  "file": "journal.go",
+  "find": "if len(records) > journalCap {",
+  "replace": "if false {"
+ },
+ {
+  "name": "journal-write-dropped",
+  "file": "extension.go",
+  "find": "writeRecord(ctx, rec)",
+  "replace": "_ = rec"
  }
 ]

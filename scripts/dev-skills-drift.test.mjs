@@ -44,7 +44,7 @@ describe('dev-skills Package', () => {
       assert.ok(map.sources[row.source], row.shipped);
       assert.ok(row.path && row.vendored && row.adaptations.length, row.shipped);
     }
-    assert.equal(map.sources['mattpocock/skills'].commit, 'd81f3a183412e71a5b1e84ca21bc1a35eea03a60');
+    assert.equal(map.sources['mattpocock/skills'].commit, 'd1478fcb140db0b93c0c8df17bcfd311844749d0');
     assert.equal(map.sources['mitsuhiko/agent-stuff'].commit, '0865c849befd2021490679f96a8dee58c84ac857');
   });
 });
@@ -93,7 +93,7 @@ describe('offline drift', () => {
     const map = mapOf(dir);
     map.sources['mattpocock/skills'].commit = '5beb35b040e3de97e54fa9e386d7e42d15c295c2';
     writeMap(dir, map);
-    assert.ok(mentions(checkDevSkills(dir), 'map pins 5beb35b, provenance.json pins d81f3a1'));
+    assert.ok(mentions(checkDevSkills(dir), 'map pins 5beb35b, provenance.json pins d1478fc'));
   });
 
   it('catches a commit that is not a full id', () => {
@@ -107,10 +107,10 @@ describe('offline drift', () => {
   it('catches a Skill whose opening note does not name the source and the pin', () => {
     const dir = fixture();
     const map = mapOf(dir);
-    edit(dir, 'skills/pigpen-handoff/SKILL.md', (t) => t.replace('d81f3a1', 'abcdef0'));
+    edit(dir, 'skills/pigpen-handoff/SKILL.md', (t) => t.replace('d1478fc', 'abcdef0'));
     map.skills.find((r) => r.shipped.includes('handoff')).adaptedSha256 = sha256(readFileSync(join(dir, 'components/dev-skills/skills/pigpen-handoff/SKILL.md')));
     writeMap(dir, map);
-    assert.ok(mentions(checkDevSkills(dir), 'opening note must name mattpocock/skills and the pinned commit d81f3a1'));
+    assert.ok(mentions(checkDevSkills(dir), 'opening note must name mattpocock/skills and the pinned commit d1478fc'));
   });
 
   it('catches an upstream in provenance.json that the map does not know', () => {
@@ -143,7 +143,7 @@ describe('offline drift', () => {
       assert.ok(table.includes(row.shipped) && table.includes(row.path), row.shipped);
       for (const adaptation of row.adaptations) assert.ok(table.includes(adaptation.replaceAll('|', '\\|')), adaptation);
     }
-    assert.ok(table.includes('`d81f3a1`') && table.includes('`0865c84`'));
+    assert.ok(table.includes('`d1478fc`') && table.includes('`0865c84`'));
   });
 });
 

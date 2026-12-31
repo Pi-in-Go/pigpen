@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 )
 
 func errorResult(state taskState, message string) applyResult {
@@ -11,6 +12,62 @@ func errorResult(state taskState, message string) applyResult {
 }
 
 func sameNumberList(a, b []float64) bool { return slices.Equal(a, b) }
+
+// changesState reports whether op changed the task state: the calls whose post-commit snapshot must be
+// persisted for replay. Reads, failures and a no-effect update leave state untouched.
+// upstream: state/state-reducer.ts changesState.
+func changesState(o op) bool {
+	switch o.Kind {
+	case "create", "delete", "clear":
+		return true
+	case "update":
+		return o.Changed
+	}
+	return false
+}
+
+// batchItemFields are the per-task create fields: on a batch they belong to each tasks[] item.
+// upstream: state/state-reducer.ts BATCH_ITEM_FIELDS.
+var batchItemFields = []string{"description", "activeForm", "blockedBy", "owner", "metadata"}
+
+func buildCreatedTask(id int, spec params, subject string) task {
+	t := task{ID: id, Subject: subject, Status: statusPending}
+	if s, ok := truthyString(spec, "description"); ok {
+		t.Description = strPtr(s)
+	}
+	if s, ok := truthyString(spec, "activeForm"); ok {
+		t.ActiveForm = strPtr(s)
+	}
+	if deps, _ := numberList(spec["blockedBy"]); len(deps) > 0 {
+		t.BlockedBy = slices.Clone(deps)
+	}
+	if s, ok := truthyString(spec, "owner"); ok {
+		t.Owner = strPtr(s)
+	}
+	if m, ok := spec["metadata"].(map[string]any); ok {
+		t.Metadata = maps.Clone(m)
+		if t.Metadata == nil {
+			t.Metadata = map[string]any{}
+		}
+	}
+	return t
+}
+
+func validateCreateBlockedBy(state taskState, blockedBy []float64, siblingIDs map[float64]bool) string {
+	for _, dep := range blockedBy {
+		if siblingIDs[dep] {
+			return fmt.Sprintf("blockedBy: #%s is another item in this batch; create the prerequisite first, then the dependent with blockedBy", jsNumber(dep))
+		}
+		idx := findByNumber(state.Tasks, dep)
+		if idx == -1 {
+			return fmt.Sprintf("blockedBy: #%s not found", jsNumber(dep))
+		}
+		if state.Tasks[idx].Status == statusDeleted {
+			return fmt.Sprintf("blockedBy: #%s is deleted", jsNumber(dep))
+		}
+	}
+	return ""
+}
 
 // sameRecord compares metadata by JSON equality, the original's notion of "changed" (it round-trips
 // through persistence). Both nil and both empty are the same; Go's DeepEqual distinguishes them, so the
@@ -104,41 +161,70 @@ func applyTaskMutation(state taskState, action string, p params) applyResult {
 }
 
 func applyCreate(state taskState, p params) applyResult {
+	batch, isBatch := arrayValue(p["tasks"])
+	if isBatch && present(p, "subject") {
+		return errorResult(state, "create requires subject or tasks[], not both")
+	}
+	if isBatch {
+		// Each item carries its own fields; a top-level one would apply to no item.
+		var topLevel []string
+		for _, field := range batchItemFields {
+			if present(p, field) {
+				topLevel = append(topLevel, field)
+			}
+		}
+		if len(topLevel) > 0 {
+			return errorResult(state, fmt.Sprintf("create with tasks[] takes %s on each item, not at the top level", strings.Join(topLevel, ", ")))
+		}
+		if len(batch) == 0 {
+			return errorResult(state, "tasks[] must be non-empty")
+		}
+		type createItem struct {
+			spec    params
+			subject string
+		}
+		items := make([]createItem, 0, len(batch))
+		for i, raw := range batch {
+			spec, ok := raw.(map[string]any)
+			subject, subjOK := spec["subject"].(string)
+			if !ok || !subjOK || jsTrim(subject) == "" {
+				return errorResult(state, fmt.Sprintf("tasks[%d]: subject required for create", i))
+			}
+			items = append(items, createItem{spec: spec, subject: subject})
+		}
+		siblingIDs := map[float64]bool{}
+		for i := range items {
+			siblingIDs[float64(state.NextID+i)] = true
+		}
+		for _, item := range items {
+			deps, _ := numberList(item.spec["blockedBy"])
+			if msg := validateCreateBlockedBy(state, deps, siblingIDs); msg != "" {
+				return errorResult(state, msg)
+			}
+		}
+		created := make([]task, len(items))
+		for i, item := range items {
+			created[i] = buildCreatedTask(state.NextID+i, item.spec, item.subject)
+		}
+		ids := make([]int, len(created))
+		for i, t := range created {
+			ids[i] = t.ID
+		}
+		tasks := append(slices.Clone(state.Tasks), created...)
+		return applyResult{State: taskState{Tasks: tasks, NextID: state.NextID + len(created)}, Op: op{Kind: "create", TaskIDs: ids}}
+	}
+
 	subject, _ := text(p, "subject")
 	if jsTrim(subject) == "" {
 		return errorResult(state, "subject required for create")
 	}
 	deps, _ := numberList(p["blockedBy"])
-	for _, dep := range deps {
-		idx := findByNumber(state.Tasks, dep)
-		if idx == -1 {
-			return errorResult(state, fmt.Sprintf("blockedBy: #%s not found", jsNumber(dep)))
-		}
-		if state.Tasks[idx].Status == statusDeleted {
-			return errorResult(state, fmt.Sprintf("blockedBy: #%s is deleted", jsNumber(dep)))
-		}
+	if msg := validateCreateBlockedBy(state, deps, nil); msg != "" {
+		return errorResult(state, msg)
 	}
-	created := task{ID: state.NextID, Subject: subject, Status: statusPending}
-	if s, ok := truthyString(p, "description"); ok {
-		created.Description = strPtr(s)
-	}
-	if s, ok := truthyString(p, "activeForm"); ok {
-		created.ActiveForm = strPtr(s)
-	}
-	if len(deps) > 0 {
-		created.BlockedBy = slices.Clone(deps)
-	}
-	if s, ok := truthyString(p, "owner"); ok {
-		created.Owner = strPtr(s)
-	}
-	if m, ok := p["metadata"].(map[string]any); ok {
-		created.Metadata = maps.Clone(m)
-		if created.Metadata == nil {
-			created.Metadata = map[string]any{}
-		}
-	}
+	created := buildCreatedTask(state.NextID, p, subject)
 	tasks := append(slices.Clone(state.Tasks), created)
-	return applyResult{State: taskState{Tasks: tasks, NextID: state.NextID + 1}, Op: op{Kind: "create", TaskID: created.ID}}
+	return applyResult{State: taskState{Tasks: tasks, NextID: state.NextID + 1}, Op: op{Kind: "create", TaskIDs: []int{created.ID}}}
 }
 
 func applyUpdate(state taskState, p params) applyResult {

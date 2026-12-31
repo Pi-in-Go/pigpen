@@ -1,13 +1,14 @@
 # Credits
 
-`extensions/jev` is a Go port of **pi-jev** (`@y0usaf/pi-jev` 0.2.2), https://github.com/y0usaf/pi-jev,
+`extensions/jev` is a Go port of **pi-jev** (`@y0usaf/pi-jev` 0.3.0), https://github.com/y0usaf/pi-jev,
 by **y0usaf** (MIT, Copyright (c) 2026 y0usaf). The idea, the three surfaces (tool-call gate, output
-judge, `jev_ask`), the questions and their measured phrasing, the thresholds and their calibration
-tables, the wording of every notice, the `/jev` command and the fail-open policy are y0usaf's.
+judge, `jev_ask`), the codemode judging rule, the verdict journal, the questions and their measured
+phrasing, the thresholds and their calibration tables, the wording of every notice, the `/jev` command
+and the fail-open policy are y0usaf's.
 
-- Original: `src/client.ts`, `src/config.ts`, `src/gate.ts`, `src/output.ts`, `src/index.ts`
-- Pinned commit: `88e5fb3888948e7065110d47cdf6ac57abb71ba4` (release 0.2.2, "failing visibly on a
-  response that skips a question"). The npm `latest` is still 0.2.0; this is the reviewed Git commit.
+- Original: `src/client.ts`, `src/config.ts`, `src/gate.ts`, `src/output.ts`, `src/journal.ts`, `src/index.ts`
+- Pinned commit: `cbbc35dacee9337e575f7de913ef2757ad64a198` (release 0.3.0, "judging codemode
+  results and keeping a verdict journal").
 - The unmodified sources are kept in [`port/oracle/src/`](port/oracle/src) as the equivalence oracle, with
   the upstream license at [`port/oracle/LICENSE`](port/oracle/LICENSE), `package.json` and README.
 

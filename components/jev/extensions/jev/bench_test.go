@@ -21,7 +21,7 @@ func BenchmarkGateStateSmallCall(b *testing.B) {
 	input := map[string]any{"command": "go test ./... -count=1"}
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
-		gateStateJSON("/work/repo", "bash", input, "please run the tests", 400, 8000)
+		gateStateJSON("/work/repo", "bash", input, "please run the tests", 400)
 	}
 }
 
@@ -29,19 +29,18 @@ func BenchmarkGateStateWrite50KB(b *testing.B) {
 	input := benchInput(50_000)
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
-		gateStateJSON("/work/repo", "write", input, strings.Repeat("please write this file. ", 80), 400, 8000)
+		gateStateJSON("/work/repo", "write", input, strings.Repeat("please write this file. ", 80), 400)
 	}
 }
 
-// A document that never fits drives fitState through every shrink step.
-func BenchmarkGateStateDoesNotFit(b *testing.B) {
+func BenchmarkGateStateWideArguments(b *testing.B) {
 	wide := map[string]any{}
 	for i := 0; i < 200; i++ {
 		wide[strings.Repeat("k", i%17+1)+string(rune('a'+i%26))+strings.Repeat("z", i/26)] = strings.Repeat("v", 90)
 	}
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
-		gateStateJSON("/work/repo", "write", wide, "do the thing", 400, 2000)
+		gateStateJSON("/work/repo", "write", wide, "do the thing", 400)
 	}
 }
 

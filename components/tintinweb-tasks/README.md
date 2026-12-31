@@ -3,7 +3,7 @@
 A Go extension for PiG that brings **Claude Code-style task tracking** to the agent: seven tools the model
 calls to plan and run multi-step work, a `/tasks` menu, a live task list above the editor, periodic
 reminders when the list goes stale, and (with [`tintinweb-subagents`](../tintinweb-subagents/README.md))
-task execution by background subagents. It is a port of `@tintinweb/pi-tasks` 0.9.0 by tintinweb (see
+task execution by background subagents. It is a port of `@tintinweb/pi-tasks` 0.9.1 by tintinweb (see
 [CREDITS.md](CREDITS.md)), made with the [extension porting Skill](../extension-port/README.md). It needs no
 Node runtime, and starts no process and makes no network call at start-up.
 

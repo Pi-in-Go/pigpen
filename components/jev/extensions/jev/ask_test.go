@@ -208,11 +208,14 @@ func TestAsk_ToolMetadata(t *testing.T) {
 	mustContain(t, "description", a["description"].(string), "typed questions", "calibrated answers")
 }
 
-func TestCorrection_AskStateIsCappedAtMaxStateChars(t *testing.T) {
+func TestAsk_StateIsSentWhole(t *testing.T) {
 	h, srv := askHost(t, map[string]any{"model": "m", "answers": map[string]any{"a": noul(0.5)}}, map[string]any{"maxStateChars": 100})
-	askResult(t, h, map[string]any{"state": strings.Repeat("s", 500), "questions": []any{map[string]any{"id": "a", "type": "noul", "instructions": "x"}}})
-	got, _ := srv.first(t).Body["state"].(string)
-	if got != strings.Repeat("s", 100)+"…[400 chars elided]" {
+	state := strings.Repeat("s", 500)
+	askResult(t, h, map[string]any{"state": state, "questions": []any{map[string]any{"id": "a", "type": "noul", "instructions": "x"}}})
+	if got, _ := srv.first(t).Body["state"].(string); got != state {
 		t.Errorf("state = %q", got)
+	}
+	if !h.anyNotification("ignored maxStateChars") {
+		t.Errorf("maxStateChars is gone and must be warned as ignored: %q", h.notifications())
 	}
 }

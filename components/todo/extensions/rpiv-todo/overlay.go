@@ -131,6 +131,12 @@ func (o *overlay) render(env viewEnv) []string {
 }
 
 func (o *overlay) renderLocked(env viewEnv) []string {
+	// maxWidgetLines 0 turns the overlay off; return before completed-display tracking so a task that is
+	// never shown is not queued for hide. upstream: todo-overlay.ts renderWidget.
+	maxLines := getMaxWidgetLines()
+	if maxLines == 0 {
+		return []string{}
+	}
 	snap := o.snapshot()
 	tasks := o.overlayTasks(snap)
 	if len(tasks) == 0 {
@@ -158,7 +164,6 @@ func (o *overlay) renderLocked(env viewEnv) []string {
 	}
 
 	lines := []string{heading}
-	maxLines := getMaxWidgetLines()
 	if o.rowCap > 0 && maxLines > o.rowCap {
 		maxLines = o.rowCap
 	}

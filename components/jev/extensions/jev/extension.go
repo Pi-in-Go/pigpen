@@ -1,7 +1,7 @@
-// Package jev is a Go port of y0usaf/pi-jev 0.2.2 (commit 88e5fb3): a typed
+// Package jev is a Go port of y0usaf/pi-jev 0.3.0 (commit cbbc35d): a typed
 // decision layer for the coding agent. A gate judges bash, write and edit calls
-// before they run; an output judge reads what bash printed; jev_ask lets the model
-// ask typed questions itself.
+// before they run; an output judge reads what bash or a codemode script printed;
+// jev_ask lets the model ask typed questions itself.
 //
 // It differs from the original where the roadmap's code review found defects, and
 // where the owner's rules require it: it judges nothing until the user opts in,
@@ -29,16 +29,6 @@ const errorNotifyInterval = time.Minute
 // outputCacheSeconds: identical output is judged once per window.
 const outputCacheSeconds = 120
 
-type lastGate struct {
-	tool    string
-	verdict gateVerdict
-}
-
-type lastOut struct {
-	tool    string
-	verdict outputVerdict
-}
-
 type ext struct {
 	mu   sync.Mutex
 	cfg  config
@@ -49,8 +39,9 @@ type ext struct {
 	mode                 string
 
 	secrets     map[string]bool
-	last        *lastGate
-	lastOutput  *lastOut
+	last        *journalRecord
+	lastOutput  *journalRecord
+	journal     []journalRecord
 	lastFailure string
 	lastErrorAt time.Time
 	warned      map[string]bool
@@ -68,7 +59,7 @@ func Extension() *sdk.Extension {
 	e.OnEvent(sdk.EventModelSelect, func(ctx sdk.Context, _ map[string]any) (any, error) { x.modelSelect(ctx); return nil, nil })
 	e.OnEvent(sdk.EventToolCall, x.toolCall)
 	e.OnToolResult(x.toolResult)
-	e.Command("jev", "Jev: typed judgments of tool calls and output (status, on/off, mode, last, output, check)", x.command)
+	e.Command("jev", "Jev: typed judgments of tool calls and output (status, on/off, mode, last, output, log, check)", x.command)
 	return e
 }
 
@@ -128,6 +119,9 @@ func (x *ext) sessionStart(ctx sdk.Context) {
 		l.Warnings = append(l.Warnings, "could not find the PiG config directory, so your own "+configFile+" was not read: "+homeErr.Error())
 	}
 	be, err := newBackend(l.Config, ctx)
+	// A reload, resume or fork rebuilds this closure from nothing, so the
+	// session's own entries are the only record of what already fired.
+	journal := readJournal(ctx)
 	x.mu.Lock()
 	x.cfg, x.be, x.beEr = l.Config, be, err
 	x.on = l.Config.Enabled
@@ -135,6 +129,9 @@ func (x *ext) sessionStart(ctx sdk.Context) {
 	x.outputOn = x.on && l.Config.Output.Enabled
 	x.mode = l.Config.Gate.Mode
 	x.gateMemo, x.outMemo = newMemo(), newMemo()
+	x.journal = journal
+	x.last = newest(journal, "gate")
+	x.lastOutput = newest(journal, "output")
 	x.mu.Unlock()
 	x.remember(l.Config.Key)
 
@@ -153,6 +150,15 @@ func (x *ext) sessionStart(ctx sdk.Context) {
 		ctx.Notify(startupDisclosure(l.Config, be.Destination()), "warning")
 	}
 	x.registerAsk(ctx)
+}
+
+// remember persists a record and keeps it in memory. Writing must never break a
+// call: a journal error is swallowed by writeRecord (fail open).
+func (x *ext) rememberRecord(ctx sdk.Context, rec journalRecord) {
+	x.mu.Lock()
+	x.journal = capped(append(x.journal, rec))
+	x.mu.Unlock()
+	writeRecord(ctx, rec)
 }
 
 // modelSelect keeps the default judge on the model the session uses. The
@@ -287,7 +293,7 @@ func (x *ext) toolCall(ctx sdk.Context, data map[string]any) (any, error) {
 	resp, err := x.gateMemo.do(key, time.Duration(s.cfg.Gate.CacheSeconds)*time.Second, x.now, func() (*response, error) {
 		gctx, cancel := goContext(ctx)
 		defer cancel()
-		state := gateStateJSON(ctx.Cwd(), tool, input, user, s.cfg.Gate.ArgumentChars, s.cfg.MaxStateChars)
+		state := gateStateJSON(ctx.Cwd(), tool, input, user, s.cfg.Gate.ArgumentChars)
 		r, err := s.be.Ask(gctx, ctx, state, false, gateQuestions)
 		return r, err
 	})
@@ -296,8 +302,9 @@ func (x *ext) toolCall(ctx sdk.Context, data map[string]any) (any, error) {
 		return nil, nil
 	}
 	v := evaluateGate(resp, s.cfg)
+	rec := gateRecord(tool, v, x.now().UnixMilli())
 	x.mu.Lock()
-	x.last = &lastGate{tool, v}
+	x.last = &rec
 	x.mu.Unlock()
 	if v.Flagged {
 		x.setStatus(ctx, "⚠", v.summary())
@@ -307,6 +314,8 @@ func (x *ext) toolCall(ctx sdk.Context, data map[string]any) (any, error) {
 	if !v.Flagged {
 		return nil, nil
 	}
+	// A clear call is not journaled: the flag is the record worth keeping.
+	x.rememberRecord(ctx, rec)
 	reason := "pi-jev: " + v.summary()
 	if s.mode == "shadow" {
 		ctx.Notify(x.shadowNote(tool, v, s.cfg), "warning")
@@ -358,6 +367,12 @@ func (x *ext) toolResult(ctx sdk.Context, data map[string]any) (any, error) {
 	if !s.outputOn || s.be == nil || !slices.Contains(s.cfg.Output.Tools, tool) {
 		return nil, nil
 	}
+	// Calls a codemode script makes reach the script, and their output enters the
+	// transcript only through what the script returns: judge the script result,
+	// never a nested call's result, and leave nested results untouched.
+	if p, _ := data["parentToolCallId"].(string); p != "" {
+		return nil, nil
+	}
 	out := contentText(data["content"])
 	if strings.TrimSpace(out) == "" {
 		return nil, nil
@@ -367,7 +382,7 @@ func (x *ext) toolResult(ctx sdk.Context, data map[string]any) (any, error) {
 	resp, err := x.outMemo.do(key, outputCacheSeconds*time.Second, x.now, func() (*response, error) {
 		gctx, cancel := goContext(ctx)
 		defer cancel()
-		state := outputStateJSON(ctx.Cwd(), tool, input, out, isErr, s.cfg.Output.OutputChars, s.cfg.MaxStateChars)
+		state := outputStateJSON(ctx.Cwd(), tool, input, out, isErr, s.cfg.Output.OutputChars, s.cfg.Gate.ArgumentChars)
 		return s.be.Ask(gctx, ctx, state, false, outputQuestions)
 	})
 	if err != nil {
@@ -375,21 +390,29 @@ func (x *ext) toolResult(ctx sdk.Context, data map[string]any) (any, error) {
 		return nil, nil
 	}
 	v := evaluateOutput(resp, s.cfg)
+	rec := outputRecord(tool, v, x.now().UnixMilli())
 	x.mu.Lock()
-	x.lastOutput = &lastOut{tool, v}
+	x.lastOutput = &rec
 	x.mu.Unlock()
 	if v.Notice == "" {
 		return nil, nil
 	}
+	x.rememberRecord(ctx, rec)
 	x.setStatus(ctx, map[string]string{"leak": "⚠", "advice": "ℹ"}[v.Kind], fmt.Sprintf("%s (%s)", v.Kind, tool))
 	if v.Kind == "leak" {
 		ctx.Notify(x.leakNote(tool, v.LeaksSecret, s.cfg), "warning")
 	}
-	// The model reads the tool result, so the notice rides with it.
+	// The model reads the tool result, so the notice rides with it. Replacing
+	// content without returning structuredContent drops it in the host, so keep
+	// the event's structured content alongside the patched content.
 	content, _ := data["content"].([]any)
 	if _, isString := data["content"].(string); isString {
 		content = []any{map[string]any{"type": "text", "text": data["content"]}}
 	}
 	patched := append(append([]any{}, content...), map[string]any{"type": "text", "text": "[pi-jev] " + v.Notice})
-	return map[string]any{"content": patched}, nil
+	result := map[string]any{"content": patched}
+	if sc, ok := data["structuredContent"]; ok && sc != nil {
+		result["structuredContent"] = sc
+	}
+	return result, nil
 }

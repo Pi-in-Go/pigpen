@@ -14,7 +14,7 @@ func newTestQuestionnaire(t *testing.T, f *fakeUIHost) (*questionnaireComponent,
 		{Question: "Which?", Header: "Pick", Options: []option{{Label: "A", Description: "a"}, {Label: "B", Description: "b"}}},
 	}}
 	ref := &sessionRef{}
-	return newQuestionnaireComponent(f, typed, [][]ui.WrappingSelectItem{buildItemsForQuestion(typed.Questions[0])}, "off", false, ref), ref
+	return newQuestionnaireComponent(f, typed, [][]ui.WrappingSelectItem{buildItemsForQuestion(typed.Questions[0])}, "off", "n", false, ref), ref
 }
 
 // A Kitty key release is dropped before the session sees it (pi-tui does not deliver releases to a component that

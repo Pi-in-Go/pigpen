@@ -1,15 +1,15 @@
 # Credits
 
-`extensions/powerline-footer` is a Go port of **pi-powerline-footer** 0.19.1, https://github.com/nicobailon/pi-powerline-footer,
-by **Nico Bailon**.
+`extensions/powerline-footer` is a Go port of **pi-powerline-footer** 0.22.0, https://github.com/nicobailon/pi-powerline-footer,
+by **Nico Bailon**. It was first ported from 0.19.1 and later synced to 0.22.0.
 
 - License: MIT, **as declared in the original's package.json** (`"license": "MIT"`, `"author": "Nico Bailon"`). The repository
   ships no LICENSE file; the owner ruled that the declaration is the grant, so the notice reads "(c) Nico Bailon, MIT as declared
   in package.json".
-- Commit: `859dee671b633fb533b07ceba3e6c1ab1c43360a` (v0.19.1).
-- The unmodified original (its tests included, `banner.png` omitted) is kept at [`port/oracle/`](port/oracle) as the equivalence
-  oracle; [`port/oracle/LICENSE`](port/oracle/LICENSE) is a notice added by this Package, not part of the original, and it is
-  the upstream `licenseFile` that `provenance.json` points to (license `MIT`).
+- Commit: `eeacaa2ca5097328c548d85f8173f033f6752d81` (v0.22.0; first ported from `859dee671b633fb533b07ceba3e6c1ab1c43360a`, v0.19.1).
+- The unmodified original at v0.22.0 (its tests included, `banner.png` omitted) is kept at [`port/oracle/`](port/oracle) as the
+  equivalence oracle; [`port/oracle/LICENSE`](port/oracle/LICENSE) is a notice added by this Package, not part of the original, and
+  it is the upstream `licenseFile` that `provenance.json` points to (license `MIT`).
 
 The Go code, the scenarios, the render states and the tests were written for this Package by Michael Kinsy. Wording, layout rules,
 presets, colors, icons and behavior follow the original. Modified paths: none of the original is modified; the port is a separate

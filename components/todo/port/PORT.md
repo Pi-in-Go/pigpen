@@ -2,7 +2,7 @@
 
 | Input | Identity |
 |---|---|
-| Original | `@juicesharp/rpiv-todo` 2.11.0, `packages/rpiv-todo` of https://github.com/juicesharp/rpiv-mono, commit `61904e69e1a50e12585bdf15f0310e633a62ba36`, MIT (juicesharp) |
+| Original | `@juicesharp/rpiv-todo` 2.16.0, `packages/rpiv-todo` of https://github.com/juicesharp/rpiv-mono, commit `7c669d0837cd08497dc34c53a7a17fdfa1a949ee` (synced from 2.11.0), MIT (juicesharp) |
 | Oracle | Pi 1.0.0, Node 24.19.0, with the unmodified package at `port/oracle` (dependency `@juicesharp/rpiv-config` 2.12.0 from npm; its `config.ts` is identical to the pinned commit's) |
 | Target | PiG 0.4.0+1.0.0 (build `76022638`), go1.27.1 |
 | Original's tests | 231 cases in `port/oracle/**/*.test.ts` (vitest), ported as twins: 209 exact, 22 named skips (below) |
@@ -35,7 +35,7 @@ loader, 1 for a null session id (a Go string cannot be null), 2 for `requestRend
 3 gaps, 0 blocking, all PARTIAL: `tool.promptSnippet`, `tool.renderCall`, `tool.renderResult`. The first did
 not bite: the `guidance-in-request` trace shows PiG and Pi send the same tool definition. `tool.renderCall` and
 `tool.renderResult` return lines at the requested width, since a Pi Component cannot cross the process
-boundary. rpiv-todo 2.11.0 does not call `registerToolRenderer`, so the PiG 0.4.1 `Extension.ToolRenderer`
+boundary. rpiv-todo 2.16.0 does not call `registerToolRenderer`, so the PiG 0.4.1 `Extension.ToolRenderer`
 (D89) is not needed and the 0.4.0 SDK used here lacks it.
 
 ## Results (this revision)
@@ -130,3 +130,18 @@ baseline run without the extension, so the system-prompt delta is absent. The co
 differently: the Binary recorded its own traces (`record --self --builtin`, `check --builtin`: 15 of 15 pass; 16 of 16 in the review rerun),
 and those traces equal the Pi goldens in **every event outside the `llm` channel** (15 of 15 scenarios, 16 of 16 in review, event
 by event: host UI calls, tool results, commands, responses). The `llm` events differ only by the tool list.
+
+
+## Sync to 2.16.0 (`7c669d0837cd08497dc34c53a7a17fdfa1a949ee`)
+
+- Batch `create` with `tasks[]`: all-or-nothing, per-item fields, top-level extras rejected, JSON-string
+  `tasks[]` decoded via `PrepareArguments`, `taskIds: []int` in the reducer op and new prompt guideline/description;
+  schema descriptions updated (including the `action` description).
+- Every state-changing call appends a `rpiv-todo-state` custom entry carrying its `details` snapshot; replay reads
+  state entries as authoritative and falls back to `toolResult` snapshots for older sessions.
+- Replay validates every saved task and skips a snapshot with a malformed task, keeping the last valid list.
+- `maxWidgetLines: 0` disables the overlay while the tool and `/todos` keep working.
+- Failed `todo` results render `✗` with the first error line; a call with no action renders just `todo`; batch
+  creates render `N tasks`.
+- Not ported from the 2.16 line: overlay heading mouse-click collapse and the subagent/foreground completed-row
+  lifecycle change (not part of this batch's scope; the port keeps its pre-existing completed-row behavior).

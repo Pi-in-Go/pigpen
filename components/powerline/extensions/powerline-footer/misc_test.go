@@ -228,7 +228,7 @@ func TestGit(t *testing.T) {
 		setenv(t, "PATH", s(bin+":"+os.Getenv("PATH")))
 		// Some environments export GIT_OPTIONAL_LOCKS=0 machine-wide; force the opposite so a false pass cannot be inherited.
 		setenv(t, "GIT_OPTIONAL_LOCKS", s("1"))
-		getGitStatus(s("main"), "full", dir)
+		getGitStatus(s("main"), "full", dir, nil)
 		data, err := os.ReadFile(log)
 		if err != nil {
 			t.Fatalf("expected the footer to spawn git: %v", err)
@@ -270,6 +270,81 @@ func TestGit(t *testing.T) {
 	tskip(t, "git-status", "attached, detached and worktree branch displays follow repository transitions", "the original keeps a stale-while-revalidate cache that refreshes git in the background and signals a repaint (subscribeGitUpdates/waitForGitUpdates); the Go port has no cache whose invalidation these transitions exercise")
 	tskip(t, "git-status", "remote refreshes notify only when the displayed host changes", "the original keeps a stale-while-revalidate cache that refreshes git in the background and signals a repaint (subscribeGitUpdates/waitForGitUpdates); remote host changes notify through that repaint signal, which the Go port does not have")
 	tskip(t, "git-optional-locks", "footer git polling hides Windows child consoles while preserving read-only env", "mocks Node's child_process.spawn and asserts the Windows windowsHide option; Go sets no console flag (the port runs on POSIX hosts here, and the read-only env is covered by the shim twin)")
+	tw(t, "git-status", "status refresh honors the configured TTL", func(t *testing.T) {
+		cwd := t.TempDir()
+		makeRepo(t, cwd, jo(t, `{"branch":"main"}`))
+		invalidateGitStatus()
+		invalidateGitBranch()
+		t.Cleanup(func() { invalidateGitStatus(); invalidateGitBranch() })
+		now := int64(1000)
+		oldClock := clock
+		clock = func() int64 { return now }
+		t.Cleanup(func() { clock = oldClock })
+		ttl := 10000.0
+		os.WriteFile(filepath.Join(cwd, "dirty"), []byte("dirty"), 0o644)
+		getGitStatus(s("main"), "full", cwd, &ttl)
+		eq(t, getGitStatus(s("main"), "full", cwd, &ttl).Untracked, 1, "initial")
+		os.WriteFile(filepath.Join(cwd, "another"), []byte("dirty"), 0o644)
+		now += 5000
+		getGitStatus(s("main"), "full", cwd, &ttl)
+		eq(t, getGitStatus(s("main"), "full", cwd, &ttl).Untracked, 1, "inside the configured TTL")
+		now += 5000
+		getGitStatus(s("main"), "full", cwd, &ttl)
+		eq(t, getGitStatus(s("main"), "full", cwd, &ttl).Untracked, 2, "once the TTL elapsed")
+	})
+	tw(t, "git-status", "status refresh defaults to a one-second TTL", func(t *testing.T) {
+		cwd := t.TempDir()
+		makeRepo(t, cwd, jo(t, `{"branch":"main"}`))
+		invalidateGitStatus()
+		invalidateGitBranch()
+		t.Cleanup(func() { invalidateGitStatus(); invalidateGitBranch() })
+		now := int64(1000)
+		oldClock := clock
+		clock = func() int64 { return now }
+		t.Cleanup(func() { clock = oldClock })
+		os.WriteFile(filepath.Join(cwd, "dirty"), []byte("dirty"), 0o644)
+		getGitStatus(s("main"), "full", cwd, nil)
+		eq(t, getGitStatus(s("main"), "full", cwd, nil).Untracked, 1, "initial")
+		os.WriteFile(filepath.Join(cwd, "another"), []byte("dirty"), 0o644)
+		now += 999
+		getGitStatus(s("main"), "full", cwd, nil)
+		eq(t, getGitStatus(s("main"), "full", cwd, nil).Untracked, 1, "before one second")
+		now += 1
+		getGitStatus(s("main"), "full", cwd, nil)
+		eq(t, getGitStatus(s("main"), "full", cwd, nil).Untracked, 2, "after one second")
+	})
+	tw(t, "git-bash-invalidation", "bash tool results invalidate the git status cache", func(t *testing.T) {
+		cwd := t.TempDir()
+		makeRepo(t, cwd, jo(t, `{"branch":"main"}`))
+		invalidateGitStatus()
+		invalidateGitBranch()
+		t.Cleanup(func() { invalidateGitStatus(); invalidateGitBranch() })
+		oldClock := clock
+		now := int64(1000)
+		clock = func() int64 { return now }
+		t.Cleanup(func() { clock = oldClock })
+		home := t.TempDir()
+		agent := filepath.Join(home, "agent")
+		os.MkdirAll(agent, 0o755)
+		setenv(t, "HOME", &home)
+		setenv(t, "USERPROFILE", nil)
+		setenv(t, "PI_CODING_AGENT_DIR", &agent)
+		h := &scriptedHost{st: jo(t, `{}`), cwd: cwd, thinking: "off", theme: plainTheme{}, branch: &fakeBranch{}}
+		p := newPowerline(h)
+		p.sessionStart("startup")
+		ttl := float64(1 << 53)
+		os.WriteFile(filepath.Join(cwd, "dirty"), []byte("first"), 0o644)
+		getGitStatus(s("main"), "full", cwd, &ttl)
+		eq(t, getGitStatus(s("main"), "full", cwd, &ttl).Untracked, 1, "cached count")
+		os.WriteFile(filepath.Join(cwd, "generated"), []byte("second"), 0o644)
+		p.event("tool_result", map[string]any{"toolName": "bash", "input": map[string]any{"command": "echo generated > generated"}})
+		getGitStatus(s("main"), "full", cwd, &ttl)
+		eq(t, getGitStatus(s("main"), "full", cwd, &ttl).Untracked, 2, "bash invalidated the cache")
+		os.WriteFile(filepath.Join(cwd, "written"), []byte("third"), 0o644)
+		p.event("tool_result", map[string]any{"toolName": "write"})
+		getGitStatus(s("main"), "full", cwd, &ttl)
+		eq(t, getGitStatus(s("main"), "full", cwd, &ttl).Untracked, 3, "write invalidated the cache")
+	})
 	tw(t, "git-optional-locks", "footer git polling handles a synchronous spawn failure", func(t *testing.T) {
 		// The original mocks child_process.spawn to throw; here git cannot be started at all (no git on PATH).
 		setenv(t, "PATH", s(t.TempDir()))
@@ -277,8 +352,8 @@ func TestGit(t *testing.T) {
 		t.Cleanup(invalidateGitStatus)
 		cwd := t.TempDir()
 		fallback := gitStatus{Branch: s("main")}
-		eq(t, getGitStatus(s("main"), "full", cwd), fallback, "first read")
-		eq(t, getGitStatus(s("main"), "full", cwd), fallback, "second read")
+		eq(t, getGitStatus(s("main"), "full", cwd, nil), fallback, "first read")
+		eq(t, getGitStatus(s("main"), "full", cwd, nil), fallback, "second read")
 	})
 	tskip(t, "git-optional-locks", "bash git completions hide Windows child consoles", "asserts the TypeScript source of bash-mode/completion.ts, which is not ported (named exclusion in PORT.md)")
 }

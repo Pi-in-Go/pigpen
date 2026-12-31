@@ -14,7 +14,9 @@ const (
 	defaultCollapseKey = "ctrl+]"
 	// collapseKeyOff disables the collapse shortcut entirely.
 	collapseKeyOff = "off"
-	configName     = "rpiv-ask-user-question"
+	// defaultNotesKey is the notes shortcut when notesKey is missing or invalid.
+	defaultNotesKey = "n"
+	configName      = "rpiv-ask-user-question"
 )
 
 type guidanceFields struct {
@@ -27,6 +29,7 @@ type guidanceFields struct {
 type askConfig struct {
 	Guidance    any
 	CollapseKey any
+	NotesKey    any
 }
 
 func homeDir() string {
@@ -82,7 +85,7 @@ func loadConfig() askConfig {
 	if fileExists(xdgPath) {
 		m = loadJSONConfig(xdgPath)
 	}
-	return askConfig{Guidance: m["guidance"], CollapseKey: m["collapseKey"]}
+	return askConfig{Guidance: m["guidance"], CollapseKey: m["collapseKey"], NotesKey: m["notesKey"]}
 }
 
 var (
@@ -139,6 +142,42 @@ func resolveCollapseKey() string {
 		return raw
 	}
 	return defaultCollapseKey
+}
+
+// notesKeyReserved are keys the questionnaire already navigates with; a notes key on one of them would shadow it.
+var notesKeyReserved = map[string]bool{
+	"space": true, "enter": true, "return": true, "tab": true, "escape": true, "esc": true,
+	"up": true, "down": true, "left": true, "right": true,
+}
+
+// resolveNotesKey is the key that opens the notes editor: a single character of any script as typed,
+// else a validated lowercase key spec (not one the dialog already uses), else "n".
+// upstream: config.ts resolveNotesKey.
+func resolveNotesKey() string {
+	raw, ok := loadConfig().NotesKey.(string)
+	if !ok {
+		return defaultNotesKey
+	}
+	raw = jsTrim(raw)
+	if raw == "" {
+		return defaultNotesKey
+	}
+	if len([]rune(raw)) == 1 {
+		return raw
+	}
+	spec := strings.ToLower(raw)
+	if isValidCollapseKeySpec(spec) && !notesKeyReserved[spec] {
+		return spec
+	}
+	return defaultNotesKey
+}
+
+// formatNotesKeyForDisplay shows a single-character key as configured (`n`, not `N`); a spec is display-cased.
+func formatNotesKeyForDisplay(notesKey string) string {
+	if len([]rune(notesKey)) == 1 {
+		return notesKey
+	}
+	return formatKeySpecForDisplay(notesKey)
 }
 
 // validateGuidanceFields keeps the guidance fields that have the right type and are not empty.

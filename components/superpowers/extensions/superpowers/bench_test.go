@@ -1,6 +1,9 @@
 package superpowers
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 // BenchmarkWithBootstrap is the cost of the context handler's work on a request that gets the bootstrap: scanning
 // the messages for the marker and building the list. The bootstrap text itself is built once.
@@ -15,7 +18,7 @@ func BenchmarkWithBootstrap(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if withBootstrap(messages) == nil {
+		if withBootstrap(messages, time.Now().UnixMilli()) == nil {
 			b.Fatal("no bootstrap")
 		}
 	}
@@ -27,7 +30,7 @@ func BenchmarkAlreadyInjected(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if withBootstrap(messages) != nil {
+		if withBootstrap(messages, time.Now().UnixMilli()) != nil {
 			b.Fatal("injected twice")
 		}
 	}

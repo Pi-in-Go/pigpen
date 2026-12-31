@@ -11,7 +11,7 @@ import (
 // test refusal_test.go keeps both in step). A refusal is a tool error, never a fallback.
 const (
 	portPackage  = "@pi-in-go/pigpen-rpiv-web-tools"
-	originalSpec = "npm:@juicesharp/rpiv-web-tools@2.12.0"
+	originalSpec = "npm:@juicesharp/rpiv-web-tools@2.16.0"
 )
 
 // refusal is the message for an unported feature.

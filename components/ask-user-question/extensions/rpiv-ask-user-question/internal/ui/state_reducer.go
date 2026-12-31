@@ -96,27 +96,38 @@ func copySet(m map[int]bool) map[int]bool {
 	return out
 }
 
+func selectedLabels(state QuestionnaireState, question QuestionData) []string {
+	selected := []string{}
+	for i, o := range question.Options {
+		if state.MultiSelectChecked[i] {
+			selected = append(selected, o.Label)
+		}
+	}
+	return selected
+}
+
 func persistMultiSelectAnswer(state QuestionnaireState, ctx ApplyContext) map[int]QuestionAnswer {
 	if state.CurrentTab < 0 || state.CurrentTab >= len(ctx.Questions) || !ctx.Questions[state.CurrentTab].MultiSelect {
 		return state.Answers
 	}
 	q := ctx.Questions[state.CurrentTab]
-	selected := []string{}
-	for i, o := range q.Options {
-		if state.MultiSelectChecked[i] {
-			selected = append(selected, o.Label)
-		}
-	}
+	selected := selectedLabels(state, q)
+	custom := customDraftValueFor(state, state.CurrentTab)
+	hasCustom := jsstring.Trim(custom) != ""
 	out := copyAnswers(state.Answers)
-	if len(selected) == 0 {
+	if len(selected) == 0 && !hasCustom {
 		delete(out, state.CurrentTab)
 		return out
+	}
+	var answer *string
+	if hasCustom {
+		answer = &custom
 	}
 	out[state.CurrentTab] = QuestionAnswer{
 		QuestionIndex: state.CurrentTab,
 		Question:      q.Question,
 		Kind:          "multi",
-		Answer:        nil,
+		Answer:        answer,
 		Selected:      selected,
 		HasSelected:   true,
 		Notes:         state.NotesByTab[state.CurrentTab],
@@ -137,10 +148,10 @@ func customDraftValueFor(state QuestionnaireState, tab int) string {
 		return draft
 	}
 	answer, ok := state.Answers[tab]
-	if ok && answer.Kind == "custom" && answer.Answer != nil {
-		return *answer.Answer
+	if !ok || (answer.Kind != "custom" && answer.Kind != "multi") || answer.Answer == nil {
+		return ""
 	}
-	return ""
+	return *answer.Answer
 }
 
 func setCustomDraft(state QuestionnaireState, tab int, value string) map[int]string {
@@ -158,11 +169,47 @@ func withoutCustomDraft(state QuestionnaireState, tab int) map[int]string {
 	return drafts
 }
 
+// answeredRowIndex is the row focused on entering a tab: the chosen option, or Next for a multi-select
+// answer, so a stray Enter re-confirms the answer. A custom answer starts at row 0.
+// upstream: state-reducer.ts answeredRowIndex.
+func answeredRowIndex(answer *QuestionAnswer, items []WrappingSelectItem) int {
+	index := -1
+	if answer != nil {
+		switch answer.Kind {
+		case "option":
+			if answer.Answer != nil {
+				for i, it := range items {
+					if it.Kind == KindOption && it.Label == *answer.Answer {
+						index = i
+						break
+					}
+				}
+			}
+		case "multi":
+			for i, it := range items {
+				if it.Kind == KindNext {
+					index = i
+					break
+				}
+			}
+		}
+	}
+	return max(0, index)
+}
+
 func switchTabResult(state QuestionnaireState, nextTab int, ctx ApplyContext) ApplyResult {
 	notesValue := notesValueFor(state, nextTab)
 	transitioned := state
 	transitioned.CurrentTab = nextTab
-	transitioned.OptionIndex = 0
+	var nextAnswer *QuestionAnswer
+	if a, ok := state.Answers[nextTab]; ok {
+		nextAnswer = &a
+	}
+	var nextItems []WrappingSelectItem
+	if nextTab >= 0 && nextTab < len(ctx.ItemsByTab) {
+		nextItems = ctx.ItemsByTab[nextTab]
+	}
+	transitioned.OptionIndex = answeredRowIndex(nextAnswer, nextItems)
 	transitioned.InputMode = false
 	transitioned.NotesVisible = false
 	transitioned.SubmitChoiceIndex = 0
@@ -188,6 +235,13 @@ func doneFor(state QuestionnaireState, ctx ApplyContext, cancelled bool) ApplyRe
 	return ApplyResult{State: state, Effects: []Effect{{Kind: EffectDone, Result: result}}}
 }
 
+func questionAtFromQuestions(questions []QuestionData, tab int) (QuestionData, bool) {
+	if tab < 0 || tab >= len(questions) {
+		return QuestionData{}, false
+	}
+	return questions[tab], true
+}
+
 func navHandler(state QuestionnaireState, action QuestionnaireAction, ctx ApplyContext) ApplyResult {
 	var items []WrappingSelectItem
 	if state.CurrentTab >= 0 && state.CurrentTab < len(ctx.ItemsByTab) {
@@ -205,6 +259,11 @@ func navHandler(state QuestionnaireState, action QuestionnaireAction, ctx ApplyC
 	next.OptionIndex = action.NextIndex
 	next.InputMode = inputMode
 	next.CustomDraftsByTab = customDraftsByTab
+	if state.InputMode && !inputMode {
+		if q, ok := questionAtFromQuestions(ctx.Questions, state.CurrentTab); ok && q.MultiSelect {
+			next.Answers = persistMultiSelectAnswer(next, ctx)
+		}
+	}
 	if !inputMode {
 		return ApplyResult{State: next, Effects: []Effect{}}
 	}
@@ -213,9 +272,14 @@ func navHandler(state QuestionnaireState, action QuestionnaireAction, ctx ApplyC
 
 func confirmHandler(state QuestionnaireState, action QuestionnaireAction, ctx ApplyContext) ApplyResult {
 	answer := action.Answer
-	if answer.Kind == "option" && answer.Answer != nil && *answer.Answer != "" {
-		if answer.QuestionIndex >= 0 && answer.QuestionIndex < len(ctx.Questions) {
-			for _, o := range ctx.Questions[answer.QuestionIndex].Options {
+	if answer.QuestionIndex >= 0 && answer.QuestionIndex < len(ctx.Questions) {
+		q := ctx.Questions[answer.QuestionIndex]
+		if answer.Kind == "custom" && q.MultiSelect {
+			answer.Kind = "multi"
+			answer.Selected = selectedLabels(state, q)
+			answer.HasSelected = true
+		} else if answer.Kind == "option" && answer.Answer != nil && *answer.Answer != "" {
+			for _, o := range q.Options {
 				if o.Label == *answer.Answer {
 					if len(o.Preview) > 0 {
 						answer.Preview = o.Preview
@@ -230,19 +294,14 @@ func confirmHandler(state QuestionnaireState, action QuestionnaireAction, ctx Ap
 	}
 	answers := copyAnswers(state.Answers)
 	answers[answer.QuestionIndex] = answer
-	// Custom free-text on a multi-select tab is mutually exclusive with checkbox selections.
-	isCustomMulti := answer.Kind == "custom" && answer.QuestionIndex >= 0 && answer.QuestionIndex < len(ctx.Questions) &&
-		ctx.Questions[answer.QuestionIndex].MultiSelect
+	hasCustomAnswer := answer.Kind == "custom" || (answer.Kind == "multi" && answer.Answer != nil)
 	customDraftsByTab := state.CustomDraftsByTab
-	if answer.Kind == "custom" {
+	if hasCustomAnswer {
 		customDraftsByTab = withoutCustomDraft(state, answer.QuestionIndex)
 	}
 	next := state
 	next.Answers = answers
 	next.CustomDraftsByTab = customDraftsByTab
-	if isCustomMulti {
-		next.MultiSelectChecked = map[int]bool{}
-	}
 	if action.AutoAdvanceTab != nil {
 		return switchTabResult(next, *action.AutoAdvanceTab, ctx)
 	}
@@ -272,13 +331,14 @@ func multiConfirmHandler(state QuestionnaireState, action QuestionnaireAction, c
 		QuestionIndex: state.CurrentTab,
 		Question:      q.Question,
 		Kind:          "multi",
-		Answer:        nil,
+		Answer:        action.MultiAnswer,
 		Selected:      action.Selected,
 		HasSelected:   true,
 		Notes:         state.NotesByTab[state.CurrentTab],
 	}
 	synced := state
 	synced.Answers = answers
+	synced.CustomDraftsByTab = withoutCustomDraft(state, state.CurrentTab)
 	synced.MultiSelectChecked = syncMultiSelectFromAnswers(answers, ctx.Questions, state.CurrentTab)
 	if action.AutoAdvanceTab != nil {
 		return switchTabResult(synced, *action.AutoAdvanceTab, ctx)

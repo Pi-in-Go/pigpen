@@ -9,7 +9,7 @@
 				"step": -1,
 				"line": -1,
 				"golden": "\"[{\\\"message\\\":\\\"External editor failed: tui.stop is not a function\\\",\\\"level\\\":\\\"error\\\"}]\"",
-				"go": "\"[{\\\"message\\\":\\\"External editor failed: @pi-in-go/pigpen-ask-user-question (Go port) does not support the external editor for custom answers yet. Install the original extension, npm:@juicesharp/rpiv-ask-user-question@2.11.0, which runs unchanged in PiG.\\\",\\\"level\\\":\\\"error\\\"}]\""
+				"go": "\"[{\\\"message\\\":\\\"External editor failed: @pi-in-go/pigpen-ask-user-question (Go port) does not support the external editor for custom answers yet. Install the original extension, npm:@juicesharp/rpiv-ask-user-question@2.16.0, which runs unchanged in PiG.\\\",\\\"level\\\":\\\"error\\\"}]\""
 			}
 		]
 	},
@@ -23,7 +23,7 @@
 				"step": -1,
 				"line": -1,
 				"golden": "\"[{\\\"message\\\":\\\"External editor failed: tui.stop is not a function\\\",\\\"level\\\":\\\"error\\\"}]\"",
-				"go": "\"[{\\\"message\\\":\\\"External editor failed: @pi-in-go/pigpen-ask-user-question (Go port) does not support the external editor for custom answers yet. Install the original extension, npm:@juicesharp/rpiv-ask-user-question@2.11.0, which runs unchanged in PiG.\\\",\\\"level\\\":\\\"error\\\"}]\""
+				"go": "\"[{\\\"message\\\":\\\"External editor failed: @pi-in-go/pigpen-ask-user-question (Go port) does not support the external editor for custom answers yet. Install the original extension, npm:@juicesharp/rpiv-ask-user-question@2.16.0, which runs unchanged in PiG.\\\",\\\"level\\\":\\\"error\\\"}]\""
 			}
 		]
 	},

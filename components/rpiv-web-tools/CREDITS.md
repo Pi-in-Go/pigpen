@@ -1,10 +1,10 @@
 # Credits
 
-`extensions/rpiv-web-tools` is a Go port of **@juicesharp/rpiv-web-tools** 2.12.0 from **rpiv-mono**,
+`extensions/rpiv-web-tools` is a Go port of **@juicesharp/rpiv-web-tools** 2.16.0 from **rpiv-mono**,
 https://github.com/juicesharp/rpiv-mono, by **juicesharp** (MIT, Copyright (c) 2026 juicesharp).
 
 - Original: `packages/rpiv-web-tools`
-- Commit: `7c9bc924c5bfd148f36d7ebc9f7bd0a9469d633f` (release v2.12.0)
+- Commit: `7c669d0837cd08497dc34c53a7a17fdfa1a949ee` (release v2.16.0; synced from 2.12.0)
 - The unmodified original (its tests included, images omitted) is kept at [`port/oracle/`](port/oracle) as the
   equivalence oracle, with the license at [`port/oracle/LICENSE`](port/oracle/LICENSE). `@juicesharp/rpiv-config`
   2.12.0 (MIT, juicesharp), the original's configuration library, is installed from npm into `port/oracle/node_modules`

@@ -1,7 +1,7 @@
 {
   "$schema": "./ports.schema.json",
   "schemaVersion": 1,
-  "updatedAt": "2026-11-05",
+  "updatedAt": "2026-12-31",
   "ports": [
     {
       "id": "extension-porter",
@@ -35,7 +35,7 @@
       "upstream": {
         "name": "Pi",
         "url": "https://github.com/earendil-works/pi",
-        "commit": "f07218c4d4bbc12bef056a7058c3dd49dfe41abe",
+        "commit": "145f6b3a1f9239e82e587ad60a17290227ae1b55",
         "license": "MIT",
         "author": "Mario Zechner",
         "path": "packages/coding-agent/examples/extensions/dirty-repo-guard.ts"
@@ -43,7 +43,7 @@
       "targetPackage": "components/dirty-repo-guard",
       "lane": "pigpen-extension-porter",
       "status": "done",
-      "credit": "Go port of the dirty-repo-guard.ts example of Pi, https://github.com/earendil-works/pi, by Mario Zechner (MIT, v0.87.1, commit f07218c4d4bbc12bef056a7058c3dd49dfe41abe).",
+      "credit": "Go port of the dirty-repo-guard.ts example of Pi, https://github.com/earendil-works/pi, by Mario Zechner (MIT, v1.12.0, commit 145f6b3a1f9239e82e587ad60a17290227ae1b55).",
       "notes": "11/11 scenarios identical to Pi, 17/17 mutations killed."
     },
     {
@@ -168,14 +168,14 @@
       "upstream": {
         "name": "a2a-go",
         "url": "https://github.com/a2aproject/a2a-go",
-        "commit": "ebf17c56ef7e63c72883a45454a538bbc0df66b8",
+        "commit": "c746bfd5e4db3806d423d0cea15dbf0919f9bbfa",
         "license": "Apache-2.0",
         "author": "The A2A Authors, Linux Foundation"
       },
       "targetPackage": "components/a2a",
       "lane": "pigpen-a2a",
       "status": "done",
-      "credit": "Original adapter built on a2a-go v2.6.0, https://github.com/a2aproject/a2a-go, by The A2A Authors, Linux Foundation (Apache-2.0), commit ebf17c56ef7e63c72883a45454a538bbc0df66b8.",
+      "credit": "Original adapter built on a2a-go v2.9.0, https://github.com/a2aproject/a2a-go, by The A2A Authors, Linux Foundation (Apache-2.0), commit c746bfd5e4db3806d423d0cea15dbf0919f9bbfa.",
       "notes": "No popular Pi A2A extension exists; @bacnh85/pi-a2a is a behaviour reference only. Reviewed and merged for the first release."
     },
     {
@@ -186,14 +186,14 @@
       "upstream": {
         "name": "pi-jev",
         "url": "https://github.com/y0usaf/pi-jev",
-        "commit": "88e5fb3888948e7065110d47cdf6ac57abb71ba4",
+        "commit": "cbbc35dacee9337e575f7de913ef2757ad64a198",
         "license": "MIT",
         "author": "y0usaf"
       },
       "targetPackage": "components/jev",
       "lane": "pigpen-jev",
       "status": "done",
-      "credit": "Go port of pi-jev, https://github.com/y0usaf/pi-jev, by y0usaf (MIT), at commit 88e5fb3888948e7065110d47cdf6ac57abb71ba4.",
+      "credit": "Go port of pi-jev v0.3.0, https://github.com/y0usaf/pi-jev, by y0usaf (MIT), at commit cbbc35dacee9337e575f7de913ef2757ad64a198.",
       "notes": "Owner-approved foundation. Small ecosystem (605 npm downloads in 30 days); pi-warden and pi-typesafe are the more installed Jev packages. Reviewed and merged for the first release."
     },
     {
@@ -386,7 +386,7 @@
       "upstream": {
         "name": "mattpocock/skills",
         "url": "https://github.com/mattpocock/skills",
-        "commit": "d81f3a183412e71a5b1e84ca21bc1a35eea03a60",
+        "commit": "d1478fcb140db0b93c0c8df17bcfd311844749d0",
         "license": "MIT",
         "author": "Matt Pocock"
       },
@@ -402,7 +402,7 @@
       "targetPackage": "components/dev-skills",
       "lane": "pigpen-pig-stuff",
       "status": "done",
-      "credit": "Skills adapted from mattpocock/skills, https://github.com/mattpocock/skills, by Matt Pocock (MIT), at commit d81f3a183412e71a5b1e84ca21bc1a35eea03a60, and from mitsuhiko/agent-stuff, https://github.com/mitsuhiko/agent-stuff, by Armin Ronacher (Apache-2.0), at commit 0865c849befd2021490679f96a8dee58c84ac857. Adaptation by Michael Kinsy (MIT).",
+      "credit": "Skills adapted from mattpocock/skills, https://github.com/mattpocock/skills, by Matt Pocock (MIT), v1.3.2 at commit d1478fcb140db0b93c0c8df17bcfd311844749d0, and from mitsuhiko/agent-stuff, https://github.com/mitsuhiko/agent-stuff, by Armin Ronacher (Apache-2.0), at commit 0865c849befd2021490679f96a8dee58c84ac857. Adaptation by Michael Kinsy (MIT).",
       "notes": "Names take the pigpen- prefix the Skill gate requires. Release 0.2.0 re-bases every adaptation on the pinned commits (the first release's earlier revision was not recorded); upstream-map.json maps each shipped file to its upstream path and blob with its adaptations, and scripts/dev-skills-drift.mjs fails on drift. Whether the Skills should instead be faithful copies is an owner decision (status/dev-skills.md). Reviewed and merged for the first release."
     },
     {
@@ -413,7 +413,7 @@
       "upstream": {
         "name": "rpiv-mono",
         "url": "https://github.com/juicesharp/rpiv-mono",
-        "commit": "61904e69e1a50e12585bdf15f0310e633a62ba36",
+        "commit": "7c669d0837cd08497dc34c53a7a17fdfa1a949ee",
         "license": "MIT",
         "author": "juicesharp",
         "path": "packages/rpiv-todo"
@@ -421,7 +421,7 @@
       "targetPackage": "components/todo",
       "lane": "pigpen-rpiv-todo",
       "status": "review",
-      "credit": "Go port of @juicesharp/rpiv-todo 2.11.0 from rpiv-mono, https://github.com/juicesharp/rpiv-mono, by juicesharp (MIT), at commit 61904e69e1a50e12585bdf15f0310e633a62ba36.",
+      "credit": "Go port of @juicesharp/rpiv-todo 2.16.0 from rpiv-mono, https://github.com/juicesharp/rpiv-mono, by juicesharp (MIT), at commit 7c669d0837cd08497dc34c53a7a17fdfa1a949ee.",
       "notes": "npm 200,994 in 30 days. Size S, 3-5 days. The overlay is widget lines (Go SDK stand-in). Go port green: 209 twins, 16 Pi-recorded scenarios, 105 mutations killed; locales not ported (English only, an approved exclusion)."
     },
     {
@@ -432,7 +432,7 @@
       "upstream": {
         "name": "rpiv-mono",
         "url": "https://github.com/juicesharp/rpiv-mono",
-        "commit": "61904e69e1a50e12585bdf15f0310e633a62ba36",
+        "commit": "7c669d0837cd08497dc34c53a7a17fdfa1a949ee",
         "license": "MIT",
         "author": "juicesharp",
         "path": "packages/rpiv-ask-user-question"
@@ -440,7 +440,7 @@
       "targetPackage": "components/ask-user-question",
       "lane": "pigpen-ask-user-question",
       "status": "review",
-      "credit": "Go port of @juicesharp/rpiv-ask-user-question 2.11.0 from rpiv-mono, https://github.com/juicesharp/rpiv-mono, by juicesharp (MIT), at commit 61904e69e1a50e12585bdf15f0310e633a62ba36.",
+      "credit": "Go port of @juicesharp/rpiv-ask-user-question 2.16.0 from rpiv-mono, https://github.com/juicesharp/rpiv-mono, by juicesharp (MIT), at commit 7c669d0837cd08497dc34c53a7a17fdfa1a949ee.",
       "notes": "npm 274,750 in 30 days. Size M, 6-10 days. Ported: the tool, validation, envelope, dialog walker, events, reconciler and the interactive questionnaire (state and view layers, preview pane, locales) on the shared pitui Package: 624 exact twins and 23 named skips of the 647 upstream cases, 173 scenarios (1,276 frames) compared with the original under Pi 1402973a, 16 Pi-recorded RPC scenarios (15 pass; two-calls differs between PiG and Pi, PiG core bug B3), 111 mutations killed. Differences, each named in PORT.md: the collapse key shows a one-line row and the external editor key reports a refusal (PiG SDK lacks the overlay handle and terminal suspend), no terminal bell and keybinding overrides read from keybindings.json; syntax highlighting (PiG's highlight.js port, in pitui) and the locales (English unless rpiv-i18n is installed) match the original."
     },
     {
@@ -467,11 +467,11 @@
       "id": "ponytail",
       "name": "Ponytail",
       "kind": "port",
-      "summary": "The \"lazy senior dev\" mode: the ruleset at three levels, /ponytail and its review, audit, gain, debt and help commands, and six Skills.",
+      "summary": "The \"lazy senior dev\" mode: the ruleset at three levels, /ponytail and its review, audit, gain, debt, help and task-to-pr commands, and seven Skills.",
       "upstream": {
         "name": "ponytail",
         "url": "https://github.com/DietrichGebert/ponytail",
-        "commit": "1d95ff7d39de12d87014ea40d4e22201bddc501b",
+        "commit": "4b36f09c2754e7663f93afe1ee8b79b684e59356",
         "license": "MIT",
         "author": "Dietrich Gebert",
         "path": "pi-extension"
@@ -479,7 +479,7 @@
       "targetPackage": "components/ponytail",
       "lane": "pig-essentials",
       "status": "review",
-      "credit": "Go port of @dietrichgebert/ponytail 4.10.0, https://github.com/DietrichGebert/ponytail, by Dietrich Gebert (MIT), at commit 1d95ff7d39de12d87014ea40d4e22201bddc501b.",
+      "credit": "Go port of @dietrichgebert/ponytail 5.4.0, https://github.com/DietrichGebert/ponytail, by Dietrich Gebert (MIT), at commit 4b36f09c2754e7663f93afe1ee8b79b684e59356.",
       "notes": "Part of the pig-essentials Piglet (no Node). Ports the Pi extension and the six Skills only; the project's other platform adapters are not ported. 22 twins and 1 named skip of 23, 13 Pi-recorded scenarios, 69 mutations killed. The status indicator is plain text (no theme in the Go SDK). Do not repeat the author's own savings claims as ours."
     },
     {
@@ -527,14 +527,14 @@
       "upstream": {
         "name": "pi-powerline-footer",
         "url": "https://github.com/nicobailon/pi-powerline-footer",
-        "commit": "859dee671b633fb533b07ceba3e6c1ab1c43360a",
+        "commit": "eeacaa2ca5097328c548d85f8173f033f6752d81",
         "license": "MIT",
         "author": "Nico Bailon"
       },
       "targetPackage": "components/powerline",
       "lane": "pigpen-powerline",
       "status": "review",
-      "credit": "Go port of pi-powerline-footer 0.19.1, https://github.com/nicobailon/pi-powerline-footer, by Nico Bailon (MIT), at commit 859dee671b633fb533b07ceba3e6c1ab1c43360a.",
+      "credit": "Go port of pi-powerline-footer 0.22.0, https://github.com/nicobailon/pi-powerline-footer, by Nico Bailon (MIT), at commit eeacaa2ca5097328c548d85f8173f033f6752d81.",
       "notes": "Partial: the status bar (segments, layout, presets, config, git, tokens, cost, context, /powerline) is ported; the bash-mode editor, prompt queue, welcome header, vibes, quote reply, /cd and editor composition are not. 82 twins and 25 named skips of 107 slice cases, 6 Pi-recorded scenarios, 178 render states from the original, 152 mutations killed. MIT as declared in package.json (the repository has no LICENSE file; the owner approved)."
     },
     {
@@ -581,7 +581,7 @@
       "upstream": {
         "name": "pi-tasks",
         "url": "https://github.com/tintinweb/pi-tasks",
-        "commit": "00ecbd8110f1a4e267791f9cecb2612144c78f6e",
+        "commit": "c820715be1bf05db36d0739e88061b97b8c2c9d3",
         "license": "MIT",
         "author": "tintinweb",
         "path": "src"
@@ -589,7 +589,7 @@
       "targetPackage": "components/tintinweb-tasks",
       "lane": "pig-essentials",
       "status": "review",
-      "credit": "Go port of @tintinweb/pi-tasks 0.9.0, https://github.com/tintinweb/pi-tasks, by tintinweb (MIT, Copyright (c) 2026 tintinweb), at commit 00ecbd8110f1a4e267791f9cecb2612144c78f6e.",
+      "credit": "Go port of @tintinweb/pi-tasks 0.9.1, https://github.com/tintinweb/pi-tasks, by tintinweb (MIT, Copyright (c) 2026 tintinweb), at commit c820715be1bf05db36d0739e88061b97b8c2c9d3.",
       "notes": "Part of the pig-essentials Piglet (no Node). 386 twins and 3 named skips of 389 upstream cases, 15 Pi-recorded scenarios, 115 mutations killed. The widget is pre-rendered rows (Go SDK stand-in). Go port green: 386 twins, 15 Pi-recorded scenarios, 115 mutations killed."
     },
     {
@@ -600,7 +600,7 @@
       "upstream": {
         "name": "rpiv-mono",
         "url": "https://github.com/juicesharp/rpiv-mono",
-        "commit": "7c9bc924c5bfd148f36d7ebc9f7bd0a9469d633f",
+        "commit": "7c669d0837cd08497dc34c53a7a17fdfa1a949ee",
         "license": "MIT",
         "author": "juicesharp",
         "path": "packages/rpiv-web-tools"
@@ -608,7 +608,7 @@
       "targetPackage": "components/rpiv-web-tools",
       "lane": "pig-essentials",
       "status": "review",
-      "credit": "Go port of @juicesharp/rpiv-web-tools 2.12.0, https://github.com/juicesharp/rpiv-mono (packages/rpiv-web-tools), by juicesharp (MIT), at commit 7c9bc924c5bfd148f36d7ebc9f7bd0a9469d633f.",
+      "credit": "Go port of @juicesharp/rpiv-web-tools 2.16.0, https://github.com/juicesharp/rpiv-mono (packages/rpiv-web-tools), by juicesharp (MIT), at commit 7c669d0837cd08497dc34c53a7a17fdfa1a949ee.",
       "notes": "Part of the pig-essentials Piglet (no Node). Partial: the GitHub URL interceptor (opt-in) is not ported. 82 twins and 2 named skips, 190 cases deferred by name (index 106, interceptor 84), 14 Pi-recorded scenarios, a differential test of htmlToText and truncateHead, 97 mutations killed. No network or process at startup."
     },
     {
@@ -634,11 +634,11 @@
       "id": "superpowers",
       "name": "superpowers (obra)",
       "kind": "port",
-      "summary": "The fifteen Skills of obra/superpowers v7.0.0 (brainstorming, plans, TDD, debugging, review, verification) as one Package; names carry the pigpen-superpowers- prefix. Includes a Go port of the original Pi extension that injects the using-superpowers bootstrap and Go tools for its Node helpers (visual companion, graph renderer). No Node, no hooks.",
+      "summary": "The fifteen Skills of obra/superpowers v7.1.0 (brainstorming, plans, TDD, debugging, review, verification) as one Package; names carry the pigpen-superpowers- prefix. Includes a Go port of the original Pi extension that injects the using-superpowers bootstrap and Go tools for its Node helpers (visual companion, graph renderer). No Node, no hooks.",
       "upstream": {
         "name": "superpowers",
         "url": "https://github.com/obra/superpowers",
-        "commit": "bb92a77741419a4ab5f06e711a283343f1ada0c3",
+        "commit": "522986dabe61efd8bee711a6ffe30df679cf6195",
         "license": "MIT",
         "author": "Jesse Vincent",
         "path": "skills"
@@ -646,7 +646,7 @@
       "targetPackage": "components/superpowers",
       "lane": "pig-essentials",
       "status": "review",
-      "credit": "Skills from superpowers, https://github.com/obra/superpowers, by Jesse Vincent (MIT, Copyright (c) 2025 Jesse Vincent), release v7.0.0, commit bb92a77741419a4ab5f06e711a283343f1ada0c3. Renamed with the pigpen-superpowers- prefix; every change is in the Package's port/ADAPTATIONS.md. Adaptation by Michael Kinsy (MIT).",
+      "credit": "Skills from superpowers, https://github.com/obra/superpowers, by Jesse Vincent (MIT, Copyright (c) 2025 Jesse Vincent), release v7.1.0, commit 522986dabe61efd8bee711a6ffe30df679cf6195. Renamed with the pigpen-superpowers- prefix; every change is in the Package's port/ADAPTATIONS.md. Adaptation by Michael Kinsy (MIT).",
       "notes": "The pig-essentials Piglet selects the Skills only. Only names and Skill references change in the Skills (skills tree vendored byte for byte; 2 kinds of change, recorded in ADAPTATIONS.md); the original's hooks are not included. The original's Pi extension is ported to Go (extensions/superpowers): the original under Pi equals the port under PiG on 5 scenarios, 4 exact twins and 2 named skips of its 6 tests, mutations all killed. The Node helpers are ported to Go as tools (extensions/superpowers-tools: brainstorm_server, render_skill_graphs), proven against the Node originals on fixtures. The pin is v7.0.0."
     },
     {
@@ -657,7 +657,7 @@
       "upstream": {
         "name": "pi-tweaks",
         "url": "https://github.com/liyu1981/pi-tweaks",
-        "commit": "65e6ccfbb77956aa15ce34e7ca9735e1d476c292",
+        "commit": "44f8885661b5f3aba3b32bca034df7356a5b7157",
         "license": "MIT",
         "author": "Yu Li",
         "path": "extensions"
@@ -665,7 +665,7 @@
       "targetPackage": "components/pig-model-tweaks",
       "lane": "pig-model-tweaks",
       "status": "porting",
-      "credit": "Go port of the three model extensions of pi-tweaks, https://github.com/liyu1981/pi-tweaks, by Yu Li (MIT, v0.1.1), at commit 65e6ccfbb77956aa15ce34e7ca9735e1d476c292."
+      "credit": "Go port of the three model extensions of pi-tweaks, https://github.com/liyu1981/pi-tweaks, by Yu Li (MIT, v0.1.1), at commit 44f8885661b5f3aba3b32bca034df7356a5b7157."
     },
     {
       "id": "pi-opencode-free",
@@ -688,18 +688,18 @@
       "id": "autolith-bridge",
       "name": "autolith-bridge: run Autolith jobs and sessions from PiG",
       "kind": "adapter",
-      "summary": "Original Common Lisp extension that drives Autolith through its documented run-job command and, for primary sessions, its scripted-stdin client (0.67.47+) or, before 0.67.47, its detached-session and localgroup commands. Autolith is not bundled; it must be installed separately.",
+      "summary": "Original Common Lisp extension that drives Autolith through its scripted-stdin client (v0.68.0+ through v0.85.0 for both jobs and primary sessions) while preserving backward-compatible run-job (< 0.68.0) and detached-session (< 0.67.47) paths. Autolith is not bundled; it must be installed separately.",
       "upstream": {
         "name": "Autolith",
         "url": "https://github.com/lambda-symbolics/autolith",
-        "commit": "e5ac4659a983569d6596978ead27bd09a7cf3839",
+        "commit": "cac1dc15ef9a641b908c97a39a707e37dd6460ee",
         "license": "ISC",
         "author": "Lambda Symbolics OÜ"
       },
       "targetPackage": "piglets/pig-autolith",
       "lane": "pigpen-autolith",
       "status": "review",
-      "credit": "Original adapter that calls Autolith, https://github.com/lambda-symbolics/autolith, by Lambda Symbolics OÜ (ISC), pinned at tag v0.67.66, commit e5ac4659a983569d6596978ead27bd09a7cf3839. Autolith by Lambda Symbolics, autolith.rocks; no endorsement implied.",
+      "credit": "Original adapter that calls Autolith, https://github.com/lambda-symbolics/autolith, by Lambda Symbolics OÜ (ISC), pinned at tag v0.85.0, commit cac1dc15ef9a641b908c97a39a707e37dd6460ee. Autolith by Lambda Symbolics, autolith.rocks; no endorsement implied.",
       "notes": "Common Lisp on the PiG Lisp SDK (PiG 0.8.0 or later). No Autolith code is copied or shipped; the extension only runs the `autolith` program. Awaiting review."
     }
   ]

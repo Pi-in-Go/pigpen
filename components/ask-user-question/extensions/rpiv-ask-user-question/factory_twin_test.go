@@ -263,12 +263,14 @@ func TestFactory(t *testing.T) {
 		_, _, d := drive(t, persistParams, func(c *scriptComp, _ func(any)) {
 			c.in(keySpace)
 			c.in(keyTab)
-			c.in(keyShiftTab)
-			c.in(keyDown)
+			c.in(keyShiftTab) // cursor restored to Next
+			c.in(keyUp)       // → "Type something."
+			c.in(keyUp)       // → DB
+			c.in(keyUp)       // → BE
 			c.in(keySpace)
-			c.in(keyDown)
-			c.in(keyDown)
-			c.in(keyDown)
+			c.in(keyDown) // → DB
+			c.in(keyDown) // → "Type something."
+			c.in(keyDown) // → Next
 			c.in(keyEnter)
 			c.in(keyEnter)
 			c.in(keyEnter)
@@ -367,8 +369,8 @@ func TestFactory(t *testing.T) {
 		if anyLine(lines, lineHas("A ✔")) {
 			t.Fatalf("unexpected `A ✔` row in %q", lines)
 		}
-		if !anyLine(lines, lineHas("❯ 1. A")) {
-			t.Fatalf("no `❯ 1. A` row in %q", lines)
+		if !anyLine(lines, lineHas("❯ 2. B")) {
+			t.Fatalf("no `❯ 2. B` row in %q", lines)
 		}
 	})
 	tw(t, fFactory, "Tab back after `Type something.` → row reads `<text> ✔` and buffer is restored", func(t *testing.T) {

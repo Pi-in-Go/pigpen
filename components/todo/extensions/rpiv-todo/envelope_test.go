@@ -6,7 +6,7 @@ const fEnv = "tool/response-envelope"
 
 func TestFormatContent(t *testing.T) {
 	tw(t, fEnv, "create — 'Created #id: subject (pending)'", func(t *testing.T) {
-		eq(t, formatContent(op{Kind: "create", TaskID: 1}, stateWith(tk(1, "alpha"))), "Created #1: alpha (pending)", "text")
+		eq(t, formatContent(op{Kind: "create", TaskIDs: []int{1}}, stateWith(tk(1, "alpha"))), "Created #1: alpha (pending)", "text")
 	})
 	tw(t, fEnv, "update — emits transition tuple when statuses differ", func(t *testing.T) {
 		s := stateWith(tk(1, "x", withStatus(statusInProgress)))
@@ -56,7 +56,7 @@ func TestFormatContent(t *testing.T) {
 		eq(t, formatContent(op{Kind: "list"}, s), "[pending] #1 leaf\n[pending] #2 task ⛓ #1", "text")
 	})
 	tw(t, fEnv, "create — defensive fallback when op.taskId is unknown to state", func(t *testing.T) {
-		eq(t, formatContent(op{Kind: "create", TaskID: 999}, stateWith()), "Created #999", "text")
+		eq(t, formatContent(op{Kind: "create", TaskIDs: []int{999}}, stateWith()), "Created #999", "text")
 	})
 	tw(t, fEnv, "error — 'Error: <message>'", func(t *testing.T) {
 		eq(t, formatContent(errOp("subject required for create"), stateWith()), "Error: subject required for create", "text")
@@ -66,7 +66,7 @@ func TestFormatContent(t *testing.T) {
 func TestBuildToolResult(t *testing.T) {
 	tw(t, fEnv, "envelope.details mirrors the canonical TaskDetails shape on success", func(t *testing.T) {
 		s := stateWith(tk(1, "alpha"))
-		env := buildToolResult("create", params{"subject": "alpha"}, s, op{Kind: "create", TaskID: 1})
+		env := buildToolResult("create", params{"subject": "alpha"}, s, op{Kind: "create", TaskIDs: []int{1}})
 		eq(t, env, toolEnvelope{Text: "Created #1: alpha (pending)", Details: taskDetails{Action: "create", Params: params{"subject": "alpha"}, Tasks: s.Tasks, NextID: s.NextID}}, "envelope")
 	})
 	tw(t, fEnv, "envelope.details carries error message on op.kind === 'error'", func(t *testing.T) {
@@ -83,7 +83,7 @@ func TestFormatContentControlCharacters(t *testing.T) {
 	})
 	tw(t, fEnv, "create/list — strips escape sequences from the echoed subject and activeForm", func(t *testing.T) {
 		s := stateWith(tk(1, "evil\u001b[31m", withStatus(statusInProgress), withActiveForm("clear\u001b[2Jing")))
-		eq(t, formatContent(op{Kind: "create", TaskID: 1}, s), "Created #1: evil (pending)", "create")
+		eq(t, formatContent(op{Kind: "create", TaskIDs: []int{1}}, s), "Created #1: evil (pending)", "create")
 		eq(t, formatContent(op{Kind: "list"}, s), "[in_progress] #1 evil (clearing)", "list")
 	})
 }
@@ -91,7 +91,7 @@ func TestFormatContentControlCharacters(t *testing.T) {
 func TestToolResultDetailsJSON(t *testing.T) {
 	// The persisted snapshot keeps the original's field names and drops absent optionals;
 	// replay depends on this exact shape (tool/types.ts:41-55).
-	env := buildToolResult("create", params{"action": "create", "subject": "a"}, stateWith(tk(1, "a", withDescription("d"), withBlockedBy(2))), op{Kind: "create", TaskID: 1})
+	env := buildToolResult("create", params{"action": "create", "subject": "a"}, stateWith(tk(1, "a", withDescription("d"), withBlockedBy(2))), op{Kind: "create", TaskIDs: []int{1}})
 	got, err := marshalDetails(env.Details)
 	if err != nil {
 		t.Fatal(err)

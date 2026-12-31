@@ -104,15 +104,15 @@ func TestWriteDefaultModeKeepsTheFile(t *testing.T) {
 }
 
 func TestParsingEdges(t *testing.T) {
-	eq(t, parsePonytailCommand("", "lite"), command{Type: "set-mode", Mode: "lite"})
-	eq(t, parsePonytailCommand("   ", "bogus"), command{Type: "set-mode", Mode: "full"})
-	eq(t, parsePonytailCommand("  ULTRA  ", ""), command{Type: "set-mode", Mode: "ultra"})
-	eq(t, parsePonytailCommand("status now", "full"), command{Type: "status"})
-	eq(t, parsePonytailCommand("default", "full"), command{Type: "invalid", Reason: "invalid-default-mode"})
-	eq(t, parsePonytailCommand("default  ULTRA extra", "full"), command{Type: "set-default", Mode: "ultra"})
-	eq(t, parsePonytailCommand("review", "full"), command{Type: "invalid", Reason: "invalid-mode", Mode: "review"})
-	eq(t, parsePonytailCommand("Bogus word", "full"), command{Type: "invalid", Reason: "invalid-mode", Mode: "bogus"})
-	eq(t, parsePonytailCommand("off", "full"), command{Type: "set-mode", Mode: "off"})
+	eq(t, parsePonytailCommand("", "lite", ""), command{Type: "set-mode", Mode: "lite"})
+	eq(t, parsePonytailCommand("   ", "bogus", ""), command{Type: "set-mode", Mode: "full"})
+	eq(t, parsePonytailCommand("  ULTRA  ", "", ""), command{Type: "set-mode", Mode: "ultra"})
+	eq(t, parsePonytailCommand("status now", "full", ""), command{Type: "status"})
+	eq(t, parsePonytailCommand("default", "full", ""), command{Type: "invalid", Reason: "invalid-default-mode"})
+	eq(t, parsePonytailCommand("default  ULTRA extra", "full", ""), command{Type: "set-default", Mode: "ultra"})
+	eq(t, parsePonytailCommand("review", "full", ""), command{Type: "invalid", Reason: "invalid-mode", Mode: "review"})
+	eq(t, parsePonytailCommand("Bogus word", "full", ""), command{Type: "invalid", Reason: "invalid-mode", Mode: "bogus"})
+	eq(t, parsePonytailCommand("off", "full", ""), command{Type: "set-mode", Mode: "off"})
 }
 
 func TestSessionModeEdges(t *testing.T) {
@@ -161,6 +161,8 @@ func TestStatusIndicator(t *testing.T) {
 	r.command("ponytail", "off")
 	s := r.statuses()
 	eq(t, s[3:], []string{"○ 🐴 ponytail: ⚡ FULL", "○ 🐴 ponytail: 🔥 ULTRA", ""}) // off clears it
+	calls := r.CallsTo("ui.setStatus")
+	eq(t, calls[len(calls)-1].Args, obj{"key": "ponytail"}) // ClearStatus: no text member
 }
 
 func TestNoticesAndCommands(t *testing.T) {
@@ -185,10 +187,32 @@ func TestNoticesAndCommands(t *testing.T) {
 	r.command("ponytail", "default full")
 	n := r.notices()
 	eq(t, n[len(n)-1], "Saved default full, but env override keeps default at lite.")
-	// the bare command sets the default level, full when that is off
+	// a bare command while ponytail is on reports the level instead of resetting it (#639)
+	appendedBefore := len(r.CallsTo("appendEntry"))
+	r.command("ponytail", "")
+	eq(t, len(r.CallsTo("appendEntry")), appendedBefore)
+	n = r.notices()
+	eq(t, n[len(n)-1], "Ponytail: current lite • default lite")
+}
+
+func TestBareCommandOffSwitchesOn(t *testing.T) {
+	configHome(t)
+	r := startRig(t)
+	r.start("startup")
+	r.command("ponytail", "ultra")
+	r.command("ponytail", "off")
 	r.command("ponytail", "")
 	appended := r.CallsTo("appendEntry")
-	eq(t, appended[len(appended)-1].Args["data"], obj{"mode": "lite"})
+	eq(t, appended[len(appended)-1].Args["data"], obj{"mode": "full"})
+	// a default of off still switches on at full
+	dir := configHome(t)
+	writeConfig(t, dir, `{"defaultMode":"off"}`)
+	r2 := startRig(t)
+	r2.start("startup")
+	r2.command("ponytail", "")
+	appended = r2.CallsTo("appendEntry")
+	eq(t, len(appended) > 0, true)
+	eq(t, appended[len(appended)-1].Args["data"], obj{"mode": "full"})
 }
 
 func TestQuietStartupAndTheDeactivationDoesNotNotify(t *testing.T) {
@@ -221,14 +245,14 @@ func TestAliasQueuesAsFollowUpWhileBusy(t *testing.T) {
 	c := r.CallsTo("sendUserMessage")
 	eq(t, len(c), 1)
 	eq(t, c[0].Args["content"], "/skill:pigpen-ponytail-review")
-	eq(t, c[0].Args["options"], obj{"deliverAs": "followUp"})
+	eq(t, c[0].Args["options"], obj{"deliverAs": "followUp", "expandPromptTemplates": true})
 	eq(t, r.notices(), []string{"pigpen-ponytail-review queued as follow-up."})
 	r.mu.Lock()
 	r.idle = true
 	r.mu.Unlock()
 	r.command("ponytail-audit", "")
 	c = r.CallsTo("sendUserMessage")
-	eq(t, c[1].Args["options"], obj{}) // idle: sent as an ordinary message (PiG 0.8.0 omits an empty deliverAs)
+	eq(t, c[1].Args["options"], obj{"expandPromptTemplates": true}) // idle: sent as an ordinary message (PiG 0.8.0 omits an empty deliverAs)
 }
 
 func TestOffSessionLeavesThePromptAlone(t *testing.T) {
@@ -237,8 +261,9 @@ func TestOffSessionLeavesThePromptAlone(t *testing.T) {
 	r.start("resume")
 	_, ok := r.prompt("BASE")
 	eq(t, ok, false)
-	eq(t, len(r.statuses()), 1)
-	eq(t, r.statuses()[0], "")
+	calls := r.CallsTo("ui.setStatus")
+	eq(t, len(calls), 1)
+	eq(t, calls[0].Args, obj{"key": "ponytail"})
 }
 
 func TestCommandDescription(t *testing.T) {
@@ -303,4 +328,26 @@ func TestDeactivatingTwiceRecordsOnce(t *testing.T) {
 	r.input("normal mode")
 	r.input("stop ponytail")
 	eq(t, len(r.CallsTo("appendEntry")), n) // already off: nothing more to record
+}
+
+func TestPonytailFiveRuleset(t *testing.T) {
+	full := getPonytailInstructions("full")
+	for _, yes := range []string{
+		"## Before you write",
+		"## The smallest complete change",
+		"shortcut: <the limit>, <when to upgrade>",
+		"Never cut: validation at trust boundaries",
+	} {
+		eq(t, strings.Contains(full, yes), true)
+	}
+	eq(t, strings.Contains(full, "The ladder"), false) // the v4 ruleset is replaced
+}
+
+func TestTaskToPrAliasForwardsArgs(t *testing.T) {
+	configHome(t)
+	r := startRig(t)
+	r.command("ponytail-task-to-pr", "  #42 ")
+	c := r.CallsTo("sendUserMessage")
+	eq(t, len(c), 1)
+	eq(t, c[0].Args, obj{"content": "/skill:pigpen-ponytail-task-to-pr #42", "options": obj{"expandPromptTemplates": true}})
 }

@@ -99,11 +99,28 @@ func (h *sdkHost) ContextUsage() map[string]any {
 	return m
 }
 
-// ExtensionStatuses: the Go SDK cannot read other extensions' statuses (ReadonlyFooterDataProvider.getExtensionStatuses, G11).
-func (h *sdkHost) ExtensionStatuses() []statusEntry { return nil }
+// ExtensionStatuses reads the host's footer data. The SDK reports the keys sorted; Pi's Map keeps insertion order.
+func (h *sdkHost) ExtensionStatuses() []statusEntry {
+	statuses := h.ctx.FooterData().ExtensionStatuses()
+	keys := make([]string, 0, len(statuses))
+	for k := range statuses {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	entries := make([]statusEntry, 0, len(keys))
+	for _, k := range keys {
+		entries = append(entries, statusEntry{k, statuses[k]})
+	}
+	return entries
+}
 
-// ProviderGitBranch: the host's footer-data git branch is not exposed either (G11); git is read directly.
-func (h *sdkHost) ProviderGitBranch() *string { return nil }
+// ProviderGitBranch is the host's footer-data git branch; without one the branch is read from git directly.
+func (h *sdkHost) ProviderGitBranch() *string {
+	if b, ok := h.ctx.FooterData().GitBranch(); ok {
+		return &b
+	}
+	return nil
+}
 
 func (h *sdkHost) Theme() theme { return strictTheme{h.ctx.UITheme()} }
 
@@ -182,8 +199,8 @@ func (p *powerline) footerRows(width int) []string {
 	if f == nil {
 		return []string{}
 	}
-	if _, sec := layoutSegments(f.ctx, f.ids, f.style, width); sec != "" {
-		return []string{sec}
+	if _, sec := layoutSegments(f.ctx, f.ids, f.style, width, f.padding, f.wrap); len(sec) > 0 {
+		return sec
 	}
 	return []string{}
 }
@@ -206,6 +223,15 @@ func (a *app) onSessionStart(ctx sdk.Context, data map[string]any) (any, error) 
 			}
 		})
 	})
+	return nil, nil
+}
+
+func (a *app) onSessionShutdown(_ sdk.Context, _ map[string]any) (any, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.pl != nil {
+		a.pl.cleanSessionState()
+	}
 	return nil, nil
 }
 
@@ -239,6 +265,7 @@ func Extension() *sdk.Extension {
 	}
 	registerFollowUp(e, a)
 	e.OnSessionStart(a.onSessionStart)
+	e.OnEvent(sdk.EventSessionShutdown, a.onSessionShutdown)
 	for _, ev := range []string{sdk.EventModelSelect, sdk.EventThinkingLevelSelect, sdk.EventSessionTree, sdk.EventSessionInfoChanged,
 		sdk.EventToolResult, sdk.EventUserBash, sdk.EventAgentStart, sdk.EventMessageUpdate, sdk.EventMessageEnd, sdk.EventTurnEnd,
 		sdk.EventSessionBeforeCompact, sdk.EventSessionCompact, sdk.EventAgentEnd} {

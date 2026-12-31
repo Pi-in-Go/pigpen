@@ -1,10 +1,12 @@
 {
  "test-pi-extension": [
   "package.json declares a pi package with skills and extension resources",
-  "extension registers lifecycle hooks without pre-compaction injection",
-  "resources_discover contributes the bundled skills directory",
-  "startup context injects the bootstrap as one user message until agent_end",
+  "extension leaves package skill discovery to Pi and registers lifecycle hooks",
+  "startup context injects the bootstrap as one user message",
+  "every provider request of every prompt in a session carries the bootstrap",
   "session_compact injects bootstrap after compaction summaries, not before compaction",
-  "pi tools reference documents pi-specific mappings"
+  "pi tools reference documents pi-specific mappings",
+  "bootstrap message keeps one timestamp per session and refreshes on session_compact and session_start",
+  "context before session_start still emits a stable finite numeric timestamp"
  ]
 }

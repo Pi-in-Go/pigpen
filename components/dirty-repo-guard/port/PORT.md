@@ -2,7 +2,7 @@
 
 | Input | Identity |
 |---|---|
-| Original | `packages/coding-agent/examples/extensions/dirty-repo-guard.ts`, Pi v0.87.1, commit `f07218c4d4bbc12bef056a7058c3dd49dfe41abe`, MIT (Mario Zechner) |
+| Original | `packages/coding-agent/examples/extensions/dirty-repo-guard.ts`, Pi v1.12.0, commit `145f6b3a1f9239e82e587ad60a17290227ae1b55`, MIT (Mario Zechner) |
 | Oracle | Pi 0.87.1 (`extensions/sdk-ts/node_modules/.bin/pi` of the PiG tree), Node 24.19.0 |
 | Target | PiG 0.3.0+0.87.1 from a 0.3.0 pre-release build (`63c6ba456bf5edd35c8042ce420ad700dd59a4ad`), go1.27.1 |
 | Original's tests | none upstream; the scenarios are derived from every branch of the source |
@@ -59,3 +59,10 @@ The golden traces were recorded again from the original under Pi 1.0.1 (host che
 `0.3.1+1.0.1`) and normalizer v3, because Pi 1.0.x changed the trace format: a `prompt` response now carries
 `data.disposition` (Pi 0.99.0, #9098). Finding 3: PiG 0.4's Go SDK has `withSession` (`sdk.WithSessionFunc`); this port does not need it. An event-by-event diff against the previous traces shows no other
 difference, and `pigeq check` passes on the Go port. Details: `docs/plan/progress/porter-verify.md`.
+
+## Re-pinned to Pi v1.12.0
+
+The oracle in `port/oracle/dirty-repo-guard.ts` is byte-identical at Pi v1.12.0
+(`145f6b3a1f9239e82e587ad60a17290227ae1b55`): the source did not change between v0.87.1 and
+v1.12.0, so the port and its golden traces need no behaviour change. It was first ported from
+v0.87.1 (`f07218c4d4bbc12bef056a7058c3dd49dfe41abe`).

@@ -78,3 +78,18 @@ func text(p params, key string) (string, bool) {
 	s, ok := p[key].(string)
 	return s, ok
 }
+
+// arrayValue reads a JSON array (the decoded []any, or a typed slice tests may pass); ok is false otherwise.
+func arrayValue(v any) ([]any, bool) {
+	switch l := v.(type) {
+	case []any:
+		return l, true
+	case []map[string]any:
+		out := make([]any, len(l))
+		for i, e := range l {
+			out[i] = e
+		}
+		return out, true
+	}
+	return nil, false
+}

@@ -17,6 +17,8 @@ type QuestionnaireBuildConfig struct {
 	GetCurrentTab func() int
 	// CollapseKey is the resolved collapse key spec ("ctrl+]", "alt+o", or "off").
 	CollapseKey string
+	// NotesKey is the resolved notes key ("n" by default).
+	NotesKey string
 }
 
 // QuestionnaireBuilt is the lifecycle handle BuildQuestionnaire returns.
@@ -67,6 +69,9 @@ func isActiveTab(s QuestionnaireState, ctx PerTabBindingContext) bool {
 // BuildQuestionnaire assembles every TUI component, the props adapter, and a lifecycle handle. Initial paint is
 // delegated to adapter.Apply(initialState) (called by the session at construction end). upstream: buildQuestionnaire.
 func BuildQuestionnaire(config QuestionnaireBuildConfig) QuestionnaireBuilt {
+	if config.NotesKey == "" {
+		config.NotesKey = DefaultNotesKey
+	}
 	return newQuestionnaireBuilder(config).build()
 }
 
@@ -219,6 +224,7 @@ func (b *questionnaireBuilder) buildDialog(tabs []TabComponents, submitPicker *S
 		GetCurrentBodyHeight: heights.current,
 		GetTerminalRows:      b.getTerminalRows,
 		CollapseKey:          b.cfg.CollapseKey,
+		NotesKey:             b.cfg.NotesKey,
 	}, DialogProps{State: &initial, ActivePreviewPane: b.pickInitialActivePreview(tabs)})
 }
 

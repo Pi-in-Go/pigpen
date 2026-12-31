@@ -2,6 +2,7 @@ package pigmodeltweaks
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -18,6 +19,18 @@ const rememberModelName = "pmt-remember-model"
 // handler.
 const deferredToastDelay = 30 * time.Millisecond
 
+// subagentChildEnv marks a child process spawned by pt-subagent with an explicit
+// `--model`. The original's pt-remember-model returns before registering
+// anything when it is "1", so the remembered default never overrides the
+// child's model and the child's selection never clobbers the user's remembered
+// model.
+const subagentChildEnv = "PT_SUBAGENT_CHILD"
+
+// isSubagentChild reports whether this process is such a subagent child.
+func isSubagentChild() bool {
+	return os.Getenv(subagentChildEnv) == "1"
+}
+
 // registerRememberModel remembers the model the user selected and restores it
 // on the next session.
 //
@@ -27,6 +40,12 @@ const deferredToastDelay = 30 * time.Millisecond
 // directly as well, because a locked OpenRouter model is stored with a
 // `:provider` suffix that PiG's resolver cannot parse.
 func registerRememberModel(ext *sdk.Extension, st *store) {
+	// Subagent children are launched with an explicit `--model`; never let the
+	// remembered default override it, and never let the child's model selection
+	// clobber the user's remembered model. See src/subagent.ts.
+	if isSubagentChild() {
+		return
+	}
 	ext.OnEvent(eventModelSelect, func(ctx sdk.Context, data map[string]any) (any, error) {
 		state := st.load()
 		if !state.RememberModel.Enabled {
@@ -105,6 +124,9 @@ func registerRememberModel(ext *sdk.Extension, st *store) {
 // restoreRememberedModel puts the remembered model back on a new session and on
 // a fresh startup, as pt-remember-model.ts's session_start handler does.
 func restoreRememberedModel(ctx sdk.Context, st *store, data map[string]any) {
+	if isSubagentChild() {
+		return
+	}
 	state := st.load()
 	if !state.RememberModel.Enabled {
 		return

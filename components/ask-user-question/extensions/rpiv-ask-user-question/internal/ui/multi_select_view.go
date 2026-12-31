@@ -31,6 +31,8 @@ type MultiSelectRow struct {
 type MultiSelectOtherRowProps struct {
 	// Active: the row is the focused row (optionIndex == len(options)).
 	Active bool
+	// Checked: the custom row shows [✔] while it has text.
+	Checked bool
 	// InputMode is state.inputMode: true once the row has focus and keystrokes append to the buffer.
 	InputMode bool
 	// InputBuffer is the live inline-input buffer.
@@ -179,6 +181,9 @@ func (v *MultiSelectView) renderOtherRow(contentWidth, numberWidth int) []string
 		pointer = v.theme.Fg("accent", msActivePointer)
 	}
 	box := v.theme.Fg("muted", msUnchecked)
+	if other.Checked {
+		box = v.theme.Fg("accent", msChecked)
+	}
 	number := padStartSpaces(strconv.Itoa(len(v.question.Options)+1), numberWidth)
 	rowPrefix := pointer + number + msNumberSeparator + box + msBoxLabelGap
 	continuationPrefix := strings.Repeat(" ", widthx.VisibleWidth(rowPrefix))

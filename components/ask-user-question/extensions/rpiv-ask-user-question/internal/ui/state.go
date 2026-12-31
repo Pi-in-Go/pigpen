@@ -41,4 +41,6 @@ type QuestionnaireRuntime struct {
 	Items       []WrappingSelectItem
 	// CollapseKey is the key spec of the collapse/expand shortcut ("off" disables it).
 	CollapseKey string
+	// NotesKey is the key that opens the notes editor ("n" by default).
+	NotesKey string
 }

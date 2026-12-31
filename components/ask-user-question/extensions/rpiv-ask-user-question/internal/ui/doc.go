@@ -1,4 +1,4 @@
-// Package ui is the Go port of the interactive questionnaire of @juicesharp/rpiv-ask-user-question 2.11.0: the
+// Package ui is the Go port of the interactive questionnaire of @juicesharp/rpiv-ask-user-question 2.16.0: the
 // state layer (state/) and the view layer (view/) of the original. It renders to terminal lines and is driven by
 // keystrokes; it knows nothing of the PiG SDK (the root package wires it to Context.Custom).
 //

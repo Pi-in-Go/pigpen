@@ -1,5 +1,5 @@
 // Package ask_user_question is a Go port of @juicesharp/rpiv-ask-user-question (rpiv-mono
-// packages/rpiv-ask-user-question 2.11.0): a structured questionnaire the model can put to the user.
+// packages/rpiv-ask-user-question 2.16.0): a structured questionnaire the model can put to the user.
 package ask_user_question
 
 import "encoding/json"
@@ -17,8 +17,11 @@ const toolName = "ask_user_question" // upstream: ASK_USER_QUESTION_TOOL_NAME
 
 // Events other extensions can listen to. upstream: events.ts.
 const (
-	promptEvent  = "rpiv:ask-user:prompt"
-	blockedEvent = "rpiv:ask-user:blocked"
+	promptEvent       = "rpiv:ask-user:prompt"
+	blockedEvent      = "rpiv:ask-user:blocked"
+	answerEvent       = "rpiv:ask-user:answer"
+	answerResultEvent = "rpiv:ask-user:answer-result"
+	herdrBlockedEvent = "herdr:blocked"
 )
 
 // Error codes of a questionnaire result. upstream: QuestionnaireError.
@@ -89,6 +92,7 @@ type questionnaireResult struct {
 	Answers    []questionAnswer `json:"-"`
 	Cancelled  bool             `json:"cancelled"`
 	GlobalNote string           `json:"globalNote,omitempty"`
+	Unanswered []int            `json:"unanswered,omitempty"`
 	Error      string           `json:"error,omitempty"`
 }
 
@@ -100,6 +104,9 @@ func (r questionnaireResult) MarshalJSON() ([]byte, error) {
 	m := map[string]any{"answers": answers, "cancelled": r.Cancelled}
 	if r.GlobalNote != "" {
 		m["globalNote"] = r.GlobalNote
+	}
+	if len(r.Unanswered) > 0 {
+		m["unanswered"] = r.Unanswered
 	}
 	if r.Error != "" {
 		m["error"] = r.Error

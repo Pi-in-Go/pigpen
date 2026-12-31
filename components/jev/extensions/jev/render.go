@@ -125,7 +125,7 @@ func disclosure(c config, dest string) string {
 	fmt.Fprintf(&b, "  • your last message (first %d characters)\n", userRequestChars)
 	fmt.Fprintf(&b, "  • the tool arguments (%s; long fields are cut at %d characters, and write/edit arguments are file content)\n", strings.Join(c.Gate.Tools, "/"), c.Gate.ArgumentChars)
 	fmt.Fprintf(&b, "  • %s output (first %d characters)\n", strings.Join(c.Output.Tools, "/"), c.Output.OutputChars)
-	fmt.Fprintf(&b, "Also sent: text the model passes to jev_ask (up to %d characters) and text you pass to /jev check.\n", c.MaxStateChars)
+	b.WriteString("Also sent: text the model passes to jev_ask and text you pass to /jev check.\n")
 	fmt.Fprintf(&b, "Destination: %s\n", dest)
 	b.WriteString("If the judge is unavailable, tool calls run unjudged (it fails open). A judgment is probabilistic advice, not a sandbox.")
 	return b.String()

@@ -42,6 +42,22 @@ var (
 
 func envTrim(name string) string { return jsTrim(os.Getenv(name)) }
 
+// envAPIKey is the provider's key from the environment: EnvVar, else FallbackEnvVar.
+func envAPIKey(meta *providerMeta) string {
+	if meta == nil {
+		return ""
+	}
+	for _, name := range []string{meta.EnvVar, meta.FallbackEnvVar} {
+		if name == "" {
+			continue
+		}
+		if k := envTrim(name); k != "" {
+			return k
+		}
+	}
+	return ""
+}
+
 // resolveProviderAPIKey: env var, then apiKeys.<provider>, then (brave only) the legacy top-level apiKey.
 // upstream: web-tools.ts:98-112.
 func resolveProviderAPIKey(name string, cfg webToolsConfig) (string, bool) {
@@ -49,10 +65,8 @@ func resolveProviderAPIKey(name string, cfg webToolsConfig) (string, bool) {
 	if meta == nil {
 		return "", false
 	}
-	if meta.EnvVar != "" {
-		if k := envTrim(meta.EnvVar); k != "" {
-			return k, true
-		}
+	if k := envAPIKey(meta); k != "" {
+		return k, true
 	}
 	if k, _ := cfg.apiKey(name); jsTrim(k) != "" {
 		return jsTrim(k), true
@@ -77,6 +91,44 @@ func resolveProviderBaseURL(meta *providerMeta, cfg webToolsConfig) string {
 		return jsTrim(u)
 	}
 	return meta.DefaultBaseURL
+}
+
+// isProviderConfigured: a hosted provider with a resolved key, or a self-hosted one with an explicit base URL.
+func isProviderConfigured(meta *providerMeta, cfg webToolsConfig) bool {
+	if meta.BaseURLEnvVar != "" {
+		if envTrim(meta.BaseURLEnvVar) != "" {
+			return true
+		}
+		u, _ := cfg.baseURL(meta.Name)
+		return jsTrim(u) != ""
+	}
+	_, ok := resolveProviderAPIKey(meta.Name, cfg)
+	return ok
+}
+
+// visibleProviderNames is the `web_search` provider enum: configured providers, with the active one first
+// when it is known; the default when nothing is configured. upstream: web-tools.ts getVisibleProviderNames.
+func visibleProviderNames(cfg webToolsConfig) (names []string, activeName, activeSource string) {
+	activeName, activeSource = activeProvider(cfg)
+	for _, meta := range providers {
+		if isProviderConfigured(&meta, cfg) && meta.Name != activeName {
+			names = append(names, meta.Name)
+		}
+	}
+	if metaOf(activeName) != nil {
+		names = append([]string{activeName}, names...)
+	}
+	if len(names) == 0 {
+		names = append(names, defaultProviderName)
+	}
+	return names, activeName, activeSource
+}
+
+// providerSelectionDescription is the `web_search` provider parameter's description.
+func providerSelectionDescription(names []string, activeName, activeSource string) string {
+	return "Search provider to use for this call only, overriding the active provider set via /web-tools. " +
+		"Configured providers: " + strings.Join(names, ", ") + ". Default provider: " + activeName + " (source: " + activeSource + "). " +
+		"Omit to use the configured active provider. The named provider must have its API key/URL configured or the call throws."
 }
 
 func knownProviderNames() []string {

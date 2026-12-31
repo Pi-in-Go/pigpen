@@ -1,7 +1,7 @@
 # a2a: PiG speaks A2A
 
 Serve PiG tasks to [A2A](https://a2a-protocol.org) (Agent2Agent) agents, and call remote A2A agents from PiG.
-Built on the upstream Go SDK [a2a-go](https://github.com/a2aproject/a2a-go) v2.6.0 (Apache-2.0, see
+Built on the upstream Go SDK [a2a-go](https://github.com/a2aproject/a2a-go) v2.9.0 (Apache-2.0, see
 [CREDITS.md](CREDITS.md)), pinned to **A2A protocol 1.0**, JSON-RPC binding. It interoperates with
 [kagent](https://github.com/kagent-dev/kagent), which speaks the same protocol through the same SDK; Kubernetes
 orchestration is not ported.

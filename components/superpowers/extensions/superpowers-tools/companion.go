@@ -31,7 +31,7 @@ import (
 )
 
 // A Go port of the visual companion of the brainstorming Skill: skills/brainstorming/scripts/server.cjs (obra/superpowers
-// v7.0.0) with start-server.sh and stop-server.sh. The server runs inside the extension process instead of as a detached
+// v7.1.0) with start-server.sh and stop-server.sh. The server runs inside the extension process instead of as a detached
 // Node process, so its lifetime is the session's and there is no owner-PID watchdog.
 
 // The browser-side assets are the original's, byte for byte (written here by port/adapt.py).
@@ -47,7 +47,7 @@ const (
 	maxFramePayload     = 10 * 1024 * 1024
 	opText, opClose     = 0x01, 0x08
 	opPing, opPong      = 0x09, 0x0A
-	companionVersion    = "7.0.0"
+	companionVersion    = "7.1.0"
 	brandImageURL       = "https://primeradiant.com/brand/superpowers-visual-brainstorming-logo.png"
 	defaultIdleTimeout  = 4 * time.Hour
 	defaultCheckPeriod  = 60 * time.Second
@@ -659,7 +659,16 @@ func StartCompanion(opts CompanionOptions) (*Companion, map[string]any, error) {
 	sessionDir := opts.SessionDir
 	if sessionDir == "" {
 		if opts.ProjectDir != "" {
-			base := filepath.Join(opts.ProjectDir, ".superpowers", "brainstorm")
+			// start-server.sh makes --project-dir absolute and creates it before starting the server (it cds
+			// into its own directory, which would re-root a relative path).
+			projectDir, err := filepath.Abs(opts.ProjectDir)
+			if err != nil {
+				return nil, nil, fmt.Errorf("Cannot create or enter --project-dir: %w", err)
+			}
+			if err := os.MkdirAll(projectDir, 0o700); err != nil {
+				return nil, nil, fmt.Errorf("Cannot create or enter --project-dir: %w", err)
+			}
+			base := filepath.Join(projectDir, ".superpowers", "brainstorm")
 			sessionDir = filepath.Join(base, id)
 			c.opts.portFile, c.opts.tokenFile = filepath.Join(base, ".last-port"), filepath.Join(base, ".last-token")
 		} else {

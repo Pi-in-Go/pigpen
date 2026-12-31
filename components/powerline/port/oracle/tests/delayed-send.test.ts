@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -50,10 +50,16 @@ async function editorHarness(t: test.TestContext, powerline: Record<string, unkn
   return {
     sent,
     text: () => editor.getText(),
+    embedsWorkingStatus: () => Reflect.get(editor, "embedWorkingStatus"),
     type: (text: string) => { for (const char of text) editor.handleInput(char); },
     enter: () => editor.handleInput("\r"),
     escape: () => editor.handleInput("\x1b"),
     tick: (ms: number) => t.mock.timers.tick(ms),
+    startCompaction: () => handlers.get("session_before_compact")?.({}, ctx),
+    queued: () => {
+      const inbox = join(root, "powerline-footer", "inbox.jsonl");
+      return existsSync(inbox) ? readFileSync(inbox, "utf-8").split("\n").filter(Boolean).map((line) => JSON.parse(line).text) : [];
+    },
   };
 }
 
@@ -84,3 +90,35 @@ test("delayed prompts send after the delay, or right away on Enter with an empty
   h.enter();
   assert.deepEqual(h.sent, ["first", "second"]);
 });
+
+for (const [compactPromptMode, sent, queued] of [
+  ["queue", [], ["first", "second"]],
+  ["native", ["first", "second"], []],
+] as const) {
+  test(`prompts sent during compaction in ${compactPromptMode} compact prompt mode`, async (t) => {
+    const h = await editorHarness(t, { sendDelayMs: 4000, queue: { compactPromptMode } });
+    h.type("first");
+    h.enter();
+    await h.startCompaction();
+    h.tick(4000);
+    h.type("second");
+    h.enter();
+    h.enter();
+    assert.deepEqual(h.sent, sent);
+    assert.deepEqual(h.queued(), queued);
+  });
+}
+
+// Pi embeds working, compaction, summarization, and retry status in the editor
+// border only when the editor opts in; otherwise it draws its own row above the bar.
+for (const [workingIndicatorPlacement, embedded] of [
+  ["above-powerline", false],
+  // Each session_start re-reads settings, so the next editor flips back.
+  [undefined, true],
+  ["editor-border", true],
+] as const) {
+  test(`workingIndicatorPlacement ${workingIndicatorPlacement ?? "unset"} ${embedded ? "embeds" : "does not embed"} Pi's status in the editor border`, async (t) => {
+    const h = await editorHarness(t, { workingIndicatorPlacement });
+    assert.equal(h.embedsWorkingStatus(), embedded);
+  });
+}

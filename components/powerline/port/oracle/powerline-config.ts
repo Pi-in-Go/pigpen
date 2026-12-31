@@ -4,6 +4,8 @@ import { BUILTIN_STATUS_LINE_SEGMENT_IDS } from "./types.ts";
 import type { ColorValue, CustomItemPosition, CustomStatusItem, PowerlinePlacement, PresetDef, StatusLineLayout, StatusLinePreset, StatusLineSegmentId, StatusLineSegmentOptions, StatusLineSeparatorStyle } from "./types.ts";
 
 export type CompactPromptMode = "queue" | "native";
+export type SecondaryOverflow = "drop" | "wrap";
+export type WorkingIndicatorPlacement = "editor-border" | "above-powerline";
 
 export interface PowerlineConfig {
   preset: StatusLinePreset;
@@ -16,12 +18,18 @@ export interface PowerlineConfig {
   segmentOptions: StatusLineSegmentOptions;
   placement: PowerlinePlacement;
   invalidPlacement: string | null;
+  padding: number;
+  secondaryOverflow: SecondaryOverflow;
+  invalidSecondaryOverflow: string | null;
+  workingIndicatorPlacement: WorkingIndicatorPlacement;
+  invalidWorkingIndicatorPlacement: string | null;
   welcome: boolean;
   stashSharpSShortcut: boolean;
   queue: { compactPromptMode: CompactPromptMode };
   sendDelayMs: number;
   autoFollowUp: boolean;
   workingVibes: { color?: ColorValue | "rainbow" };
+  hiddenExtensionStatusKeys: string[];
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -45,6 +53,34 @@ function normalizePlacement(value: unknown): { placement: PowerlinePlacement; in
   return {
     placement: "above",
     invalidPlacement: typeof value === "string" ? value.trim() : String(value),
+  };
+}
+
+function normalizeSecondaryOverflow(value: unknown): { secondaryOverflow: SecondaryOverflow; invalidSecondaryOverflow: string | null } {
+  if (value === undefined) return { secondaryOverflow: "drop", invalidSecondaryOverflow: null };
+
+  const normalized = typeof value === "string" ? value.trim().toLowerCase() : "";
+  if (normalized === "drop" || normalized === "wrap") {
+    return { secondaryOverflow: normalized, invalidSecondaryOverflow: null };
+  }
+
+  return {
+    secondaryOverflow: "drop",
+    invalidSecondaryOverflow: typeof value === "string" ? value.trim() : String(value),
+  };
+}
+
+function normalizeWorkingIndicatorPlacement(value: unknown): { workingIndicatorPlacement: WorkingIndicatorPlacement; invalidWorkingIndicatorPlacement: string | null } {
+  if (value === undefined) return { workingIndicatorPlacement: "editor-border", invalidWorkingIndicatorPlacement: null };
+
+  const normalized = typeof value === "string" ? value.trim().toLowerCase() : "";
+  if (normalized === "editor-border" || normalized === "above-powerline") {
+    return { workingIndicatorPlacement: normalized, invalidWorkingIndicatorPlacement: null };
+  }
+
+  return {
+    workingIndicatorPlacement: "editor-border",
+    invalidWorkingIndicatorPlacement: typeof value === "string" ? value.trim() : String(value),
   };
 }
 
@@ -248,6 +284,9 @@ function normalizeSegmentOptions(raw: Record<string, unknown>): StatusLineSegmen
       ...(typeof raw.git.showUnstaged === "boolean" ? { showUnstaged: raw.git.showUnstaged } : {}),
       ...(typeof raw.git.showUntracked === "boolean" ? { showUntracked: raw.git.showUntracked } : {}),
       ...(raw.git.polling === "full" || raw.git.polling === "branch" || raw.git.polling === "off" ? { polling: raw.git.polling } : {}),
+      ...(typeof raw.git.statusTtlMs === "number" && Number.isFinite(raw.git.statusTtlMs) && raw.git.statusTtlMs >= 0
+        ? { statusTtlMs: raw.git.statusTtlMs }
+        : {}),
       ...(typeof raw.git.hostIcon === "boolean" ? { hostIcon: raw.git.hostIcon } : {}),
     };
   }
@@ -280,6 +319,8 @@ function normalizeSegmentOptions(raw: Record<string, unknown>): StatusLineSegmen
   if (isRecord(raw.cache_read)) {
     options.cache_read = {
       ...(raw.cache_read.format === "tokens" || raw.cache_read.format === "percent" || raw.cache_read.format === "both"
+        || raw.cache_read.format === "request"
+        || raw.cache_read.format === "session-request"
         ? { format: raw.cache_read.format }
         : {}),
     };
@@ -317,12 +358,18 @@ export function parsePowerlineConfig(value: unknown, presets: readonly StatusLin
     segmentOptions: {},
     placement: "above",
     invalidPlacement: null,
+    padding: 1,
+    secondaryOverflow: "drop",
+    invalidSecondaryOverflow: null,
+    workingIndicatorPlacement: "editor-border",
+    invalidWorkingIndicatorPlacement: null,
     welcome: true,
     stashSharpSShortcut: false,
     queue: { compactPromptMode: "queue" },
     sendDelayMs: 0,
     autoFollowUp: false,
     workingVibes: {},
+    hiddenExtensionStatusKeys: [],
   };
 
   const directPreset = normalizePreset(value, presets);
@@ -334,6 +381,8 @@ export function parsePowerlineConfig(value: unknown, presets: readonly StatusLin
   const { disabledSegments, invalidDisabledSegments } = normalizeDisabledSegments(value.disabledSegments, customItems);
   const { layout, invalidLayoutSegments } = normalizeLayout(value.layout, customItems);
   const { placement, invalidPlacement } = normalizePlacement(value.placement);
+  const { secondaryOverflow, invalidSecondaryOverflow } = normalizeSecondaryOverflow(value.secondaryOverflow);
+  const { workingIndicatorPlacement, invalidWorkingIndicatorPlacement } = normalizeWorkingIndicatorPlacement(value.workingIndicatorPlacement);
 
   return {
     preset: normalizePreset(value.preset, presets) ?? defaultConfig.preset,
@@ -346,6 +395,13 @@ export function parsePowerlineConfig(value: unknown, presets: readonly StatusLin
     segmentOptions: normalizeSegmentOptions(value),
     placement,
     invalidPlacement,
+    padding: typeof value.padding === "number" && Number.isInteger(value.padding) && value.padding >= 0 && value.padding <= 8
+      ? value.padding
+      : defaultConfig.padding,
+    secondaryOverflow,
+    invalidSecondaryOverflow,
+    workingIndicatorPlacement,
+    invalidWorkingIndicatorPlacement,
     welcome: value.welcome !== false,
     stashSharpSShortcut: value.stashSharpSShortcut === true,
     queue: normalizeQueueOptions(value.queue),
@@ -356,6 +412,7 @@ export function parsePowerlineConfig(value: unknown, presets: readonly StatusLin
     workingVibes: isRecord(value.workingVibes) && typeof value.workingVibes.color === "string" && value.workingVibes.color.trim()
       ? { color: value.workingVibes.color.trim() as ColorValue | "rainbow" }
       : {},
+    hiddenExtensionStatusKeys: normalizeHiddenExtensionStatusKeys(value.hiddenExtensionStatusKeys),
   };
 }
 
@@ -425,8 +482,22 @@ export function nextPowerlineSettingWithOptions(
   return { ...existingPowerlineSetting, ...updates };
 }
 
-export function collectHiddenExtensionStatusKeys(customItems: readonly CustomStatusItem[]): Set<string> {
-  const hidden = new Set<string>();
+function normalizeHiddenExtensionStatusKeys(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const keys: string[] = [];
+  for (const entry of value) {
+    if (typeof entry !== "string") continue;
+    const key = entry.trim();
+    if (key && !keys.includes(key)) keys.push(key);
+  }
+  return keys;
+}
+
+export function collectHiddenExtensionStatusKeys(
+  customItems: readonly CustomStatusItem[],
+  extraHiddenKeys: readonly string[] = [],
+): Set<string> {
+  const hidden = new Set<string>(extraHiddenKeys);
   for (const item of customItems) {
     if (item.excludeFromExtensionStatuses) hidden.add(item.statusKey);
   }

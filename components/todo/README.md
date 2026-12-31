@@ -11,7 +11,7 @@ from the session on start, reload, compaction and tree navigation, so it survive
 └─ ○ Release
 ```
 
-It is a port of `@juicesharp/rpiv-todo` 2.11.0 (see [CREDITS.md](CREDITS.md)), made with the
+It is a port of `@juicesharp/rpiv-todo` 2.16.0 (see [CREDITS.md](CREDITS.md)), made with the
 [extension porting Skill](../extension-port/README.md). It needs no Node runtime.
 
 ## Use
@@ -21,11 +21,16 @@ pig install ./components/todo
 ```
 
 The tool is `todo` (actions `create`, `update`, `list`, `get`, `delete`, `clear`; statuses `pending`,
-`in_progress`, `completed`, plus a `deleted` tombstone; `blockedBy` dependencies with cycle rejection).
+`in_progress`, `completed`, plus a `deleted` tombstone; `blockedBy` dependencies with cycle rejection). `create`
+also takes a batch `tasks[]` (all-or-nothing, per-item fields); a JSON-string `tasks[]` is decoded before
+validation. Every state-changing call also persists its snapshot as an `rpiv-todo-state` custom session entry, so
+changes survive resume, reload, tree navigation and compaction.
 `/todos` shows the list. The overlay collapses with `ctrl+shift+t`.
 
 Configuration is `~/.config/rpiv-todo/config.json` (or `$XDG_CONFIG_HOME/rpiv-todo/config.json`), read on
-every use: `maxWidgetLines` (default 12, at least 3; a value above 12 is refused by the `todo` tool and `/todos` with an error that names the original extension), `collapseKey` (a key like `alt+o`, or `off`), and
+every use: `maxWidgetLines` (default 12; `0` turns the overlay off while the tool and `/todos` keep working; other
+values below 3 fall back to the default, and a value above 12 is refused by the `todo` tool and `/todos` with an
+error that names the original extension), `collapseKey` (a key like `alt+o`, or `off`), and
 `guidance.promptSnippet` and `guidance.promptGuidelines` to replace the tool's prompt copy.
 
 ## Differences from the original

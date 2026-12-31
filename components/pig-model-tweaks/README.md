@@ -22,8 +22,8 @@ renderers.
 
 Ported from the three model extensions of
 [`github.com/liyu1981/pi-tweaks`](https://github.com/liyu1981/pi-tweaks) (MIT,
-© Yu Li, pinned at commit `65e6ccfbb77956aa15ce34e7ca9735e1d476c292`, the
-`v0.1.1` release), which were written for [pi](https://pi.dev). The unmodified
+© Yu Li, pinned at commit `44f8885661b5f3aba3b32bca034df7356a5b7157`, the
+`v0.1.1` tree), which were written for [pi](https://pi.dev). The unmodified
 original is kept under [`port/oracle/`](port/oracle); see [`CREDITS.md`](CREDITS.md)
 and [`provenance.json`](provenance.json). The port keeps the behaviour and
 rewrites the code against PiG's Go extension SDK, since PiG does not
@@ -32,10 +32,14 @@ distinct from the original: commands take `pmt-` where the original used `pt-`,
 and the settings file is `pmt-settings.json` where the original wrote
 `pi-tweaks-settings.json`.
 
-The original's fourth extension, `pt-subagent`, was added upstream after the pinned
-`v0.1.1` release, so it is outside this port until the pin moves. It spawns
+The original's fourth extension, `pt-subagent`, was added upstream in the pinned
+commit, so it is still outside this port until explicitly ported. It spawns
 isolated child `pi` processes and folds their transcripts back into the session,
-which is a different concern from model selection.
+which is a different concern from model selection. The change it made to the
+ported `pt-remember-model` is included: a child launched by `pt-subagent` runs
+with `PT_SUBAGENT_CHILD=1`, and remember-model stays out of its way — it neither
+overrides the child's explicit `--model` nor remembers the child's selection over
+the user's default.
 
 ## Commands
 
@@ -121,6 +125,11 @@ The one exception is the model guard: a selection the guard would question
 whether the user later approves it or cancels it. Approving means "use it for
 this session", not "start the next session on it", so `pmt-settings.json` and
 `settings.json` keep the last model the guard did not question.
+
+When `PT_SUBAGENT_CHILD=1` is set, as in a subagent child process, remember-model
+does nothing: it does not restore the remembered model over the child's explicit
+`--model`, does not save the child's model selection, and does not register its
+command.
 
 ### openrouter-lock-provider
 

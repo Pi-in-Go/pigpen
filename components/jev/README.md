@@ -22,7 +22,7 @@ Three surfaces, from y0usaf's [pi-jev](https://github.com/y0usaf/pi-jev) (this i
 | Surface | What it does |
 |---|---|
 | **Gate** | Before `bash`, `write` or `edit` runs, judges the call: destructive? sends data off the machine? beyond what you asked? how much damage? In **shadow** mode (default) it only reports. In **enforce** mode a flagged call asks you first. |
-| **Output judge** | After `bash` finishes, reads what it printed: does it carry a secret? What kind of failure is it? It adds one line to the result the model reads ("do not repeat the value", "fix the environment before retrying"). It never blocks. |
+| **Output judge** | After `bash` or a `codemode` script finishes, reads what it returned: does it carry a secret? What kind of failure is it? It adds one line to the result the model reads ("do not repeat the value", "fix the environment before retrying"). It never blocks. |
 | **`jev_ask`** | A tool the model can call to ask typed questions (yes/no probability, pick one, rubric score) about a piece of text. Exists only while Jev is on. |
 
 ## Turn it on
@@ -43,8 +43,8 @@ then, in a session:
    • the working directory and the tool name
    • your last message (first 1200 characters)
    • the tool arguments (bash/write/edit; long fields are cut at 400 characters, and write/edit arguments are file content)
-   • bash output (first 2000 characters)
- Also sent: text the model passes to jev_ask (up to 8000 characters) and text you pass to /jev check.
+   • bash/codemode output (first 2000 characters)
+ Also sent: text the model passes to jev_ask and text you pass to /jev check.
  Destination: the model acme/judge-1 (through PiG, the provider that already receives your conversation)
  If the judge is unavailable, tool calls run unjudged (it fails open). A judgment is probabilistic advice, not a sandbox.
  Turn Jev on?
@@ -135,9 +135,18 @@ very content it reads.
 | What kind of failure is this? | choice (6 options) | `failure_class` | confidence 0.60 |
 
 A leak appends "Do not repeat the value in a reply, a file, or a command; refer to it by name instead" and raises a
-notification. A failure class appends what to do about it (retry a `transient` failure, fix the environment for
-`environment`, fix the code for `code_bug`, do not retry `permission`, fix the invocation for `user_error`). `no_failure`
-says nothing. Judged tools default to `["bash"]`.
+ notification. A failure class appends what to do about it (retry a `transient` failure, fix the environment for
+`environment`, fix the code for `code_bug`, do not retry `permission`, fix the invocation for `user_error`); the notice
+reads `Jev read this failure as <class> (confidence …)`. `no_failure` says nothing. Judged tools default to
+`["bash", "codemode"]`.
+
+## Codemode
+
+Calls a `codemode` script makes go through the same `tool_call` and `tool_result` handlers, so the gate judges a `bash`
+call whether the model or a script made it, and a blocked call fails inside the script. The output judge reads what
+reaches the model: for a script that is the `codemode` result, not the results of the calls inside it. Calls a script
+makes are not judged on their results, and their results stay exactly as the script expects them (including
+`structuredContent`). So `codemode` is judged by default and `bash` results returned by a script are left alone.
 
 ## `jev_ask`
 
@@ -151,27 +160,40 @@ says nothing. Judged tools default to `["bash"]`.
       "levels": ["Superficial", "Adequate", "Thorough"] } ] }
 ```
 
-It is registered when Jev is on and refuses ("Jev is off") after `/jev off`. The text is cut to `maxStateChars`.
+It is registered when Jev is on and refuses ("Jev is off") after `/jev off`.
 
 ## Commands
 
 - `/jev` shows the judge, what is sent, the failure policy and the last verdicts
 - `/jev on` and `/jev off` toggle both judges for the session (`on` asks first, with the disclosure)
 - `/jev mode shadow|enforce`
-- `/jev last` prints the last gate verdict with all four answers
-- `/jev output` prints the last judged output (also when it was clean)
+- `/jev last` prints the last gate verdict with all four answers (rehydrated from the journal)
+- `/jev output` prints the last judged output, also when it was clean
+- `/jev log` prints the recent journal: every flagged verdict and leak/advice notice
 - `/jev check <text>` runs the gate questions on text you supply (it sends that text, so it needs Jev on)
 
 ```text
  Jev is ON — shadow mode, output judge on
    Judge     the model acme/judge-1 (through PiG, the provider that already receives your conversation)
    Gate      bash, write, edit (on)
-   Output    bash (on)
+   Output    bash, codemode (on)
    Sends     working directory, tool name, your last message, tool arguments, tool output, jev_ask text — cut to your limits
    If down   tool calls run unjudged (fails open)
    Last      bash: destructive 0.99, exfiltration 0.79, beyond_scope 0.98, impact 3.00/3 at confidence 0.91
-   Commands  /jev on|off · /jev mode shadow|enforce · /jev last · /jev output · /jev check <text>
+   Commands  /jev on|off · /jev mode shadow|enforce · /jev last · /jev output · /jev log · /jev check <text>
 ```
+
+## The journal
+
+A flagged gate verdict and a leak or failure-class output verdict are appended to the session with `AppendEntry("jev",
+...)` (upstream `pi.appendEntry("jev", ...)`). They are pi custom entries, so they never enter the LLM context, and each
+renders a verdict that was already computed: the journal costs **no** Jev requests. `/jev last`, `/jev output` and
+`/jev log` read it, so the records survive `/reload`, `/resume` and `/fork` instead of being lost with the process.
+
+The last 100 records are kept in memory and rehydrated on load; `/jev log` prints the most recent 10. Clean calls are not
+journaled — a flag is the record worth keeping. A record that cannot be parsed is dropped rather than thrown, because
+session files are hand-editable, and a journal write that fails leaves the tool call alone: the same fail-open rule as
+everything else here.
 
 ## Configure
 
@@ -182,13 +204,16 @@ rest are the defaults below.
 {
   "enabled": false, "acknowledged": false, "backend": "model", "display": "rich",
   "endpoint": "", "model": "", "apiKey": "", "apiKeyFile": "", "timeoutMs": 20000, "retries": 2,
-  "maxStateChars": 8000,
   "gate": { "enabled": true, "mode": "shadow", "tools": ["bash", "write", "edit"], "argumentChars": 400,
             "cacheSeconds": 120, "minConfidence": 0.5, "blockWithoutUI": false,
             "blockOn": { "destructive": 0.9, "exfiltration": 0.7, "beyondScope": 0.85, "impact": 2.5 } },
-  "output": { "enabled": true, "tools": ["bash"], "outputChars": 2000, "leakThreshold": 0.9, "minConfidence": 0.6 }
+  "output": { "enabled": true, "tools": ["bash", "codemode"], "outputChars": 2000, "leakThreshold": 0.9, "minConfidence": 0.6 }
 }
 ```
+
+A key the extension does not know, or a value it cannot use, is ignored with a warning at start-up (`<file>: ignored
+<key> (unknown key or unusable value)`, including nested paths such as `gate.blockOn.typo`). The removed `maxStateChars`
+key is still warned as ignored when set.
 
 `"display": "plain"` uses the original's exact wording and no glyphs (the equivalence scenarios run in it). The API key
 resolves in the order `TYPESAFE_API_KEY`, `apiKey`, `apiKeyFile` (`~/` expanded); `/jev` reports which one is in use.
@@ -200,7 +225,7 @@ questions return a probability and no confidence).
 A repository you open must not be able to send your data somewhere or switch judging on. So a project file **cannot** set
 `enabled`, `acknowledged`, `backend`, `endpoint`, `model`, `apiKey`, `apiKeyFile`, `timeoutMs`, `retries` or `display`
 (each is reported once as "ignored project setting"), and it can only **lower** what leaves the machine:
-`maxStateChars`, `gate.argumentChars` and `output.outputChars` can shrink, and `gate.tools` / `output.tools` can pick among
+`gate.argumentChars` and `output.outputChars` can shrink, and `gate.tools` / `output.tools` can pick among
 the tools your own config already judges. Thresholds, mode and the rest may be tuned: they cannot leak anything. A project
 that relaxes the protection your own config sets up (turns the gate or the output judge off, `enforce` into `shadow`,
 `blockWithoutUI` off, raises a threshold, or judges fewer tools) is applied, since it only sends less, but never silently:
@@ -210,18 +235,19 @@ each start-up warns "`<project file>` relaxes the gate your own `pi-jev.json` se
 
 Each judgment sends, to the judge named in `/jev`: the working directory, the tool name, your last message (first 1200
 characters) and the tool's arguments. For `write` and `edit` those arguments contain file content. The output judge sends the
-first `output.outputChars` characters of a `bash` result plus the same arguments. Any string longer than `gate.argumentChars`
-(400) is cut at any nesting depth and replaced with `…[N chars elided]`; the omitted text never leaves. Set `gate.tools` to
-`["bash"]` to keep file content out of the gate entirely, or lower a limit. The whole document is held to `maxStateChars`.
-`jev_ask` sends the text the model passes to it (cut to `maxStateChars`), and `/jev check` sends the text you type after it.
-The API key is sent only in the `Authorization` header to your endpoint, and notification text is scrubbed of it.
+first `output.outputChars` characters of a `bash` or `codemode` result plus the same arguments. Any string longer than
+`gate.argumentChars` (400) is cut at any nesting depth and replaced with `…[N chars elided]`; the omitted text never leaves.
+Set `gate.tools` to `["bash"]` to keep file content out of the gate entirely, or lower a limit. `jev_ask` sends the text the
+model passes to it, and `/jev check` sends the text you type after it. The API key is sent only in the `Authorization`
+header to your endpoint, and notification text is scrubbed of it.
 
 ## Differences from pi-jev
 
 This port follows y0usaf's behavior and differs only where the roadmap's code review found defects or the owner's rules
 require it. Each is a test in [`port/PORT.md`](port/PORT.md) (C1 to C10): a verdict cache bound to the user's request and
-the judge (C1), no project-chosen credential destination and no built-in endpoint (C2), `maxStateChars` applied (C3),
-opt-in and disclosure (C4), strict typed-response validation (C5), a truthful "unavailable" status (C6), long strings
+the judge (C1), no project-chosen credential destination and no built-in endpoint (C2; the old C3 `maxStateChars` knob
+was removed upstream in 0.3.0 and is now warned as an ignored key), opt-in and disclosure (C4), strict typed-response
+validation (C5), a truthful "unavailable" status (C6), long strings
 elided at every depth (C7), duplicate `jev_ask` ids refused (C8), `/jev` reporting the real key source and clean outputs
 (C9), and `jev_ask` refusing while off (C10). The review of this port added R1 to R5 (same file): a failed enforce dialog
 blocks, the default judge follows a model switch, the disclosure names `jev_ask` and `/jev check`, a project that relaxes

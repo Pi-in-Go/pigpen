@@ -33,7 +33,7 @@ func TestApplyTaskMutationCreate(t *testing.T) {
 		}
 		eq(t, r.State.NextID, 2, "nextId")
 		eq(t, len(s.Tasks), 0, "the input state's tasks are untouched")
-		eq(t, r.Op, op{Kind: "create", TaskID: 1}, "op")
+		eq(t, r.Op, op{Kind: "create", TaskIDs: []int{1}}, "op")
 	})
 }
 
@@ -231,4 +231,92 @@ func TestErrorTextFormatsAnIdLikeJavaScript(t *testing.T) {
 	eq(t, applyTaskMutation(emptyState(), "get", params{"id": negZero}).Op, errOp("#0 not found"), "get -0")
 	eq(t, applyTaskMutation(emptyState(), "create", params{"subject": "x", "blockedBy": []any{1e-7}}).Op,
 		errOp("blockedBy: #1e-7 not found"), "blockedBy")
+}
+
+func TestApplyTaskMutationBatchCreate(t *testing.T) {
+	tw(t, fReducer, "rejects subject and tasks[] together", func(t *testing.T) {
+		r := applyTaskMutation(emptyState(), "create", params{"subject": "one", "tasks": []any{map[string]any{"subject": "two"}}})
+		eq(t, r.Op, errOp("create requires subject or tasks[], not both"), "op")
+	})
+	tw(t, fReducer, "rejects an empty tasks[] batch", func(t *testing.T) {
+		eq(t, applyTaskMutation(emptyState(), "create", params{"tasks": []any{}}).Op, errOp("tasks[] must be non-empty"), "op")
+	})
+	tw(t, fReducer, "rejects a blank subject inside tasks[] and creates nothing", func(t *testing.T) {
+		r := applyTaskMutation(emptyState(), "create", params{"tasks": []any{map[string]any{"subject": "ok"}, map[string]any{"subject": "  "}}})
+		eq(t, r.Op, errOp("tasks[1]: subject required for create"), "op")
+		eq(t, len(r.State.Tasks), 0, "tasks")
+	})
+	tw(t, fReducer, "creates consecutive ids and preserves per-item fields", func(t *testing.T) {
+		r := applyTaskMutation(emptyState(), "create", params{"tasks": []any{
+			map[string]any{"subject": "Inspect existing implementation"},
+			map[string]any{"subject": "Add tests for batch create", "description": "reducer + envelope", "owner": "rpiv-todo"},
+		}})
+		eq(t, r.Op, op{Kind: "create", TaskIDs: []int{1, 2}}, "op")
+		eq(t, r.State.NextID, 3, "nextId")
+		eq(t, at(r.State.Tasks, 1).Owner != nil && *at(r.State.Tasks, 1).Owner == "rpiv-todo", true, "owner")
+		eq(t, at(r.State.Tasks, 1).Description != nil && *at(r.State.Tasks, 1).Description == "reducer + envelope", true, "description")
+	})
+	tw(t, fReducer, "allows batch blockedBy on a task that already exists", func(t *testing.T) {
+		r := applyTaskMutation(stateWith(tk(1, "root")), "create", params{"tasks": []any{map[string]any{"subject": "leaf", "blockedBy": []any{1.0}}}})
+		eq(t, r.Op, op{Kind: "create", TaskIDs: []int{2}}, "op")
+		eq(t, at(r.State.Tasks, 1).BlockedBy, []float64{1}, "blockedBy")
+	})
+	tw(t, fReducer, "rejects sibling blockedBy and leaves state unchanged", func(t *testing.T) {
+		r := applyTaskMutation(emptyState(), "create", params{"tasks": []any{map[string]any{"subject": "first"}, map[string]any{"subject": "second", "blockedBy": []any{1.0}}}})
+		eq(t, r.Op, errOp("blockedBy: #1 is another item in this batch; create the prerequisite first, then the dependent with blockedBy"), "op")
+		eq(t, len(r.State.Tasks), 0, "tasks")
+	})
+	tw(t, fReducer, "rejects a dangling blockedBy in a batch and creates nothing", func(t *testing.T) {
+		r := applyTaskMutation(emptyState(), "create", params{"tasks": []any{map[string]any{"subject": "ok"}, map[string]any{"subject": "bad", "blockedBy": []any{99.0}}}})
+		eq(t, r.Op, errOp("blockedBy: #99 not found"), "op")
+		eq(t, len(r.State.Tasks), 0, "tasks")
+	})
+	tw(t, fReducer, "rejects top-level task fields alongside tasks[] instead of dropping them", func(t *testing.T) {
+		r := applyTaskMutation(emptyState(), "create", params{"tasks": []any{map[string]any{"subject": "a"}}, "blockedBy": []any{1.0}, "description": "lost"})
+		eq(t, r.Op, errOp("create with tasks[] takes description, blockedBy on each item, not at the top level"), "op")
+	})
+	t.Run("changesState", func(t *testing.T) {
+		for _, c := range []struct {
+			res  applyResult
+			want bool
+		}{
+			{applyTaskMutation(emptyState(), "create", params{"subject": "a"}), true},
+			{applyTaskMutation(stateWith(tk(1, "t")), "delete", params{"id": 1.0}), true},
+			{applyTaskMutation(stateWith(tk(1, "t")), "clear", params{}), true},
+			{applyTaskMutation(stateWith(tk(1, "t")), "update", params{"id": 1.0, "status": "in_progress"}), true},
+			{applyTaskMutation(stateWith(tk(1, "t")), "list", params{}), false},
+			{applyTaskMutation(stateWith(tk(1, "t")), "get", params{"id": 1.0}), false},
+			{applyTaskMutation(stateWith(tk(1, "t")), "update", params{"id": 1.0, "status": "pending"}), false},
+			{applyTaskMutation(emptyState(), "update", params{"id": 99.0, "status": "completed"}), false},
+		} {
+			eq(t, changesState(c.res.Op), c.want, "changesState "+c.res.Op.Kind)
+		}
+	})
+}
+
+func TestPrepareTodoArguments(t *testing.T) {
+	t.Run("decodes tasks sent as a JSON string", func(t *testing.T) {
+		out, _ := prepareTodoArguments(map[string]any{"action": "create", "tasks": `[{"subject":"a"},{"subject":"b"}]`})
+		eq(t, out["tasks"], []any{map[string]any{"subject": "a"}, map[string]any{"subject": "b"}}, "tasks")
+	})
+	t.Run("decodes items sent as JSON strings", func(t *testing.T) {
+		out, _ := prepareTodoArguments(map[string]any{"action": "create", "tasks": []any{`{"subject":"a"}`, map[string]any{"subject": "b"}}})
+		eq(t, out["tasks"], []any{map[string]any{"subject": "a"}, map[string]any{"subject": "b"}}, "tasks")
+	})
+	t.Run("returns well-formed arguments as-is", func(t *testing.T) {
+		args := map[string]any{"action": "create", "tasks": []any{map[string]any{"subject": "a"}}}
+		out, _ := prepareTodoArguments(args)
+		eq(t, out["tasks"], args["tasks"], "unchanged")
+		single := map[string]any{"action": "create", "subject": "a"}
+		out, _ = prepareTodoArguments(single)
+		eq(t, out["subject"], "a", "single unchanged")
+	})
+	t.Run("leaves strings that are not the expected shape for validation to report", func(t *testing.T) {
+		args := map[string]any{"action": "create", "tasks": "not json"}
+		out, _ := prepareTodoArguments(args)
+		eq(t, out["tasks"], "not json", "bad json")
+		args = map[string]any{"action": "create", "tasks": []any{`"just a string"`}}
+		out, _ = prepareTodoArguments(args)
+		eq(t, out["tasks"], []any{`"just a string"`}, "string item")
+	})
 }

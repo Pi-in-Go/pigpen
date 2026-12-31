@@ -2,6 +2,69 @@
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-10-29
+
+### Highlights
+- You can see how well the prompt cache worked for your latest request, so a miss after a compaction or model switch shows up right away instead of being averaged into the session.
+- The cache hit rate is now accurate. Newly cached tokens count as misses, so the number no longer reads far higher than it really is.
+- You can hide noisy extension statuses from the footer with one setting.
+- Starting a new session, switching sessions, or reloading no longer logs stale context errors.
+
+### Added
+- **Cache hit rate for your latest request** — Set `cache_read.format` to `"request"` to see how much of your latest request came from the prompt cache, instead of a whole-session average. A miss after a compaction or model switch shows up on the next request. The number is green at 70% and up, yellow from 30% to 69%, and red below 30%. Themes and `colors` can change those colors through `cacheHit`, `cacheHitWarn` and `cacheHitError`. It shows `--` until the first request after a compaction or model switch finishes. Set it to `"session-request"` to see the session rate next to it, for example `cache 24% · last 16%`. Thanks to [@zzacong](https://github.com/zzacong) for #262.
+- **Hide extension statuses** — List status keys in `hiddenExtensionStatusKeys` (for example `["mcp"]`) to remove those extensions' statuses from the footer and status notifications, without setting up a custom item for each one. Thanks to [@jimmy487](https://github.com/jimmy487) for #259.
+
+### Fixed
+- **Accurate cache hit rate** — The `"percent"` and `"both"` cache formats now count newly cached tokens as misses. Before, those tokens counted as neither a hit nor a miss, so the rate read much higher than it was. One request that reported 98% now correctly shows 16%. If you use either format, expect lower numbers after upgrading. Thanks to [@zzacong](https://github.com/zzacong) for #263.
+- **No more errors when switching sessions** — Starting a new session, switching sessions, or reloading no longer logs "extension ctx is stale" errors, and the previous session's state is always cleared. Thanks to [@wu546526](https://github.com/wu546526) for reporting #260, fixed in #261 by [@Nyarlathoteppppp](https://github.com/Nyarlathoteppppp).
+
+## [0.21.0] - 2026-10-23
+
+### Highlights
+- In large repositories, you can make the git segment check for changes less often. Changes the agent makes still show up right away.
+- You can remove the padding around the Powerline bar, or add more.
+- Pi's working, compaction, and retry indicators can sit on their own row above the bar instead of in the editor border.
+- Session cost and token totals now count every charge, including ones from other branches and from failed requests you were billed for.
+
+### Added
+- **How often the git segment checks for changes** — Set `git.statusTtlMs` (in milliseconds) to check for changed files less often, which helps in large repositories and repositories with submodules. Files the agent changes through bash, edit, or write still update the counts right away. The default stays 1000 ms. Thanks to [@kakkoyun](https://github.com/kakkoyun) for #257.
+- **Bar padding** — Set `powerline.padding` to a whole number from `0` to `8` to control the space around the bar. `0` lines every row up against the left edge, including wrapped rows. The default is `1`, the same spacing as before. Thanks to [Francis Qureshi (@francisqureshi)](https://github.com/francisqureshi) for #253.
+- **Where the working indicator shows** — Set `powerline.workingIndicatorPlacement` to `"above-powerline"` to show Pi's working, compaction, summarization, and retry indicators on their own row above the bar. The default, `"editor-border"`, keeps them in the editor's top border. Thanks to [@DeLuke84](https://github.com/DeLuke84) for #255.
+
+### Fixed
+- **Complete session cost and token totals** — Totals now include charges from tools, summaries, and failed requests you were still billed for, across every branch of the session. Context usage and thinking level still describe the branch you're on. Subagent costs are no longer counted twice. Thanks to [@MattKotsenas](https://github.com/MattKotsenas) for reporting and fixing this in #254.
+
+## [0.20.2] - 2026-10-16
+
+### Highlights
+- Working vibes can follow whatever model your session is using, including after a `/model` switch.
+- In native compact prompt mode, messages you send during a compaction are no longer lost when the compaction fails.
+- The working indicator stays inside the editor frame instead of jumping to the row above it.
+
+### Added
+- **Working vibes can follow your session's model** — Set `workingVibeModel` to `"auto"` (or run `/vibe model auto`) and working vibes use the model your session is on, following `/model` switches right away. Useful when your configured vibe model belongs to an account or plan you no longer use. Thanks to [@kyrie2to11](https://github.com/kyrie2to11) for #251.
+
+### Fixed
+- **Messages sent during compaction in native mode** — With `powerline.queue.compactPromptMode: "native"`, messages you type or send while a compaction is running now wait in Pi's own queue instead of Powerline's post-compaction queue. Pi sends them when the compaction ends, even if it failed, so they no longer get stuck as blocked. The default `"queue"` mode works as before. Thanks to [@fank](https://github.com/fank) for reporting #250.
+- **Working indicator stays in the editor border** — The working, compaction, and retry indicator now shows in the editor's top border, where Pi puts it, instead of moving to the status row above the editor. Thanks to [@joelleibow](https://github.com/joelleibow) for #249.
+
+## [0.20.1] - 2026-10-12
+
+### Fixed
+- **Extension-started turns on Pi 1.2.0** — When another extension starts a turn with a custom message, such as a background job reporting that it finished, Powerline no longer fails with `Cannot read properties of undefined (reading 'replace')`. Auto follow-up and Working Vibes keep using your last real prompt. Thanks to [@gambtho](https://github.com/gambtho) for #248.
+
+## [0.20.0] - 2026-10-10
+
+### Highlights
+- On narrow terminals, the secondary row can now continue onto extra rows instead of cutting off segments that don't fit.
+- Working vibes work again with OpenCode and OpenCode Go models.
+
+### Added
+- **Wrap the secondary row** — Set `powerline.secondaryOverflow` to `"wrap"` and segments that don't fit on the secondary row move to extra rows below it instead of disappearing on narrow terminals. The default, `"drop"`, keeps the current behavior. Thanks to [@raveensrk](https://github.com/raveensrk) for #244.
+
+### Fixed
+- **Working vibes on OpenCode Go** — Working vibes with an OpenCode or OpenCode Go model no longer fail with `400 MissingSessionID`. This needs Pi 0.86.0 or later (#245).
+
 ## [0.19.1] - 2026-10-02
 
 ### Fixed

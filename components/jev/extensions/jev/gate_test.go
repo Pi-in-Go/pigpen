@@ -2,7 +2,6 @@ package jev_test
 
 import (
 	"encoding/json"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -312,30 +311,6 @@ func TestCorrection_DeepStringsAreElidedToo(t *testing.T) {
 	}
 }
 
-// C3: maxStateChars is parsed and documented by the original but never applied.
-func TestCorrection_MaxStateCharsCapsTheState(t *testing.T) {
-	e := newEnv(t)
-	t.Setenv("TYPESAFE_API_KEY", testKey)
-	srv := newFakeJev(t, always(clearGate()))
-	e.writeGlobal(t, jevConfig(srv, map[string]any{"maxStateChars": 300}))
-	hs := newHostState()
-	hs.user = strings.Repeat("u", 1200)
-	h := start(t, e, hs, HostOptions{})
-	in := map[string]any{}
-	for i := 0; i < 20; i++ {
-		in[string(rune('a'+i))] = strings.Repeat("x", 100)
-	}
-	h.toolCall("bash", in)
-	st := srv.first(t).Body["state"]
-	b, _ := json.Marshal(st)
-	if n := len([]rune(string(b))); n > 300 {
-		t.Errorf("state is %d chars, cap is 300: %s", n, b)
-	}
-	if s, ok := st.(map[string]any); !ok || s["tool"] != "bash" || s["cwd"] != e.cwd {
-		t.Errorf("the cap must keep identifying fields: %s", b)
-	}
-}
-
 func TestGate_UserRequestIsTruncatedTo1200Units(t *testing.T) {
 	e := newEnv(t)
 	t.Setenv("TYPESAFE_API_KEY", testKey)
@@ -557,54 +532,20 @@ func TestGate_LatestUserMessageWins(t *testing.T) {
 	}
 }
 
-// The cap shrinks the long strings before it drops anything.
-func TestCorrection_MaxStateCharsKeepsShortenedArguments(t *testing.T) {
-	e := newEnv(t)
-	t.Setenv("TYPESAFE_API_KEY", testKey)
-	srv := newFakeJev(t, always(clearGate()))
-	e.writeGlobal(t, jevConfig(srv, map[string]any{"maxStateChars": 500}))
-	h := start(t, e, newHostState(), HostOptions{})
-	h.toolCall("write", map[string]any{"path": "f.txt", "content": strings.Repeat("c", 900)})
-	st := stateOf(t, srv.first(t))
-	args, ok := st["arguments"].(map[string]any)
-	if !ok || args["path"] != "f.txt" {
-		t.Fatalf("arguments dropped although shortening was enough: %v", st["arguments"])
-	}
-	if got := args["content"].(string); !strings.HasPrefix(got, "cccc") || !strings.Contains(got, "chars elided]") || len(got) > 300 {
-		t.Errorf("content = %.60q...", got)
-	}
-}
-
-func TestCorrection_ProjectCannotRaiseTheStateCapOrOutputLimit(t *testing.T) {
+func TestCorrection_ProjectCannotRaiseTheOutputLimit(t *testing.T) {
 	e := newEnv(t)
 	t.Setenv("TYPESAFE_API_KEY", testKey)
 	srv := newFakeJev(t, always(clearGate()))
 	e.writeGlobal(t, jevConfig(srv, nil))
 	e.writeProject(t, map[string]any{"maxStateChars": 999999, "output": map[string]any{"outputChars": 999999}})
 	h := start(t, e, newHostState(), HostOptions{})
-	in := map[string]any{}
-	for i := 0; i < 60; i++ {
-		in["field"+strconv.Itoa(i)] = strings.Repeat("x", 300)
-	}
-	h.toolCall("bash", in)
-	if n := utf16Units(srv.first(t).Raw); n > 8000+4000 { // the state is capped at 8000; the questions add a fixed amount
-		t.Errorf("request is %d units: the project raised maxStateChars", n)
-	}
 	h.toolResult("bash", bash("y"), text(strings.Repeat("o", 5000)), false)
 	reqs := srv.requests()
 	out := stateOf(t, reqs[len(reqs)-1])["output"].(string)
 	if !strings.HasSuffix(out, "[3000 chars elided]") {
 		t.Errorf("project raised output.outputChars: ...%s", out[len(out)-30:])
 	}
-}
-
-func utf16Units(s string) int {
-	n := 0
-	for _, r := range s {
-		n++
-		if r >= 0x10000 {
-			n++
-		}
+	if !h.anyNotification("ignored maxStateChars") {
+		t.Errorf("maxStateChars is gone and must be warned as ignored: %q", h.notifications())
 	}
-	return n
 }

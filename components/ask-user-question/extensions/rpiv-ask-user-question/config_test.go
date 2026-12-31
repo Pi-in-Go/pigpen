@@ -140,3 +140,41 @@ func TestValidateGuidanceFields(t *testing.T) {
 	eq(t, validateGuidanceFields(map[string]any{"promptSnippet": "", "promptGuidelines": []any{"a", ""}, "description": 5.0}), guidanceFields{}, "invalid")
 	eq(t, validateGuidanceFields(map[string]any{"promptGuidelines": []any{}}), guidanceFields{}, "empty list")
 }
+
+func TestResolveNotesKey(t *testing.T) {
+	tw(t, fConfig, "defaults to n", func(t *testing.T) {
+		configHome(t)
+		eq(t, defaultNotesKey, "n", "constant")
+		eq(t, resolveNotesKey(), "n", "no file")
+		w := configHome(t)
+		w(`{"notesKey":"  "}`)
+		eq(t, resolveNotesKey(), "n", "blank")
+	})
+	tw(t, fConfig, "keeps a single character of any script as typed", func(t *testing.T) {
+		w := configHome(t)
+		for in, want := range map[string]string{"т": "т", " ñ ": "ñ", "N": "N"} {
+			w(`{"notesKey":"` + in + `"}`)
+			eq(t, resolveNotesKey(), want, in)
+		}
+	})
+	tw(t, fConfig, "normalizes a modifier spec", func(t *testing.T) {
+		w := configHome(t)
+		w(`{"notesKey":"Ctrl+N"}`)
+		eq(t, resolveNotesKey(), "ctrl+n", "spec")
+		w(`{"notesKey":"alt+o"}`)
+		eq(t, resolveNotesKey(), "alt+o", "alt")
+	})
+	tw(t, fConfig, "falls back to n for malformed specs and keys the dialog navigates with", func(t *testing.T) {
+		w := configHome(t)
+		for _, in := range []string{"ctr+n", "тт", "space", "Enter", "tab", "escape", "up", "left"} {
+			w(`{"notesKey":"` + in + `"}`)
+			eq(t, resolveNotesKey(), "n", in)
+		}
+	})
+}
+
+func TestFormatNotesKeyForDisplay(t *testing.T) {
+	eq(t, formatNotesKeyForDisplay("n"), "n", "n")
+	eq(t, formatNotesKeyForDisplay("т"), "т", "non-latin")
+	eq(t, formatNotesKeyForDisplay("ctrl+n"), "Ctrl+N", "spec")
+}

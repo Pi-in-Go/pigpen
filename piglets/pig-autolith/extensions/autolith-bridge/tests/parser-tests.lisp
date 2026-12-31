@@ -83,13 +83,26 @@ line 2\")))" 0))))
 ;; Autolith version parsing and CLI style selection (top-level >= 0.67.47 vs legacy localgroup < 0.67.47)
 (check "parse-autolith-version parses clingon output" (equal (parse-autolith-version (format nil "autolith version 0.67.66~%")) '(0 67 66)))
 (check "parse-autolith-version parses dev suffix" (equal (parse-autolith-version "autolith version 0.67.47-dev.2") '(0 67 47)))
+(check "parse-autolith-version parses v0.85.0" (equal (parse-autolith-version (format nil "autolith version 0.85.0~%")) '(0 85 0)))
 (check "parse-autolith-version returns nil on empty" (null (parse-autolith-version "")))
 (check "cli-style-for-version: 0.67.24 -> :localgroup" (eq (cli-style-for-version "autolith version 0.67.24") :localgroup))
 (check "cli-style-for-version: 0.67.46 -> :localgroup" (eq (cli-style-for-version "autolith version 0.67.46") :localgroup))
 (check "cli-style-for-version: 0.67.47 -> :top-level" (eq (cli-style-for-version "autolith version 0.67.47") :top-level))
 (check "cli-style-for-version: 0.67.66 -> :top-level" (eq (cli-style-for-version "autolith version 0.67.66") :top-level))
 (check "cli-style-for-version: 0.68.0 -> :top-level" (eq (cli-style-for-version "autolith version 0.68.0") :top-level))
+(check "cli-style-for-version: 0.85.0 -> :top-level" (eq (cli-style-for-version "autolith version 0.85.0") :top-level))
 (check "cli-style-for-version: unparseable defaults to :top-level" (eq (cli-style-for-version "unknown") :top-level))
+
+;; Job mode selection: run-job exists only before 0.68.0; 0.68.0+ (including v0.85.0) uses the scripted primary session
+(check "job-mode-for-version: 0.67.24 -> :run-job" (eq (job-mode-for-version "autolith version 0.67.24") :run-job))
+(check "job-mode-for-version: 0.67.47 -> :run-job" (eq (job-mode-for-version "autolith version 0.67.47") :run-job))
+(check "job-mode-for-version: 0.67.66 -> :run-job" (eq (job-mode-for-version (format nil "autolith version 0.67.66~%")) :run-job))
+(check "job-mode-for-version: 0.68.0 -> :scripted" (eq (job-mode-for-version "autolith version 0.68.0") :scripted))
+(check "job-mode-for-version: 0.77.0 -> :scripted" (eq (job-mode-for-version "autolith version 0.77.0") :scripted))
+(check "job-mode-for-version: 0.85.0 -> :scripted" (eq (job-mode-for-version (format nil "autolith version 0.85.0~%")) :scripted))
+(check "job-mode-for-version: dev suffix 0.85.0 -> :scripted" (eq (job-mode-for-version "autolith version 0.85.0-dev.1") :scripted))
+(check "job-mode-for-version: unknown/unparseable -> :scripted" (and (eq (job-mode-for-version "unknown") :scripted)
+                                                                      (eq (job-mode-for-version "") :scripted)))
 
 ;; CLI argv builders for both forms, including -- before free-text prompts starting with - or --
 (check "run-job-args" (equal (run-job-args "sandbox" "/tmp/j.sexp" "/tmp/r.sexp")
@@ -122,13 +135,133 @@ line 2\")))" 0))))
          (check "an answered probe selects the style" (eq (autolith-cli-style nil) :localgroup))
          (check "an answered probe is cached" (and (eq (autolith-cli-style nil) :localgroup) (= calls 2))))
     (setf (fdefinition 'pig:ctx-exec) real (symbol-value '*autolith-cli-style*) nil)))
+
+;; job-mode probe cache: failed probe assumes :scripted and is not cached; answered probes are cached
+(let ((real (fdefinition 'pig:ctx-exec)) (calls 0))
+  (unwind-protect
+       (progn
+         (setf *autolith-job-mode* nil)
+         (setf (fdefinition 'pig:ctx-exec) (lambda (&rest args) (declare (ignore args)) (incf calls) (pig::make-exec-result "" "not found" 127 nil nil)))
+         (check "job-mode: a failed probe assumes :scripted" (eq (autolith-job-mode nil) :scripted))
+         (check "job-mode: a failed probe is not cached" (null *autolith-job-mode*))
+         (setf (fdefinition 'pig:ctx-exec) (lambda (&rest args) (declare (ignore args)) (incf calls) (pig::make-exec-result (format nil "autolith version 0.85.0~%") "" 0 nil nil)))
+         (check "job-mode: 0.85.0 selects :scripted" (eq (autolith-job-mode nil) :scripted))
+         (check "job-mode: an answered probe is cached" (and (eq (autolith-job-mode nil) :scripted) (= calls 2)))
+         (setf *autolith-job-mode* nil)
+         (setf (fdefinition 'pig:ctx-exec) (lambda (&rest args) (declare (ignore args)) (incf calls) (pig::make-exec-result (format nil "autolith version 0.67.66~%") "" 0 nil nil)))
+         (check "job-mode: 0.67.66 selects :run-job" (eq (autolith-job-mode nil) :run-job)))
+    (setf (fdefinition 'pig:ctx-exec) real (symbol-value '*autolith-job-mode*) nil)))
+
 (check "scripted-session-args without model" (equal (scripted-session-args nil) '("--permissions" "auto")))
 (check "scripted-session-args with model" (equal (scripted-session-args "stub/stub-1") '("--permissions" "auto" "--model" "stub/stub-1")))
+(check "scripted-session-args sandbox without model" (equal (scripted-session-args nil "sandbox") '("--permissions" "sandbox")))
+(check "scripted-session-args sandbox with model" (equal (scripted-session-args "stub/stub-1" "sandbox") '("--permissions" "sandbox" "--model" "stub/stub-1")))
+(check "scripted-session-args explicit auto with model" (equal (scripted-session-args "stub/stub-1" "auto") '("--permissions" "auto" "--model" "stub/stub-1")))
+(check "scripted-session-args nil permissions defaults to auto" (equal (scripted-session-args nil nil) '("--permissions" "auto")))
 (check "extract-script-answer strips echoed prompt line"
        (equal (extract-script-answer (format nil "~C -- check~%Hello from Autolith~%" (code-char #x203a))) "Hello from Autolith"))
 (check "extract-script-answer keeps tool-marker and answer"
        (equal (extract-script-answer (format nil "~C hi~%* self.redefine~%Done.~%" (code-char #x203a))) (format nil "* self.redefine~%Done.")))
 (check "extract-script-answer returns nil on empty" (null (extract-script-answer "   ")))
+(check "extract-script-answer returns nil on prompt echo only"
+       (null (extract-script-answer (format nil "~C hi~%" (code-char #x203a)))))
+(check "extract-script-answer handles v0.85.0 prompt echo and bullet tool line"
+       (equal (extract-script-answer (format nil "~C fix it~%~C self.redefine~%Done.~%"
+                                             (code-char #x203a) (code-char #x25cf)))
+              (format nil "~C self.redefine~%Done." (code-char #x25cf))))
+(check "extract-script-answer keeps v0.85.0 multi-tool transcript and answer"
+       (equal (extract-script-answer
+               (format nil "~C task~%~C bash~%output 1~%output 2~%~C self.commit~%committed~%Final answer line 1~%line 2~%"
+                       (code-char #x203a) (code-char #x25cf) (code-char #x25cf)))
+              (format nil "~C bash~%output 1~%output 2~%~C self.commit~%committed~%Final answer line 1~%line 2"
+                      (code-char #x25cf) (code-char #x25cf))))
+(check "extract-script-answer handles CRLF v0.85.0 output"
+       (equal (extract-script-answer (format nil "~C hello~C~C~C bash~C~CAnswer~C~C"
+                                             (code-char #x203a) #\Return #\Newline
+                                             (code-char #x25cf) #\Return #\Newline #\Return #\Newline))
+              (format nil "~C bash~C~CAnswer" (code-char #x25cf) #\Return #\Newline)))
+
+;; permissions defaults and the 0.68.0+ / < 0.68.0 job dispatch
+(check "job-permissions defaults to sandbox" (equal (job-permissions nil) "sandbox"))
+(check "job-permissions keeps explicit sandbox" (equal (job-permissions "sandbox") "sandbox"))
+(check "job-permissions keeps explicit auto" (equal (job-permissions "auto") "auto"))
+(check "job-permissions falls back to sandbox on unknown" (equal (job-permissions "full") "sandbox"))
+(let ((real-legacy (fdefinition 'run-autolith-job-legacy))
+      (real-scripted (fdefinition 'run-autolith-job-scripted))
+      (called nil))
+  (unwind-protect
+       (progn
+         (setf (fdefinition 'run-autolith-job-legacy) (lambda (&rest args) (declare (ignore args)) (setf called :legacy) "legacy"))
+         (setf (fdefinition 'run-autolith-job-scripted) (lambda (&rest args) (declare (ignore args)) (setf called :scripted) "scripted"))
+         (setf *autolith-job-mode* :run-job)
+         (check "run-autolith-job dispatches < 0.68.0 to run-job"
+                (and (equal (run-autolith-job nil "p" nil 10 "sandbox") "legacy") (eq called :legacy)))
+         (setf *autolith-job-mode* :scripted)
+         (check "run-autolith-job dispatches >= 0.68.0 to scripted"
+                (and (equal (run-autolith-job nil "p" nil 10 "sandbox") "scripted") (eq called :scripted))))
+    (setf (fdefinition 'run-autolith-job-legacy) real-legacy
+          (fdefinition 'run-autolith-job-scripted) real-scripted
+          (symbol-value '*autolith-job-mode*) nil)))
+
+;; scripted job runner on v0.85.0 stdout: sandbox by default, bridge-side timeout, ignored role note
+(let ((real-exec (fdefinition 'pig:ctx-exec))
+      (real-widget (fdefinition 'pig:ctx-set-widget))
+      (real-status (fdefinition 'pig:ctx-set-status))
+      (real-cancelled (fdefinition 'pig:ctx-cancelled-p))
+      (seen-args nil) (seen-timeout nil) (seen-prompt nil) (killed nil))
+  (unwind-protect
+       (progn
+         (setf *autolith-job-mode* :scripted)
+         (setf (fdefinition 'pig:ctx-set-widget) (lambda (&rest args) (declare (ignore args)) nil))
+         (setf (fdefinition 'pig:ctx-set-status) (lambda (&rest args) (declare (ignore args)) nil))
+         (setf (fdefinition 'pig:ctx-cancelled-p) (lambda (&rest args) (declare (ignore args)) nil))
+         (setf (fdefinition 'pig:ctx-exec)
+               (lambda (ctx cmd &key args timeout &allow-other-keys)
+                 (declare (ignore ctx))
+                 (cond ((equal cmd "mktemp")
+                        (let ((dir (string-right-trim '(#\Newline #\Return)
+                                                      (with-output-to-string (out)
+                                                        (sb-ext:run-program "mktemp" '("-d" "-t" "autolith-bridge-test.XXXXXX")
+                                                                            :search t :output out :error nil)))))
+                          (pig::make-exec-result (format nil "~A~%" dir) "" 0 nil nil)))
+                       ((equal cmd "bash")
+                        (setf seen-args args seen-timeout timeout
+                              seen-prompt (slurp (fourth args)))
+                        (if killed
+                            (pig::make-exec-result "" "" 143 t nil)
+                            (pig::make-exec-result
+                             (format nil "~C do it~%~C bash~%ran~%Answer line~%"
+                                     (code-char #x203a) (code-char #x25cf))
+                             "" 0 nil nil)))
+                       (t (pig::make-exec-result "" "" 0 nil nil)))))
+         (let ((res (run-autolith-job nil "do it" "reviewer" 7 "sandbox")))
+           (check "scripted job succeeds with v0.85.0 output"
+                  (and (not (gethash "is_error" res))
+                       (search "Answer line" (gethash "content" res))
+                       (search (string (code-char #x25cf)) (gethash "content" res))))
+           (check "scripted job passes sandbox permissions and no run-job"
+                  (and (equal (subseq seen-args (- (length seen-args) 2)) '("--permissions" "sandbox"))
+                       (not (member "run-job" seen-args :test #'equal))))
+           (check "scripted job writes the prompt to the stdin file" (equal seen-prompt (format nil "do it~%")))
+           (check "scripted job enforces the bridge-side timeout in ms" (= seen-timeout 7000))
+           (check "scripted job notes an ignored role in output and metadata"
+                  (let ((details (gethash "details" res)))
+                    (and (equal (gethash "mode" details) "scripted")
+                         (search "role \"reviewer\" was ignored" (gethash "content" res))
+                         (search "reviewer" (gethash "note" details))))))
+         (setf killed t)
+         (let ((res (run-autolith-job nil "slow job" nil 5 nil)))
+           (check "scripted job killed at the bridge timeout reports timed-out"
+                  (and (eq (gethash "is_error" res) t)
+                       (search "did not finish within 5 seconds" (gethash "content" res))))
+           (check "scripted job defaults permissions to sandbox when omitted"
+                  (and (member "--permissions" seen-args :test #'equal)
+                       (member "sandbox" seen-args :test #'equal)))))
+    (setf (fdefinition 'pig:ctx-exec) real-exec
+          (fdefinition 'pig:ctx-set-widget) real-widget
+          (fdefinition 'pig:ctx-set-status) real-status
+          (fdefinition 'pig:ctx-cancelled-p) real-cancelled
+          (symbol-value '*autolith-job-mode*) nil)))
 
 ;; P1: watcher thread catches host-call-cancelled and arbitrary errors from show/update without dying
 (let ((real-widget (fdefinition 'pig:ctx-set-widget))

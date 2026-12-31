@@ -60,7 +60,7 @@ func TestOutput_FailureClassAdviceTable(t *testing.T) {
 			if none {
 				t.Fatal("no advice")
 			}
-			want := "[pi-jev] Jev read this as a " + class + " failure (confidence 1.00): " + line + "."
+			want := "[pi-jev] Jev read this failure as " + class + " (confidence 1.00): " + line + "."
 			if got := lastText(t, patched); got != want {
 				t.Errorf("notice = %q, want %q", got, want)
 			}
@@ -154,6 +154,16 @@ func TestOutput_ArgumentsAreElidedAt400(t *testing.T) {
 	h.toolResult("bash", map[string]any{"command": strings.Repeat("c", 500)}, text("hi"), false)
 	args := stateOf(t, srv.first(t))["arguments"].(map[string]any)
 	if args["command"] != strings.Repeat("c", 400)+"…[100 chars elided]" {
+		t.Errorf("command = %v", args["command"])
+	}
+}
+
+// The output judge elides arguments with the gate's rule (gate.argumentChars).
+func TestOutput_ArgumentsUseGateArgumentChars(t *testing.T) {
+	h, srv := outputHost(t, outBody(0.01, "no_failure", 1), map[string]any{"gate": map[string]any{"argumentChars": 3}})
+	h.toolResult("bash", map[string]any{"command": "abcdefgh"}, text("hi"), false)
+	args := stateOf(t, srv.first(t))["arguments"].(map[string]any)
+	if args["command"] != "abc…[5 chars elided]" {
 		t.Errorf("command = %v", args["command"])
 	}
 }

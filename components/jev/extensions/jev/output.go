@@ -35,27 +35,18 @@ var classAdvice = map[string]string{
 	"user_error":  "the invocation itself was wrong; fix the command",
 }
 
-const outputArgChars = 400
-
-func outputStateJSON(cwd, tool string, input any, output string, isError bool, outputChars, maxState int) []byte {
-	build := func(argChars, outChars int, dropArgs, _ bool) []byte {
-		var b strings.Builder
-		b.WriteString(`{"cwd":`)
-		b.Write(jsonString(cwd))
-		b.WriteString(`,"tool":`)
-		b.Write(jsonString(tool))
-		fmt.Fprintf(&b, `,"is_error":%t,"arguments":`, isError)
-		if dropArgs {
-			b.Write(jsonString("…[elided to fit maxStateChars]"))
-		} else {
-			b.Write(jsonValue(summarize(input, argChars, 0)))
-		}
-		b.WriteString(`,"output":`)
-		b.Write(jsonString(elide(output, outChars)))
-		b.WriteByte('}')
-		return []byte(b.String())
-	}
-	return fitState(maxState, outputArgChars, outputChars, build)
+func outputStateJSON(cwd, tool string, input any, output string, isError bool, outputChars, argumentChars int) []byte {
+	var b strings.Builder
+	b.WriteString(`{"cwd":`)
+	b.Write(jsonString(cwd))
+	b.WriteString(`,"tool":`)
+	b.Write(jsonString(tool))
+	fmt.Fprintf(&b, `,"is_error":%t,"arguments":`, isError)
+	b.Write(jsonValue(summarize(input, argumentChars, 0)))
+	b.WriteString(`,"output":`)
+	b.Write(jsonString(elide(output, outputChars)))
+	b.WriteByte('}')
+	return []byte(b.String())
 }
 
 type outputVerdict struct {
@@ -83,7 +74,7 @@ func evaluateOutput(r *response, c config) outputVerdict {
 		if v.HasClass {
 			conf = toFixed2(v.ClassConfidence)
 		}
-		v.Notice = fmt.Sprintf("Jev read this as a %s failure (confidence %s): %s.", v.FailureClass, conf, classAdvice[v.FailureClass])
+		v.Notice = fmt.Sprintf("Jev read this failure as %s (confidence %s): %s.", v.FailureClass, conf, classAdvice[v.FailureClass])
 	}
 	return v
 }

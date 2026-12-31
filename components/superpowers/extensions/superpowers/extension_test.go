@@ -2,13 +2,15 @@ package superpowers
 
 import (
 	"encoding/json"
-	"path/filepath"
+	"fmt"
+	"math"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
-// The twins of upstream's tests/pi/test-pi-extension.mjs (obra/superpowers v6.4.2). Each carries the
+// The twins of upstream's tests/pi/test-pi-extension.mjs (obra/superpowers v7.1.0). Each carries the
 // upstream title unchanged; the first file argument is the upstream test file.
 
 // contextReply is what the host receives from a context handler: the message list and whether it is the
@@ -65,9 +67,12 @@ func TestUpstreamTwins(t *testing.T) {
 	tskip(t, "test-pi-extension", "package.json declares a pi package with skills and extension resources",
 		"asserts upstream's own package.json (name, keywords, pi.skills, pi.extensions); this Package's manifest lists its 15 renamed Skills and extensions/superpowers, and npm run check and pig package validate verify them")
 
-	tw(t, "test-pi-extension", "extension registers lifecycle hooks without pre-compaction injection", func(t *testing.T) {
+	tw(t, "test-pi-extension", "extension leaves package skill discovery to Pi and registers lifecycle hooks", func(t *testing.T) {
 		h := startExt(t)
-		for _, event := range []string{"resources_discover", "session_start", "session_compact", "context", "agent_end"} {
+		if h.Registered("resources_discover") {
+			t.Error("the extension must not bypass package skill filters")
+		}
+		for _, event := range []string{"session_start", "session_compact", "context"} {
 			if !h.Registered(event) {
 				t.Errorf("missing %s handler", event)
 			}
@@ -75,29 +80,18 @@ func TestUpstreamTwins(t *testing.T) {
 		if h.Registered("session_before_compact") {
 			t.Error("session_before_compact must not be registered")
 		}
+		if h.Registered("agent_end") {
+			t.Error("agent_end must not be registered")
+		}
 		// One handler per event: upstream's firstHandler asserts exactly one.
-		for _, event := range []string{"resources_discover", "session_start", "session_compact", "context", "agent_end"} {
+		for _, event := range []string{"session_start", "session_compact", "context"} {
 			if n := len(h.allHandlers[event]); n != 1 {
 				t.Errorf("%s: %d handlers, want 1", event, n)
 			}
 		}
 	})
 
-	tw(t, "test-pi-extension", "resources_discover contributes the bundled skills directory", func(t *testing.T) {
-		root := t.TempDir()
-		skills := filepath.Join(root, "skills")
-		h := startWithCommands(t, skillCommands(skills))
-		raw := h.Fire("resources_discover", map[string]any{"cwd": root, "reason": "startup"})
-		var result struct {
-			SkillPaths []string `json:"skillPaths"`
-		}
-		if err := json.Unmarshal(raw, &result); err != nil {
-			t.Fatal(err)
-		}
-		sameJSON(t, result.SkillPaths, []string{skills})
-	})
-
-	tw(t, "test-pi-extension", "startup context injects the bootstrap as one user message until agent_end", func(t *testing.T) {
+	tw(t, "test-pi-extension", "startup context injects the bootstrap as one user message", func(t *testing.T) {
 		h := startExt(t)
 		h.Fire("session_start", map[string]any{"reason": "startup"})
 
@@ -131,10 +125,42 @@ func TestUpstreamTwins(t *testing.T) {
 		if got := fireContext(t, h, already); !got.Unchanged {
 			t.Error("bootstrap should not duplicate when already present")
 		}
+	})
 
-		h.Fire("agent_end", map[string]any{"messages": []any{}})
-		if got := fireContext(t, h, []any{original}); !got.Unchanged {
-			t.Error("startup bootstrap should clear after agent_end")
+	tw(t, "test-pi-extension", "every provider request of every prompt in a session carries the bootstrap", func(t *testing.T) {
+		h := startExt(t)
+		h.Fire("session_start", map[string]any{"reason": "startup"})
+
+		var history []any
+		prompts := []struct {
+			text             string
+			providerRequests int
+		}{
+			{"first prompt", 1},
+			{"second prompt with a tool call", 2},
+			{"third prompt", 1},
+		}
+		for promptIndex, prompt := range prompts {
+			history = append(history, userMessage(prompt.text, promptIndex))
+			h.Fire("agent_start", map[string]any{})
+			for request := 1; request <= prompt.providerRequests; request++ {
+				h.Fire("turn_start", map[string]any{})
+				result := fireContext(t, h, append([]any(nil), history...))
+				label := fmt.Sprintf("prompt %d, provider request %d", promptIndex+1, request)
+				if result.Unchanged {
+					t.Fatalf("%s: bootstrap missing", label)
+				}
+				if len(result.Messages) != len(history)+1 {
+					t.Fatalf("%s: expected exactly one bootstrap message, got %d messages", label, len(result.Messages))
+				}
+				if !strings.Contains(textOf(result.Messages[0]), "You have superpowers") {
+					t.Fatalf("%s: bootstrap not first", label)
+				}
+				history = append(history, map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "text", "text": "ok"}}, "timestamp": promptIndex})
+				h.Fire("turn_end", map[string]any{})
+			}
+			h.Fire("agent_end", map[string]any{"messages": []any{}})
+			h.Fire("agent_settled", map[string]any{})
 		}
 	})
 
@@ -160,33 +186,85 @@ func TestUpstreamTwins(t *testing.T) {
 
 	tskip(t, "test-pi-extension", "pi tools reference documents pi-specific mappings",
 		"reads upstream's skills/using-superpowers/references/pi-tools.md, a Skill file outside this module; the shipped copy is checked byte for byte against the original (plus the recorded renames) by port/adapt.py and the Skill gate")
-}
 
-// skillCommands is what the host lists when the package's Skills are loaded from skillsDir: the shipped
-// using-superpowers Skill and another one, as getCommands returns them.
-func skillCommands(skillsDir string) []any {
-	skill := func(name string) map[string]any {
-		return map[string]any{
-			"name": "skill:" + name, "description": "d", "source": "skill",
-			"sourceInfo": map[string]any{"path": filepath.Join(skillsDir, name, "SKILL.md"), "source": "local", "scope": "project", "origin": "package"},
+	tw(t, "test-pi-extension", "bootstrap message keeps one timestamp per session and refreshes on session_compact and session_start", func(t *testing.T) {
+		h := startExt(t)
+		h.Fire("session_start", map[string]any{"reason": "startup"})
+
+		messages := []any{userMessage("First prompt", 1)}
+		res1 := bootstrapTimestampOf(t, h, messages)
+
+		time.Sleep(15 * time.Millisecond)
+		res2 := bootstrapTimestampOf(t, h, messages)
+		if res2 != res1 {
+			t.Fatal("timestamp must stay stable across requests in one session")
 		}
-	}
-	return []any{
-		map[string]any{"name": "review", "source": "prompt", "sourceInfo": map[string]any{"path": "/p/review.md", "source": "local", "scope": "user", "origin": "top-level"}},
-		skill("pigpen-superpowers-brainstorming"),
-		skill("pigpen-superpowers-using-superpowers"),
-	}
+
+		time.Sleep(15 * time.Millisecond)
+		h.Fire("session_compact", map[string]any{"compactionEntry": map[string]any{}, "fromExtension": false})
+		resAfterCompact := bootstrapTimestampOf(t, h, messages)
+		if !(resAfterCompact > res1) {
+			t.Fatal("timestamp must refresh on session_compact")
+		}
+
+		time.Sleep(15 * time.Millisecond)
+		resAfterCompact2 := bootstrapTimestampOf(t, h, messages)
+		if resAfterCompact2 != resAfterCompact {
+			t.Fatal("post-compact timestamp must stay stable within the compacted session segment")
+		}
+
+		time.Sleep(15 * time.Millisecond)
+		h.Fire("session_start", map[string]any{"reason": "new"})
+		resAfterRestart := bootstrapTimestampOf(t, h, messages)
+		if !(resAfterRestart > resAfterCompact) {
+			t.Fatal("timestamp must refresh on session_start")
+		}
+
+		time.Sleep(15 * time.Millisecond)
+		second := startExt(t)
+		second.Fire("session_start", map[string]any{"reason": "startup"})
+		resSecond := bootstrapTimestampOf(t, second, messages)
+		resFirstCheck := bootstrapTimestampOf(t, h, messages)
+		if resFirstCheck != resAfterRestart {
+			t.Fatal("first extension instance timestamp must remain independent of a second instance")
+		}
+		if !(resSecond > resFirstCheck) {
+			t.Fatal("independent extension instances must maintain independent timestamps")
+		}
+	})
+
+	tw(t, "test-pi-extension", "context before session_start still emits a stable finite numeric timestamp", func(t *testing.T) {
+		h := startExt(t)
+
+		messages := []any{userMessage("Hot-loaded extension prompt", 1)}
+		result := fireContext(t, h, messages)
+		if result.Unchanged || len(result.Messages) == 0 {
+			t.Fatal("bootstrap should inject even before session_start fires")
+		}
+		first, ok := result.Messages[0]["timestamp"].(float64)
+		if !ok || math.IsNaN(first) || math.IsInf(first, 0) {
+			t.Fatalf("timestamp %v is not a finite number", result.Messages[0]["timestamp"])
+		}
+
+		time.Sleep(15 * time.Millisecond)
+		second := bootstrapTimestampOf(t, h, messages)
+		if second != first {
+			t.Fatal("pre-session_start timestamp must stay stable across context calls")
+		}
+	})
 }
 
-// startWithCommands starts the extension on a host whose getCommands answers commands.
-func startWithCommands(t *testing.T, commands []any) *Host {
+func bootstrapTimestampOf(t *testing.T, h *Host, messages []any) float64 {
 	t.Helper()
-	return StartHost(t, Extension(), HostOptions{OnCall: func(method string, _ map[string]any) (map[string]any, string) {
-		if method == "getCommands" {
-			return map[string]any{"commands": commands}, ""
-		}
-		return map[string]any{}, ""
-	}})
+	result := fireContext(t, h, messages)
+	if result.Unchanged || len(result.Messages) == 0 {
+		t.Fatal("bootstrap missing")
+	}
+	ts, ok := result.Messages[0]["timestamp"].(float64)
+	if !ok {
+		t.Fatalf("timestamp %v is not a number", result.Messages[0]["timestamp"])
+	}
+	return ts
 }
 
 var markerRe = regexp.MustCompile(`superpowers:using-superpowers bootstrap for pi`)
@@ -290,25 +368,19 @@ func TestInjectionCycle(t *testing.T) {
 	if got := fireContext(t, h, []any{user}); got.Unchanged || len(got.Messages) != 2 {
 		t.Fatalf("first request: unchanged=%v messages=%d", got.Unchanged, len(got.Messages))
 	}
+	// The bootstrap is injected in every provider request: agent_end does not turn it off.
 	h.Fire("agent_end", nil)
-	if got := fireContext(t, h, []any{user}); !got.Unchanged {
-		t.Fatal("after agent_end the bootstrap must stop")
+	if got := fireContext(t, h, []any{user}); got.Unchanged || len(got.Messages) != 2 {
+		t.Fatal("agent_end must not stop the injection")
 	}
-	// session_start turns it on again, session_compact too.
+	// session_start and session_compact keep it on.
 	h.Fire("session_start", map[string]any{"reason": "new"})
-	if got := fireContext(t, h, []any{user}); got.Unchanged {
-		t.Fatal("session_start must re-enable the injection")
+	if got := fireContext(t, h, []any{user}); got.Unchanged || len(got.Messages) != 2 {
+		t.Fatal("session_start must keep the injection on")
 	}
-	h.Fire("agent_end", nil)
 	h.Fire("session_compact", nil)
-	if got := fireContext(t, h, []any{user}); got.Unchanged {
-		t.Fatal("session_compact must re-enable the injection")
-	}
-	// An agent_end that arrives twice does not break it.
-	h.Fire("agent_end", nil)
-	h.Fire("agent_end", nil)
-	if got := fireContext(t, h, []any{user}); !got.Unchanged {
-		t.Fatal("agent_end twice must stay off")
+	if got := fireContext(t, h, []any{user}); got.Unchanged || len(got.Messages) != 2 {
+		t.Fatal("session_compact must keep the injection on")
 	}
 }
 
@@ -359,78 +431,6 @@ func TestInjectionPlacement(t *testing.T) {
 		carried := userMessage(bootstrapMarker, 1)
 		if got := fireContext(t, h, []any{u, a, carried}); !got.Unchanged {
 			t.Fatal("the bootstrap is already present")
-		}
-	})
-}
-
-func TestSkillsDir(t *testing.T) {
-	discover := func(t *testing.T, h *Host) []string {
-		t.Helper()
-		raw := h.Fire("resources_discover", map[string]any{"reason": "startup"})
-		var result struct {
-			SkillPaths []string `json:"skillPaths"`
-		}
-		if len(raw) > 0 && string(raw) != "null" {
-			if err := json.Unmarshal(raw, &result); err != nil {
-				t.Fatalf("result %s: %v", raw, err)
-			}
-		}
-		return result.SkillPaths
-	}
-	t.Run("the directory above the shipped using-superpowers Skill", func(t *testing.T) {
-		dir := filepath.Join(t.TempDir(), "pkg", "skills")
-		h := startWithCommands(t, skillCommands(dir))
-		sameJSON(t, discover(t, h), []string{dir})
-		var raw map[string]any
-		if err := json.Unmarshal(h.Fire("resources_discover", map[string]any{"reason": "reload"}), &raw); err != nil {
-			t.Fatal(err)
-		}
-		if _, ok := raw["skillPaths"]; !ok {
-			t.Errorf("the result's key is skillPaths, got %v", raw)
-		}
-	})
-	t.Run("nothing when the host does not list the Skill", func(t *testing.T) {
-		commands := skillCommands(t.TempDir())[:2]
-		if got := discover(t, startWithCommands(t, commands)); got != nil {
-			t.Errorf("skillPaths %v, want none", got)
-		}
-	})
-	t.Run("nothing when the host lists no commands", func(t *testing.T) {
-		if got := discover(t, startWithCommands(t, []any{})); got != nil {
-			t.Errorf("skillPaths %v, want none", got)
-		}
-	})
-	t.Run("a command of another source with the Skill's name is not the Skill", func(t *testing.T) {
-		commands := []any{map[string]any{
-			"name": bootstrapSkillName, "source": "prompt",
-			"sourceInfo": map[string]any{"path": "/x/y/z.md", "source": "local", "scope": "user", "origin": "top-level"},
-		}}
-		if got := discover(t, startWithCommands(t, commands)); got != nil {
-			t.Errorf("skillPaths %v, want none", got)
-		}
-	})
-	t.Run("a Skill without a path is not usable", func(t *testing.T) {
-		commands := []any{map[string]any{"name": bootstrapSkillName, "source": "skill", "sourceInfo": map[string]any{"path": "", "source": "local", "scope": "user", "origin": "top-level"}}}
-		if got := discover(t, startWithCommands(t, commands)); got != nil {
-			t.Errorf("skillPaths %v, want none", got)
-		}
-	})
-	t.Run("the host asks for the commands once per discovery", func(t *testing.T) {
-		h := startWithCommands(t, skillCommands(t.TempDir()))
-		discover(t, h)
-		if n := len(h.CallsTo("getCommands")); n != 1 {
-			t.Errorf("getCommands called %d times, want 1", n)
-		}
-	})
-	t.Run("a host error is the handler's error", func(t *testing.T) {
-		h := StartHost(t, Extension(), HostOptions{OnCall: func(method string, _ map[string]any) (map[string]any, string) {
-			if method == "getCommands" {
-				return nil, "no commands yet"
-			}
-			return map[string]any{}, ""
-		}})
-		if _, failure := h.roundTrip(map[string]any{"method": "event", "event": "resources_discover", "handler_id": h.handlers["resources_discover"], "args": json.RawMessage(`{"type":"resources_discover","reason":"startup"}`)}); failure == "" {
-			t.Error("a getCommands error must surface from the handler")
 		}
 	})
 }

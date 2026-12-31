@@ -7,14 +7,15 @@ import (
 )
 
 const (
-	HintPartEnter   = "Enter to select"
-	HintPartNav     = "↑/↓ to navigate"
-	HintPartNewLine = "Shift+Enter for newline"
-	HintPartClear   = "Ctrl+U to clear"
-	HintPartToggle  = "Space to toggle"
-	HintPartNotes   = "n to add notes"
-	HintPartTab     = "Tab to switch questions"
-	HintPartCancel  = "Esc to cancel"
+	HintPartEnter         = "Enter to select"
+	HintPartNav           = "↑/↓ to navigate"
+	HintPartNewLine       = "Shift+Enter for newline"
+	HintPartClear         = "Ctrl+U to clear"
+	HintPartToggle        = "Space to toggle"
+	HintPartNotes         = "n to add notes"
+	HintPartNotesTemplate = KeyPlaceholder + " to add notes"
+	HintPartTab           = "Tab to switch questions"
+	HintPartCancel        = "Esc to cancel"
 )
 
 // KeyPlaceholder templates the collapse/expand hint copy: the shortcut is configurable (collapseKey) and the
@@ -129,6 +130,8 @@ type DialogConfig struct {
 	// CollapseKey is the resolved collapse/expand key spec ("ctrl+]", "alt+o", or "off"). Construction-time
 	// config, NOT canonical state. The footer hint interpolates it and drops the collapse part when "off".
 	CollapseKey string
+	// NotesKey is the resolved notes key; the footer hints name it.
+	NotesKey string
 }
 
 // DialogView is the 7th renderable. SetProps writes the live cell read by the strategy thunk during Render.
@@ -152,6 +155,7 @@ func NewDialogView(config DialogConfig, initialProps DialogProps) *DialogView {
 		IsMulti:              config.IsMulti,
 		GetCurrentBodyHeight: config.GetCurrentBodyHeight,
 		CollapseKey:          config.CollapseKey,
+		NotesKey:             config.NotesKey,
 	})
 	d.maxFooterRowCount = d.questionStrategy.FooterRowCount()
 	if config.IsMulti {

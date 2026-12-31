@@ -3,7 +3,7 @@ name: pigpen-prototype
 description: Build a throwaway prototype to answer a design question. Use when the user wants to sanity-check whether a state model or logic feels right, or explore what a UI should look like.
 ---
 
-Adapted from `skills/engineering/prototype/SKILL.md` of mattpocock/skills at d81f3a1 (MIT).
+Adapted from `skills/engineering/prototype/SKILL.md` of mattpocock/skills at d1478fc (MIT).
 The changes are listed in the Package's CREDITS.md.
 
 # Prototype

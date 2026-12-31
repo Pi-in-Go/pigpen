@@ -5,7 +5,7 @@ extension of **Pi**, https://github.com/earendil-works/pi, by **Mario Zechner**
 (MIT, Copyright (c) 2025 Mario Zechner).
 
 - Original: `packages/coding-agent/examples/extensions/dirty-repo-guard.ts`
-- Release: v0.87.1, commit `f07218c4d4bbc12bef056a7058c3dd49dfe41abe`
+- Release: v1.12.0, commit `145f6b3a1f9239e82e587ad60a17290227ae1b55` (first ported from v0.87.1, commit `f07218c4d4bbc12bef056a7058c3dd49dfe41abe`)
 - The unmodified original is kept at [`port/oracle/dirty-repo-guard.ts`](port/oracle/dirty-repo-guard.ts)
   as the equivalence oracle, with Pi's license at [`port/oracle/LICENSE`](port/oracle/LICENSE).
 

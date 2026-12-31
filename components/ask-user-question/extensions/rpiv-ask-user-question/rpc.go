@@ -12,9 +12,9 @@ import (
 // Canonical-English fallbacks; the dialogs resolve them through the locale bridge each time they open, so the active
 // locale applies.
 const (
-	multiSelectInstructions = `Enter the numbers of all that apply, comma-separated (e.g. "1,3"), or type a custom answer as plain text.`
+	multiSelectInstructions = `Enter the numbers of all that apply, comma-separated (e.g. "1,3"). Add "; custom answer" to include your own text, or type only custom text.`
 	customAnswerTitle       = "Type your answer:"
-	multiSelectPlaceholder  = "1,3"
+	multiSelectPlaceholder  = "1,3; custom answer"
 	maxPreviewChars         = 600
 )
 
@@ -157,9 +157,13 @@ func askMultiSelect(ui dialogUI, q question, qi int, header string) (*questionAn
 	if trimmed == "" {
 		return &questionAnswer{QuestionIndex: qi, Question: q.Question, Kind: "multi", HasSelected: true}, nil
 	}
+	// Selected option numbers and custom text are separated by `;`; custom-only text is allowed.
+	parts := strings.Split(trimmed, ";")
+	selection := jsTrim(parts[0])
+	custom := jsTrim(strings.Join(parts[1:], ";"))
 	var indices []int
 	valid := true
-	for _, tok := range strings.FieldsFunc(trimmed, func(r rune) bool { return r == ',' || isJSSpace(r) }) {
+	for _, tok := range strings.FieldsFunc(selection, func(r rune) bool { return r == ',' || isJSSpace(r) }) {
 		i, ok := -1, false
 		if isIndexToken(tok) {
 			i, ok = parseIndex(tok, len(q.Options))
@@ -170,17 +174,25 @@ func askMultiSelect(ui dialogUI, q question, qi int, header string) (*questionAn
 		}
 		indices = append(indices, i)
 	}
-	if valid {
+	if selection == "" || valid {
 		selected := []string{}
 		for _, i := range indices {
+			if i < 0 {
+				continue
+			}
 			label := q.Options[i].Label
 			if !hasString(selected, label) {
 				selected = append(selected, label)
 			}
 		}
-		return &questionAnswer{QuestionIndex: qi, Question: q.Question, Kind: "multi", Selected: selected, HasSelected: true}, nil
+		var answer *string
+		if custom != "" {
+			answer = &custom
+		}
+		return &questionAnswer{QuestionIndex: qi, Question: q.Question, Kind: "multi", Answer: answer, Selected: selected, HasSelected: true}, nil
 	}
-	return &questionAnswer{QuestionIndex: qi, Question: q.Question, Kind: "custom", Answer: &trimmed}, nil
+	// Preserve unparseable input verbatim as custom text rather than dropping it.
+	return &questionAnswer{QuestionIndex: qi, Question: q.Question, Kind: "multi", Answer: &trimmed, HasSelected: true}, nil
 }
 
 // isIndexToken is /^\d+\.?$/.

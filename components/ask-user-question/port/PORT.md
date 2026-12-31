@@ -2,7 +2,7 @@
 
 | Input | Identity |
 |---|---|
-| Original | `@juicesharp/rpiv-ask-user-question` 2.11.0, `packages/rpiv-ask-user-question` of https://github.com/juicesharp/rpiv-mono, commit `61904e69e1a50e12585bdf15f0310e633a62ba36`, MIT (juicesharp) |
+| Original | `@juicesharp/rpiv-ask-user-question` 2.16.0, `packages/rpiv-ask-user-question` of https://github.com/juicesharp/rpiv-mono, commit `7c669d0837cd08497dc34c53a7a17fdfa1a949ee` (synced from 2.11.0), MIT (juicesharp) |
 | Oracle | Pi commit 1402973a9dbe8c627341e04c9744c54953e285ca (1.3.0+1402973a, built from source: the Pi PiG 0.5.0 targets), Node 24.19.0, with the unmodified package at `port/oracle` (dependency `@juicesharp/rpiv-config` 2.12.0 from npm) |
 | Target | PiG 0.5.0 (tag v0.5.0, 7a5422f66d), go1.27 |
 | Original's tests | 647 cases in 35 files: 621 exact twins and 26 named skips (the skips and their reasons are in the Go test files; `pigeq twins check`) |
@@ -47,7 +47,7 @@ A terminal host whose `ctx.ui.custom` resolves nothing (it cannot render the que
 the original. There `refuseUnported` (`refusal.go`, from the earlier refusal change) fails the call for an option preview beyond 600
 UTF-16 units and for a `collapseKey` other than the default or `off`, the two things the walker cannot carry. The text is
 `@pi-in-go/pigpen-ask-user-question (Go port) does not support <feature> yet. Install the original extension,
-npm:@juicesharp/rpiv-ask-user-question@2.11.0, which runs unchanged in PiG.` The questionnaire carries both, so a host that renders it
+npm:@juicesharp/rpiv-ask-user-question@2.16.0, which runs unchanged in PiG.` The questionnaire carries both, so a host that renders it
 refuses nothing; in `rpc` mode the original runs the same dialog walker, so nothing is refused there. Tests: `refusal_test.go`.
 
 ## Mapping
@@ -174,3 +174,23 @@ rule, and there is no per-call cost.
 8. **Twins check at `655be0b`** exited 1: three `ask-user-question.normalize` cases were MISSING and five execute
    skips shared one reason. Review added the two the slice covers (normalized prompt event, normalized RPC dialog
    lines), a named skip for the TUI render, and a reason per skip. Two skip reasons named Go tests that did not exist.
+
+
+## Sync to 2.16.0 (`7c669d0837cd08497dc34c53a7a17fdfa1a949ee`)
+
+- Partial submits name skipped questions in an `unanswered:` envelope segment and `details.unanswered`; fully
+  answered results stay byte-identical.
+- Double-encoded `questions` / item / `options` arguments are decoded via `PrepareArguments`; the transcript
+  receipt decodes recorded arguments the same way for replay, and every receipt line is clipped to the terminal
+  width (with `…`).
+- Multi-select submits checked labels and typed text together (`kind: "multi"`, `selected` + `answer`), in the TUI
+  and in the RPC walker (`1,3; custom answer`); a custom confirm on a multi-select tab becomes `kind: "multi"`.
+- Saved notes display as `Note for this answer: …` on the question tab and the Submit review.
+- Inbound `rpiv:ask-user:answer` (targeted by `toolCallId`, strict all-or-nothing) answers or cancels an open TUI
+  questionnaire and always gets one verdict on `rpiv:ask-user:answer-result`; prompt and blocked payloads carry
+  `toolCallId`.
+- Digit keys `1`-`9` pick a single-select row, toggle a multi-select row, or focus `Type something.`; `notesKey`
+  (default `n`, any single character or key spec) opens notes, with hints naming the configured key.
+- `herdr:blocked` is emitted alongside `rpiv:ask-user:blocked`. Locale tables updated from 2.16.0.
+- Transcript receipt renderer ported from `view/transcript.ts` (call line, single/multi receipt, expanded details,
+  errors and declined state), with width clipping for every line.

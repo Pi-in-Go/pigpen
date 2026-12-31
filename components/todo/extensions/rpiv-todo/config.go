@@ -89,11 +89,16 @@ func loadConfig() todoConfig {
 	return todoConfig{Guidance: m["guidance"], MaxWidgetLines: m["maxWidgetLines"], CollapseKey: m["collapseKey"]}
 }
 
-// getMaxWidgetLines is the content-row budget of the overlay: a non-number or a value below the floor of 3
-// falls back to the default; there is no ceiling.
+// getMaxWidgetLines is the content-row budget of the overlay: 0 turns the overlay off; a non-number or any
+// other value below the floor of 3 falls back to the default; there is no ceiling.
 func getMaxWidgetLines() int {
-	if n, ok := loadConfig().MaxWidgetLines.(float64); ok && n >= 3 {
-		return int(n)
+	if n, ok := loadConfig().MaxWidgetLines.(float64); ok {
+		if n == 0 {
+			return 0
+		}
+		if n >= 3 {
+			return int(n)
+		}
 	}
 	return defaultMaxWidgetLines
 }
@@ -191,7 +196,7 @@ const maxSupportedWidgetLines = 12
 // it silently. It reads the config fresh, like getMaxWidgetLines.
 func refuseUnportedConfig() error {
 	if n, ok := loadConfig().MaxWidgetLines.(float64); ok && n > maxSupportedWidgetLines {
-		return fmt.Errorf("@pi-in-go/pigpen-todo (Go port) does not support maxWidgetLines above %d yet. Install the original extension, npm:@juicesharp/rpiv-todo@2.11.0, which runs unchanged in PiG.", maxSupportedWidgetLines)
+		return fmt.Errorf("@pi-in-go/pigpen-todo (Go port) does not support maxWidgetLines above %d yet. Install the original extension, npm:@juicesharp/rpiv-todo@2.16.0, which runs unchanged in PiG.", maxSupportedWidgetLines)
 	}
 	return nil
 }

@@ -39,15 +39,18 @@ func customEntry(mode string) obj {
 func TestHelpers(t *testing.T) {
 	const f = "helpers"
 	tw(t, f, "parsePonytailCommand falls back to full when invoked bare and default is off", func(t *testing.T) {
-		eq(t, parsePonytailCommand("", "off"), command{Type: "set-mode", Mode: "full"})
+		eq(t, parsePonytailCommand("", "off", ""), command{Type: "set-mode", Mode: "full"})
+		// #639: when ponytail is already on, a bare command reports instead of resetting the level.
+		eq(t, parsePonytailCommand("", "full", "ultra"), command{Type: "status"})
+		eq(t, parsePonytailCommand("", "full", "off"), command{Type: "set-mode", Mode: "full"})
 	})
 	tw(t, f, "parsePonytailCommand parses modes, status, and default subcommand", func(t *testing.T) {
-		eq(t, parsePonytailCommand("ultra", "full"), command{Type: "set-mode", Mode: "ultra"})
-		eq(t, parsePonytailCommand("status", "full"), command{Type: "status"})
-		eq(t, parsePonytailCommand("default lite", "full"), command{Type: "set-default", Mode: "lite"})
+		eq(t, parsePonytailCommand("ultra", "full", ""), command{Type: "set-mode", Mode: "ultra"})
+		eq(t, parsePonytailCommand("status", "full", ""), command{Type: "status"})
+		eq(t, parsePonytailCommand("default lite", "full", ""), command{Type: "set-default", Mode: "lite"})
 	})
 	tw(t, f, "parsePonytailCommand rejects review as a default (session-only mode, #377)", func(t *testing.T) {
-		eq(t, parsePonytailCommand("default review", "full"), command{Type: "invalid", Reason: "invalid-default-mode"})
+		eq(t, parsePonytailCommand("default review", "full", ""), command{Type: "invalid", Reason: "invalid-default-mode"})
 	})
 	tw(t, f, "resolveSessionMode still honors review as a session mode (not a default)", func(t *testing.T) {
 		eq(t, resolveSessionMode([]obj{customEntry("review")}, "full"), "review")
@@ -73,6 +76,16 @@ func TestHelpers(t *testing.T) {
 		var got obj
 		json.Unmarshal(data, &got)
 		eq(t, got, obj{"defaultMode": "ultra"})
+	})
+	tw(t, f, "readDefaultMode trims and normalizes whitespace in env and config values", func(t *testing.T) {
+		dir := configHome(t)
+		writeConfig(t, dir, `{"defaultMode":"\tultra\n"}`)
+		setEnv(t, "PONYTAIL_DEFAULT_MODE", "  FULL  ")
+		eq(t, getDefaultMode(), "full")
+		setEnv(t, "PONYTAIL_DEFAULT_MODE", "\n lite \r\n")
+		eq(t, getDefaultMode(), "lite")
+		unsetEnv(t, "PONYTAIL_DEFAULT_MODE")
+		eq(t, getDefaultMode(), "ultra")
 	})
 	tw(t, f, "readQuietStartup resolves env var, config file, and default in that order", func(t *testing.T) {
 		dir := configHome(t)
@@ -105,11 +118,11 @@ func TestHelpers(t *testing.T) {
 	})
 	tw(t, f, "filterSkillBodyForMode keeps rule bullets that contain a colon", func(t *testing.T) {
 		got := filterSkillBodyForMode(string(skillBody), "full")
-		for _, yes := range []string{"No unrequested abstractions", "Mark deliberate simplifications that cut a real corner", "`ponytail:` comment naming the ceiling and upgrade path", "full: \"`@lru_cache"} {
+		for _, yes := range []string{"Bug fix: before you edit, grep every caller", "Never cut: validation at trust boundaries", "code comment in this form: `shortcut: <the limit>, <when to upgrade>`", "| **full** |"} {
 			eq(t, strings.Contains(got, yes), true)
 		}
-		eq(t, strings.Contains(got, "lite: \"Done"), false)
-		eq(t, strings.Contains(got, "ultra: \"No cache"), false)
+		eq(t, strings.Contains(got, "| **lite** |"), false)
+		eq(t, strings.Contains(got, "| **ultra** |"), false)
 	})
 }
 

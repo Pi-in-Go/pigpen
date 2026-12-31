@@ -1,6 +1,9 @@
 package ui
 
-import tui "github.com/MichaelKinsy/pigpen/components/pitui"
+import (
+	tui "github.com/MichaelKinsy/pigpen/components/pitui"
+	"github.com/MichaelKinsy/pigpen/components/pitui/jsstring"
+)
 
 // Keystroke dispatcher. upstream: state/key-router.ts.
 
@@ -17,8 +20,20 @@ const (
 	keybindExternalEditor = "app.editor.external"
 
 	notesActivateKey = "n"
-	spaceKey         = " "
 )
+
+// matchesNotesKey is the notes shortcut: a single character matches as typed (any script); anything else
+// matches as a pi-tui key spec. A missing key falls back to n. upstream: key-router.ts matchesNotesKey.
+func matchesNotesKey(data, notesKey string) bool {
+	key := notesKey
+	if key == "" {
+		key = notesActivateKey
+	}
+	if len([]rune(key)) == 1 {
+		return data == key
+	}
+	return tui.MatchesKey(data, key)
+}
 
 // Action kinds. upstream: QuestionnaireAction union.
 const (
@@ -54,6 +69,7 @@ type QuestionnaireAction struct {
 	AutoAdvanceTab *int
 	Index          int
 	Selected       []string
+	MultiAnswer    *string
 	Data           string
 }
 
@@ -147,6 +163,20 @@ func buildMultiSelected(state QuestionnaireState, runtime QuestionnaireRuntime) 
 	return out
 }
 
+func buildMultiConfirmAction(state QuestionnaireState, runtime QuestionnaireRuntime) QuestionnaireAction {
+	var answer *string
+	if jsstring.Trim(runtime.InputBuffer) != "" {
+		v := runtime.InputBuffer
+		answer = &v
+	}
+	return QuestionnaireAction{
+		Kind:           ActionMultiConfirm,
+		Selected:       buildMultiSelected(state, runtime),
+		MultiAnswer:    answer,
+		AutoAdvanceTab: computeAutoAdvanceTab(state, runtime),
+	}
+}
+
 func tabSwitchAction(data string, state QuestionnaireState, runtime QuestionnaireRuntime) (QuestionnaireAction, bool) {
 	if !runtime.IsMulti {
 		return QuestionnaireAction{}, false
@@ -196,6 +226,9 @@ func routeInputMode(kb tui.Keybindings, data string, state QuestionnaireState, r
 		return QuestionnaireAction{Kind: ActionIgnore}
 	}
 	if isConfirm(kb, data) {
+		if q, ok := questionAt(runtime, state.CurrentTab); ok && q.MultiSelect {
+			return buildMultiConfirmAction(state, runtime)
+		}
 		answer, ok := buildSingleSelectAnswer(state, runtime)
 		if !ok {
 			return QuestionnaireAction{Kind: ActionIgnore}
@@ -251,8 +284,8 @@ func routeSubmitTab(kb tui.Keybindings, data string, state QuestionnaireState, r
 		}
 		return QuestionnaireAction{Kind: ActionSubmit}
 	}
-	// Global note (#182): `n` on the Submit tab opens the notes editor for the whole questionnaire.
-	if data == notesActivateKey {
+	// Global note (#182): the notes key on the Submit tab opens the notes editor for the whole questionnaire.
+	if matchesNotesKey(data, runtime.NotesKey) {
 		return QuestionnaireAction{Kind: ActionNotesEnter}
 	}
 	return QuestionnaireAction{Kind: ActionIgnore}
@@ -268,7 +301,7 @@ func routeMultiSelectTab(kb tui.Keybindings, data string, state QuestionnaireSta
 	activatesInput := focusedMeta != nil && focusedMeta.ActivatesInputMode
 	autoSubmits := focusedMeta != nil && focusedMeta.AutoSubmitsInMulti
 	// Space toggles the focused row's checkbox, suppressed on Next and on the inline-input row.
-	if data == spaceKey {
+	if data == " " {
 		if blocksToggle || activatesInput {
 			return QuestionnaireAction{Kind: ActionIgnore}
 		}
@@ -281,16 +314,44 @@ func routeMultiSelectTab(kb tui.Keybindings, data string, state QuestionnaireSta
 		if !autoSubmits {
 			return QuestionnaireAction{Kind: ActionToggle, Index: state.OptionIndex}
 		}
-		return QuestionnaireAction{
-			Kind:           ActionMultiConfirm,
-			Selected:       buildMultiSelected(state, runtime),
-			AutoAdvanceTab: computeAutoAdvanceTab(state, runtime),
-		}
+		return buildMultiConfirmAction(state, runtime)
 	}
 	if kb.Matches(data, keybindCancel) {
 		return QuestionnaireAction{Kind: ActionCancel}
 	}
+	// A digit toggles its row; the Type something. row's digit focuses it instead.
+	if row, ok := digitRow(data, runtime); ok {
+		if row.activatesInputMode {
+			return QuestionnaireAction{Kind: ActionNav, NextIndex: row.index, InputValue: runtime.InputBuffer}
+		}
+		return QuestionnaireAction{Kind: ActionToggle, Index: row.index}
+	}
 	return QuestionnaireAction{Kind: ActionIgnore}
+}
+
+type digitRowMatch struct {
+	index              int
+	activatesInputMode bool
+}
+
+// digitRow is the row a digit hotkey names: 1-9 follow the list's numbering; the unnumbered Next row has no
+// digit, and a pasted multi-digit string matches none. upstream: key-router.ts digitRow.
+func digitRow(data string, runtime QuestionnaireRuntime) (digitRowMatch, bool) {
+	index := -1
+	for i, digit := range []string{"1", "2", "3", "4", "5", "6", "7", "8", "9"} {
+		if tui.MatchesKey(data, digit) {
+			index = i
+			break
+		}
+	}
+	if index < 0 || index >= len(runtime.Items) {
+		return digitRowMatch{}, false
+	}
+	meta, ok := RowIntentMetaTable[runtime.Items[index].Kind]
+	if !ok || !meta.Numbered {
+		return digitRowMatch{}, false
+	}
+	return digitRowMatch{index: index, activatesInputMode: meta.ActivatesInputMode}, true
 }
 
 func routeSingleSelectTab(kb tui.Keybindings, data string, state QuestionnaireState, runtime QuestionnaireRuntime) QuestionnaireAction {
@@ -303,6 +364,22 @@ func routeSingleSelectTab(kb tui.Keybindings, data string, state QuestionnaireSt
 	}
 	if kb.Matches(data, keybindCancel) {
 		return QuestionnaireAction{Kind: ActionCancel}
+	}
+	// A digit answers with its row, as Enter on it would; the Type something. row's digit focuses it instead.
+	if row, ok := digitRow(data, runtime); ok {
+		if row.activatesInputMode {
+			return QuestionnaireAction{Kind: ActionNav, NextIndex: row.index, InputValue: runtime.InputBuffer}
+		}
+		item := runtime.Items[row.index]
+		nextState := state
+		nextState.OptionIndex = row.index
+		nextRuntime := runtime
+		nextRuntime.CurrentItem = &item
+		answer, ok := buildSingleSelectAnswer(nextState, nextRuntime)
+		if !ok {
+			return QuestionnaireAction{Kind: ActionIgnore}
+		}
+		return QuestionnaireAction{Kind: ActionConfirm, Answer: answer, AutoAdvanceTab: computeAutoAdvanceTab(nextState, nextRuntime)}
 	}
 	return QuestionnaireAction{Kind: ActionIgnore}
 }
@@ -339,8 +416,8 @@ func RouteKey(data string, state QuestionnaireState, runtime QuestionnaireRuntim
 		return QuestionnaireAction{Kind: ActionIgnore}
 	}
 
-	// Universal `n` activation (FR-1): the notes editor opens on every question tab.
-	if data == notesActivateKey {
+	// Universal notes activation: the notes editor opens on every question tab.
+	if matchesNotesKey(data, runtime.NotesKey) {
 		return QuestionnaireAction{Kind: ActionNotesEnter}
 	}
 

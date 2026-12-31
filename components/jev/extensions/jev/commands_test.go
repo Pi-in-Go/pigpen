@@ -203,7 +203,7 @@ func TestOptIn_ConsentIsPerSessionAndNeverWritesConfig(t *testing.T) {
 func TestCommand_PlainStatusNamesTheKeySource(t *testing.T) {
 	h, _, _ := cmdHost(t, clearGate(), nil)
 	h.Command("jev", "")
-	mustContain(t, "status", lastNote(h), "key env TYPESAFE_API_KEY", "model jev-test", "judging bash/write/edit", "out tools bash")
+	mustContain(t, "status", lastNote(h), "key env TYPESAFE_API_KEY", "model jev-test", "judging bash/write/edit", "out tools bash/codemode", "journal 0")
 
 	e := newEnv(t)
 	srv := newFakeJev(t, always(clearGate()))

@@ -1,7 +1,7 @@
 # a2a: port record
 
 **Kind of port (Skill, "What kind of port is this?"): 3, new code with no original.** a2a is an *original adapter* on the upstream
-Go SDK [a2a-go](https://github.com/a2aproject/a2a-go) v2.6.0 (commit `ebf17c56ef7e63c72883a45454a538bbc0df66b8`, Apache-2.0). There
+Go SDK [a2a-go](https://github.com/a2aproject/a2a-go) v2.9.0 (commit `c746bfd5e4db3806d423d0cea15dbf0919f9bbfa`, Apache-2.0). There
 is no TypeScript or Pi original to twin, so there is **no Pi oracle and no equivalence claim**. The golden traces in `golden/` are
 **self-recorded** regression baselines (lane `pig-go-self`): the port was recorded from itself and reviewed by hand, and `pigeq check`
 labels them that way. What replaces the oracle for protocol facts is a2a-go's own contract plus an independent A2A peer (below).
@@ -11,7 +11,7 @@ labels them that way. What replaces the oracle for protocol facts is a2a-go's ow
 | Item | Value |
 |---|---|
 | Package | `components/a2a` (module `github.com/MichaelKinsy/pigpen/a2a`, Go extension `a2a`), Piglet `piglets/a2a` |
-| Upstream SDK | `github.com/a2aproject/a2a-go/v2` **v2.6.0**, A2A protocol **1.0** (JSON-RPC binding), Apache-2.0, `port/a2a-go-LICENSE` |
+| Upstream SDK | `github.com/a2aproject/a2a-go/v2` **v2.9.0**, A2A protocol **1.0** (JSON-RPC binding), Apache-2.0, `port/a2a-go-LICENSE` |
 | Host | PiG 0.3.0 (commit `63c6ba456`), upstream Pi 0.87.1, go1.27.1 |
 | Interop peer | kagent upstream `main` at `e4516302` (its Go ADK server package `go/adk/pkg/a2a/server`, which pins a2a-go v2.6.0) |
 | Gap check | `pig docs list` / `pig docs show built-in-extensions` in 0.3.0: PiG ships no A2A. The older port map lists A2A remote sessions as "not ported (spec 482)". `pigeq gaps --go`: PASS (`port-gaps`), public SDK only, no process-global calls |
@@ -98,14 +98,14 @@ Ported earlier in `port/a2a-1`: the persistent task store and `SubscribeToTask` 
 
 ## Host findings (for the porter and PiG)
 
-- **a2a-go v2.6.0 defect 2 (port/a2a-1):** `SendMessage`/`SendStreamingMessage` with a `taskId` that is another principal's *live* task answers "task execution is already in progress" instead of "task not found", so any authenticated caller could tell that an id is a running task. The port's `guard` checks ownership before the handler runs (`TestSecondPrincipalIsRefusedOnEveryTaskRPC`, mutant `followup-ownership-unchecked`). Found by writing the second-principal test for every RPC.
+- **a2a-go v2.9.0 defect 2 (carried from v2.6.0, port/a2a-1):** `SendMessage`/`SendStreamingMessage` with a `taskId` that is another principal's *live* task answers "task execution is already in progress" instead of "task not found", so any authenticated caller could tell that an id is a running task. The port's `guard` checks ownership before the handler runs (`TestSecondPrincipalIsRefusedOnEveryTaskRPC`, mutant `followup-ownership-unchecked`). Found by writing the second-principal test for every RPC.
 - A streaming method (`SendStreamingMessage`, `SubscribeToTask`) answers its errors as server-sent events (`id:` and `data:` lines), not a JSON body, even when the error is the first event; a raw-HTTP test reads the `data:` line.
 - One listener per `stateDir` (README, Persistence): the store does not lock its directory, so a second listener started on the same one would take the first one's running tasks for interrupted ones and mark them failed. Not guarded in code: a lock file would need per-platform locking for a configuration that already shares session files unsafely.
 - a2a-go's `taskstore` validator and deep copy are unexported, so the file store keeps each task as the JSON that is also its file content and copies by decoding; the in-memory store's metadata validation is not repeated (JSON refuses what it cannot encode).
 - The fake-host template's `Command` sent the wrong request shape (fixed in the porter branch); a tool's own argument check runs, since the host does not validate schemas in the fake.
 - A stale `go.mod` passes workspace tests but fails PiG's packed build (missing `go.sum` entries): always `go mod tidy` with the full source, then build a Binary.
 - kagent's ADK server hard-codes its readiness port `:8081`; kagent's client repeats the `A2A-Version` header (`1.0, 1.0`); a2a-go's in-memory task store lists tasks only for an authenticated user.
-- **a2a-go v2.6.0 defect (reported here, not fixed upstream):** `SubscribeToTask` on a *live* task attaches to the task's event queue without an ownership check
+- **a2a-go v2.9.0 defect (reported on v2.6.0 here, not fixed upstream):** `SubscribeToTask` on a *live* task attaches to the task's event queue without an ownership check
   (`a2asrv/handler.go`, `execManager.Resubscribe` before `taskStore.Get`), so any authenticated caller who knows a task id can read another tenant's live stream. `GetTask`,
   `CancelTask` and `ListTasks` are masked. The port owns the task store and checks ownership in its call interceptor (`guard`); `TestSubscribeToALiveTaskDeliversTheRest`
   and mutant `subscribe-ownership-unchecked` pin it. Found only by writing the roadmap's "stream resubscription" item with a second principal.

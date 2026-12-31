@@ -43,8 +43,7 @@ func registerFollowUp(e *sdk.Extension, a *app) {
 		return nil, nil
 	})
 	e.OnEvent(sdk.EventBeforeAgentStart, func(_ sdk.Context, data map[string]any) (any, error) {
-		prompt, _ := data["prompt"].(string)
-		fu.beforeAgentStart(prompt)
+		fu.beforeAgentStartEvent(data)
 		return nil, nil
 	})
 	e.OnEvent(sdk.EventInput, func(ctx sdk.Context, data map[string]any) (any, error) {

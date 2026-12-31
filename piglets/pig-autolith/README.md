@@ -7,14 +7,17 @@ Autolith by Lambda Symbolics, autolith.rocks; no endorsement implied. See [CREDI
 
 ## What it adds
 
-- `autolith_job` (prompt, optional role, timeout, permissions `auto` or `sandbox`): writes a job file to a mode-700 temporary
-  directory, runs `autolith --permissions P run-job ... --events sexp`, reads the events with `*read-eval*` off, shows the run
-  state, the current tool and counters in a widget and the status line, and returns Autolith's contracted result (`summary`,
-  `evidence`) or an error with its category and status. Esc cancels the job: the extension starts Autolith in its own process
-  group and signals the whole group (SIGTERM, then SIGKILL after 4 s), because Autolith's launcher defers SIGTERM while its SBCL
-  child runs and would otherwise leave orphans.
-- `autolith_session` (prompt, optional model, timeout): runs a primary Autolith session (which has `self.*` tools that `run-job`
-  children omit). On Autolith 0.67.47+, it runs `autolith --permissions auto [--model M]` with the prompt on scripted stdin (the world
+- `autolith_job` (prompt, optional role, timeout, permissions `auto` or `sandbox`, default `sandbox`): dispatches on the
+  Autolith version (`autolith --version`, detected once). On Autolith 0.68.0+ (including 0.85.0) it runs a primary session
+  through `autolith --permissions P [--model M]` with the prompt on scripted stdin; the `role` parameter is obsolete there and is
+  ignored with a note in the result and its metadata, and the bridge enforces `timeout` itself. On Autolith < 0.68.0 (0.67.66)
+  it writes a job file to a mode-700 temporary directory, runs `autolith --permissions P run-job ... --events sexp`, reads the
+  events with `*read-eval*` off, shows the run state, the current tool and counters in a widget and the status line, and returns
+  Autolith's contracted result (`summary`, `evidence`) or an error with its category and status. Esc cancels the job: the
+  extension starts Autolith in its own process group and signals the whole group (SIGTERM, then SIGKILL after 4 s), because
+  Autolith's launcher defers SIGTERM while its SBCL child runs and would otherwise leave orphans.
+- `autolith_session` (prompt, optional model, timeout): runs a primary Autolith session. On Autolith 0.67.47+, it runs
+  `autolith --permissions auto [--model M]` with the prompt on scripted stdin (the world
   server's `world-client-run-script` path, avoiding option parsing of leading dashes and working on fresh worlds without a pre-existing
   human participant); on Autolith 0.67.24 through 0.67.46, it falls back to `autolith --detached`, `autolith localgroup tell -- <id> <prompt>`,
   `autolith localgroup status --sexp`, and `autolith localgroup kill -- <id>`.
@@ -27,13 +30,16 @@ Autolith by Lambda Symbolics, autolith.rocks; no endorsement implied. See [CREDI
     Autolith 0.67.66 (darwin/arm64, 2026-11-30): `(+ 40 2)` on scripted stdin printed `⇒ 42`; the bridge's `Task: (+ 40 2)`,
     `Task: ? (+ 40 2)` and `Task: /model x` each went to the model.
   - It reads only the printed transcript, so the widget shows the run state and time but no tools, requests or tokens, and the
-    result's details carry the extension's own `runId`, not an Autolith session id.
+    result's details carry the extension's own `runId`, not an Autolith session id. On Autolith 0.85.0 that transcript is the
+    `› <prompt>` echo, a `● <tool>` line for each tool call, and the answer/transcript text; the bridge strips the prompt echo
+    and returns the rest.
   - Esc sends SIGTERM to Autolith's process group, then SIGKILL after 4 s. On SIGTERM Autolith's script client closes the channel it
     opened, which ends that session in the world server, unless another terminal attached to it meanwhile. Run on the same
     Autolith with this launcher and a running `(sleep 90)` submission: `autolith status --sexp` listed the channel, SIGTERM ended
     the launcher in about 1 s, and 3 s later the channel was gone and no client process was left. After a SIGKILL, or with a
     terminal attached, the session can keep running: `autolith status` lists it and `autolith pause -- <id>` stops it.
-- `/autolith [role=NAME] prompt`: runs a job from the prompt and posts the result into the conversation.
+- `/autolith [role=NAME] prompt`: runs a job from the prompt (default `sandbox` permissions) and posts the result into the
+  conversation. `role=NAME` is used only on Autolith < 0.68.0; on 0.68.0+ it is ignored with a note.
 
 Nothing runs until the model calls a tool or you run `/autolith`. The extension counts tool calls by call id (Autolith reports a
 finished call twice) and resets its counters when Autolith's launcher re-runs a failed job on clean source.
@@ -46,7 +52,11 @@ This Piglet does not bundle any of these. Without them the tools report the miss
    carries the image. `pig setup` shows what is missing; `PIG_SBCL` names another executable.
    Official binaries: <https://www.sbcl.org/platform-table.html>.
 2. **Autolith** installed and on `PATH`: `nix run github:lambda-symbolics/autolith`, or the installer on
-   <https://autolith.rocks>. Supports Autolith 0.67.47 through 0.67.66 (top-level CLI / scripted primary session) and 0.67.24 through 0.67.46 (legacy `localgroup` CLI), detected once from `autolith --version`.
+   <https://autolith.rocks>. Targets Autolith 0.85.0 (`cac1dc15ef9a641b908c97a39a707e37dd6460ee`), with backward compatibility:
+   0.68.0 through 0.85.0 use the scripted primary session (`autolith --permissions M [--model M]` with the prompt on stdin;
+   child roles are gone in 0.68.0 and `run-job` is gone in 0.77.0), 0.67.47 through 0.67.66 additionally use the
+   `run-job --events sexp` path, and 0.67.24 through 0.67.46 use the legacy `localgroup` CLI, all detected once from
+   `autolith --version`.
 3. **A model login** for Autolith (it keeps its own) and one for PiG. With a GitHub Copilot login the bundled Autolith roles fail
    (`Unsupported reasoning effort "medium" for model copilot/auto`); give the project a role that pins a Copilot model and
    `:reasoning-effort :none` in `.autolith/agents/`.
@@ -67,8 +77,8 @@ parameter for that.
   runtime. The Go SDK stays (the Binary is PiG itself) and so does the Lisp SDK.
 - A closed surface (`discovery.extensions: []`, `skills: []`), as the other named compositions have.
 
-Tests of the extension (event reader, run state, job file, result envelope, a real session conversation), offline, no Autolith or
-model:
+Tests of the extension (event reader, run state, version/job-mode dispatch, scripted argv and stdout parsing, job file, result
+envelope, a real session conversation), offline, no Autolith or model:
 
 ```sh
 sbcl --script piglets/pig-autolith/extensions/autolith-bridge/tests/parser-tests.lisp <PiG checkout>/extensions/sdk-lisp/pig-sdk.asd

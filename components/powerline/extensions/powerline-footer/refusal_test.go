@@ -12,7 +12,7 @@ const refusalSuffix = ", which runs unchanged in PiG."
 
 func refusalFor(feature string) string {
 	return "@pi-in-go/pigpen-powerline (Go port) does not support " + feature +
-		" yet. Install the original extension, npm:pi-powerline-footer@0.19.1" + refusalSuffix
+		" yet. Install the original extension, npm:pi-powerline-footer@0.22.0" + refusalSuffix
 }
 
 func notifications(h *Host) []string {
@@ -24,7 +24,7 @@ func notifications(h *Host) []string {
 }
 
 func TestRefusalMessageIsExact(t *testing.T) {
-	want := "@pi-in-go/pigpen-powerline (Go port) does not support delayed send yet. Install the original extension, npm:pi-powerline-footer@0.19.1, which runs unchanged in PiG."
+	want := "@pi-in-go/pigpen-powerline (Go port) does not support delayed send yet. Install the original extension, npm:pi-powerline-footer@0.22.0, which runs unchanged in PiG."
 	if got := powerline.Refusal("delayed send"); got != want {
 		t.Errorf("refusal = %q, want %q", got, want)
 	}

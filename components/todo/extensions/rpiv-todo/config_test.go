@@ -46,9 +46,14 @@ func TestGetMaxWidgetLines(t *testing.T) {
 		w(`{"maxWidgetLines":"twelve"}`)
 		eq(t, getMaxWidgetLines(), defaultMaxWidgetLines, "lines")
 	})
-	tw(t, fConfig, "returns the default for values below the floor (2, 1, 0, -5)", func(t *testing.T) {
+	tw(t, fConfig, "returns 0 when set to 0 — the overlay is off", func(t *testing.T) {
 		w, _ := configHome(t)
-		for _, v := range []string{"2", "1", "0", "-5"} {
+		w(`{"maxWidgetLines":0}`)
+		eq(t, getMaxWidgetLines(), 0, "lines")
+	})
+	tw(t, fConfig, "returns the default for values below the floor other than 0 (2, 1, -5)", func(t *testing.T) {
+		w, _ := configHome(t)
+		for _, v := range []string{"2", "1", "-5"} {
 			w(`{"maxWidgetLines":` + v + `}`)
 			eq(t, getMaxWidgetLines(), defaultMaxWidgetLines, "lines for "+v)
 		}

@@ -182,7 +182,7 @@ var thinkingTextNerd = map[string]string{
 var piThemeTokens = []string{"accent", "border", "borderAccent", "borderMuted", "success", "error", "warning", "muted", "dim", "text", "thinkingText", "scrollbarTrack", "scrollbarThumb", "searchMatchText", "userMessageText", "customMessageText", "customMessageLabel", "toolTitle", "toolOutput", "mdHeading", "mdLink", "mdLinkUrl", "mdCode", "mdCodeBlock", "mdCodeBlockBorder", "mdQuote", "mdQuoteBorder", "mdHr", "mdListBullet", "toolDiffAdded", "toolDiffRemoved", "toolDiffContext", "syntaxComment", "syntaxKeyword", "syntaxFunction", "syntaxVariable", "syntaxString", "syntaxNumber", "syntaxType", "syntaxOperator", "syntaxPunctuation", "thinkingOff", "thinkingMinimal", "thinkingLow", "thinkingMedium", "thinkingHigh", "thinkingXhigh", "thinkingMax", "bashMode"}
 
 // semanticColors lists the semantic color names in the original's order.
-var semanticColors = []string{"model", "shellMode", "path", "gitDirty", "gitClean", "thinking", "thinkingMinimal", "thinkingLow", "thinkingMedium", "thinkingHigh", "thinkingXhigh", "thinkingMax", "context", "contextWarn", "contextError", "cost", "tokens", "queue", "separator", "border"}
+var semanticColors = []string{"model", "shellMode", "path", "gitDirty", "gitClean", "thinking", "thinkingMinimal", "thinkingLow", "thinkingMedium", "thinkingHigh", "thinkingXhigh", "thinkingMax", "context", "contextWarn", "contextError", "cacheHit", "cacheHitWarn", "cacheHitError", "cost", "tokens", "queue", "separator", "border"}
 
 var defaultColors = colorScheme{
 	"model":           "#d787af",
@@ -200,6 +200,9 @@ var defaultColors = colorScheme{
 	"context":         "dim",
 	"contextWarn":     "warning",
 	"contextError":    "error",
+	"cacheHit":        "success",
+	"cacheHitWarn":    "warning",
+	"cacheHitError":   "error",
 	"cost":            "text",
 	"tokens":          "muted",
 	"queue":           "accent",

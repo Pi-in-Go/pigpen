@@ -412,20 +412,98 @@ func hostnameSegment() renderedSegment {
 	return renderedSegment{withIcon(getIcons().Host, name), true}
 }
 
-func cacheReadSegment(ctx *segmentContext) renderedSegment {
+// hitRatePercent is the whole-percent hit rate over prompt tokens: cache reads / (uncached input + reads + writes).
+// ok is false when there are no prompt tokens.
+func hitRatePercent(input, cacheRead, cacheWrite float64) (int, bool) {
+	prompt := input + cacheRead + cacheWrite
+	if prompt <= 0 {
+		return 0, false
+	}
+	return int(math.Round(cacheRead / prompt * 100)), true
+}
+
+func percentText(rate int, ok bool) string {
+	if !ok {
+		return "--"
+	}
+	return jsNumber(float64(rate)) + "%"
+}
+
+// colorHitRate colors a hit rate by band: below 30% cacheHitError, below 70% cacheHitWarn, otherwise cacheHit.
+// Unknown rates use the tokens color so the placeholder reads as neutral.
+func colorHitRate(ctx *segmentContext, rate int, ok bool, text string) string {
+	if !ok {
+		return segColor(ctx, "tokens", text)
+	}
+	if rate < 30 {
+		return segColor(ctx, "cacheHitError", text)
+	}
+	if rate < 70 {
+		return segColor(ctx, "cacheHitWarn", text)
+	}
+	return segColor(ctx, "cacheHit", text)
+}
+
+// renderRequestCacheRead is the "request" format: hit rate of the latest request, colored by band.
+func renderRequestCacheRead(ctx *segmentContext) renderedSegment {
 	icons := getIcons()
-	cr, in := ctx.Usage.CacheRead, ctx.Usage.Input
-	if cr == 0 {
+	if ctx.Usage.CacheRead == 0 && ctx.Usage.CacheWrite == 0 {
 		return notVisible()
 	}
+	rate, ok := 0, false
+	if ctx.LastRequestCache != nil {
+		rate, ok = hitRatePercent(ctx.LastRequestCache.Input, ctx.LastRequestCache.CacheRead, ctx.LastRequestCache.CacheWrite)
+	}
+	parts := []string{}
+	for _, p := range []string{icons.Cache, percentText(rate, ok)} {
+		if p != "" {
+			parts = append(parts, p)
+		}
+	}
+	return renderedSegment{colorHitRate(ctx, rate, ok, strings.Join(parts, " ")), true}
+}
+
+// renderSessionRequestCacheRead is the "session-request" format: whole-session hit rate, then the latest request's.
+func renderSessionRequestCacheRead(ctx *segmentContext) renderedSegment {
+	icons := getIcons()
+	if ctx.Usage.CacheRead == 0 && ctx.Usage.CacheWrite == 0 {
+		return notVisible()
+	}
+	sessionRate, sessionOK := hitRatePercent(ctx.Usage.Input, ctx.Usage.CacheRead, ctx.Usage.CacheWrite)
+	requestRate, requestOK := 0, false
+	if ctx.LastRequestCache != nil {
+		requestRate, requestOK = hitRatePercent(ctx.LastRequestCache.Input, ctx.LastRequestCache.CacheRead, ctx.LastRequestCache.CacheWrite)
+	}
+	sessionParts := []string{}
+	for _, p := range []string{icons.Cache, percentText(sessionRate, sessionOK)} {
+		if p != "" {
+			sessionParts = append(sessionParts, p)
+		}
+	}
+	sessionText := colorHitRate(ctx, sessionRate, sessionOK, strings.Join(sessionParts, " "))
+	requestText := colorHitRate(ctx, requestRate, requestOK, "last "+percentText(requestRate, requestOK))
+	return renderedSegment{sessionText + sepDot + requestText, true}
+}
+
+func cacheReadSegment(ctx *segmentContext) renderedSegment {
 	format := "tokens"
 	if ctx.Options.CacheRead != nil && ctx.Options.CacheRead.Format != nil {
 		format = *ctx.Options.CacheRead.Format
 	}
-	hit := "0"
-	if in+cr > 0 {
-		hit = jsToFixed(cr/(in+cr)*100, 0)
+	if format == "request" {
+		return renderRequestCacheRead(ctx)
 	}
+	if format == "session-request" {
+		return renderSessionRequestCacheRead(ctx)
+	}
+
+	icons := getIcons()
+	cr := ctx.Usage.CacheRead
+	if cr == 0 {
+		return notVisible()
+	}
+	hitRate, _ := hitRatePercent(ctx.Usage.Input, cr, ctx.Usage.CacheWrite)
+	hit := jsNumber(float64(hitRate))
 	join := func(parts ...string) string {
 		var keep []string
 		for _, p := range parts {

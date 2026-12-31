@@ -12,7 +12,7 @@
         "juicesharp"
       ],
       "url": "https://github.com/juicesharp/rpiv-mono",
-      "revision": "61904e69e1a50e12585bdf15f0310e633a62ba36",
+      "revision": "7c669d0837cd08497dc34c53a7a17fdfa1a949ee",
       "path": "port/oracle",
       "license": "MIT",
       "licenseFile": "port/oracle/LICENSE",

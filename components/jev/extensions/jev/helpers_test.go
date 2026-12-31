@@ -206,6 +206,13 @@ func (s *hostState) onCall(method string, args map[string]any) (map[string]any, 
 			leaf, _ = s.entries[n-1]["id"].(string)
 		}
 		return map[string]any{"entries": s.entries[int(cursor):], "entryCount": len(s.entries), "hasMore": false, "leafId": leaf}, ""
+	case "appendEntry":
+		s.entries = append(s.entries, map[string]any{
+			"type":       "custom",
+			"customType": args["customType"],
+			"data":       args["data"],
+		})
+		return map[string]any{}, ""
 	case "complete":
 		s.completes = append(s.completes, args)
 		if s.complete != nil {

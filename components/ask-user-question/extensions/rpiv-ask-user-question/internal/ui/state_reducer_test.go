@@ -347,12 +347,14 @@ func TestStateReducer(t *testing.T) {
 
 	// confirmHandler mutual exclusivity
 	mq := QuestionData{Question: "areas?", Header: "H", MultiSelect: true, Options: []OptionData{{Label: "FE", Description: "f"}, {Label: "BE", Description: "b"}}}
-	tw(t, f, "custom confirm on a multi-select tab clears pre-existing checks", func(t *testing.T) {
+	tw(t, f, "custom confirm on a multi-select tab becomes kind multi with the checked labels", func(t *testing.T) {
 		state := makeQuestionnaireState(func(s *QuestionnaireState) { s.CurrentTab = 0; s.MultiSelectChecked = map[int]bool{0: true, 1: true} })
 		ctx := makeApplyContext(func(c *ApplyContext) { c.Questions = []QuestionData{mq} })
 		result := Reduce(state, QuestionnaireAction{Kind: ActionConfirm, Answer: QuestionAnswer{QuestionIndex: 0, Question: "areas?", Kind: "custom", Answer: strp("custom-text")}}, ctx)
-		eqv(t, len(setKeys(result.State.MultiSelectChecked)), 0)
-		eqv(t, result.State.Answers[0].Kind, "custom")
+		eqv(t, result.State.Answers[0].Kind, "multi")
+		eqv(t, result.State.Answers[0].Selected, []string{"FE", "BE"})
+		eqv(t, *result.State.Answers[0].Answer, "custom-text")
+		eqv(t, len(setKeys(result.State.MultiSelectChecked)), 2)
 	})
 	tw(t, f, "option confirm on a single-select tab leaves multiSelectChecked untouched (no spurious clear)", func(t *testing.T) {
 		singleQ := QuestionData{Question: "pick?", Header: "H", Options: []OptionData{{Label: "A", Description: "a"}}}

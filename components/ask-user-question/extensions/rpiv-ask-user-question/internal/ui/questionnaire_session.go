@@ -25,6 +25,8 @@ type QuestionnaireSessionConfig struct {
 	EditInput func(value string, finish func(edited string, ok bool))
 	// CollapseKey is the key spec for the collapse/expand shortcut, e.g. "ctrl+]" or "alt+o".
 	CollapseKey string
+	// NotesKey is the resolved notes key ("n" by default).
+	NotesKey string
 	// CanReopenWhileHidden gates the set_overlay_hidden effect: true iff a raw terminal listener can reopen a
 	// hidden overlay.
 	CanReopenWhileHidden bool
@@ -75,6 +77,7 @@ type QuestionnaireSession struct {
 	keybindings tui.Keybindings
 	editInput   func(value string, finish func(edited string, ok bool))
 	collapseKey string
+	notesKey    string
 	canReopen   bool
 
 	inputEditorOpen bool
@@ -107,7 +110,11 @@ func NewQuestionnaireSession(config QuestionnaireSessionConfig) *QuestionnaireSe
 		keybindings: config.Keybindings,
 		editInput:   config.EditInput,
 		collapseKey: config.CollapseKey,
+		notesKey:    config.NotesKey,
 		canReopen:   config.CanReopenWhileHidden,
+	}
+	if s.notesKey == "" {
+		s.notesKey = DefaultNotesKey
 	}
 	built := BuildQuestionnaire(QuestionnaireBuildConfig{
 		TUI:           s.tui,
@@ -118,6 +125,7 @@ func NewQuestionnaireSession(config QuestionnaireSessionConfig) *QuestionnaireSe
 		InitialState:  s.state,
 		GetCurrentTab: func() int { return s.state.CurrentTab },
 		CollapseKey:   s.collapseKey,
+		NotesKey:      s.notesKey,
 	})
 	s.notesInput = built.NotesInput
 	s.inlineInput = built.InlineInput
@@ -310,6 +318,7 @@ func (s *QuestionnaireSession) runtime() QuestionnaireRuntime {
 		CurrentItem:      s.currentItem(),
 		Items:            items,
 		CollapseKey:      s.collapseKey,
+		NotesKey:         s.notesKey,
 	}
 }
 

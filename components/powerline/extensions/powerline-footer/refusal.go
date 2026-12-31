@@ -11,7 +11,7 @@ import (
 
 const (
 	packageName  = "@pi-in-go/pigpen-powerline"
-	originalSpec = "npm:pi-powerline-footer@0.19.1"
+	originalSpec = "npm:pi-powerline-footer@0.22.0"
 )
 
 // refusal is the one message for a feature that is not ported.

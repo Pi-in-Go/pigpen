@@ -2,10 +2,10 @@
 
 | Input | Identity |
 |---|---|
-| Original | `pi-powerline-footer` 0.19.1 by Nico Bailon, https://github.com/nicobailon/pi-powerline-footer, commit `859dee671b633fb533b07ceba3e6c1ab1c43360a`. MIT as declared in its package.json; the repository ships no LICENSE file (the owner ruled: treat it as MIT, say so in CREDITS.md) |
-| Oracle | Pi 1.0.0, Node 24.19.0, the unmodified package at `port/oracle` (dev dependencies `@earendil-works/pi-*` 0.84.4 from its own `package-lock.json`, used only by `port/drive/drive.mjs`; every render state gives the same output with Pi 1.0.0's own pi-tui, pi-ai and pi-coding-agent, see below) |
+| Original | `pi-powerline-footer` 0.22.0 by Nico Bailon, https://github.com/nicobailon/pi-powerline-footer, commit `eeacaa2ca5097328c548d85f8173f033f6752d81` (first ported from 0.19.1, commit `859dee671b633fb533b07ceba3e6c1ab1c43360a`). MIT as declared in its package.json; the repository ships no LICENSE file (the owner ruled: treat it as MIT, say so in CREDITS.md) |
+| Oracle | Pi 1.0.0, Node 24.19.0, the unmodified package at `port/oracle` (dev dependencies `@earendil-works/pi-*` 0.85.1 at v0.22.0, 0.84.4 at v0.19.1, from its own `package-lock.json`, used only by `port/drive/drive.mjs`; the render states give the same output with Pi 1.0.0's own pi-tui, pi-ai and pi-coding-agent once theme-token codes are mapped by name, see below) |
 | Target | PiG 0.4.0+1.0.0 (build `76022638`), go1.27.1 |
-| Original's tests | 249 cases in 26 files. Slice: 107 cases in 11 files, 82 exact twins and 25 named skips; the other 142 (15 files) are deferred by name in `port/slices.json` |
+| Original's tests | 295 cases in 27 files at v0.22.0 (249 in 26 files at v0.19.1). The status-bar slice twins the ported behaviors (including the v0.20–v0.22 additions) and names the deferred files in `port/slices.json` |
 | Kind | 1: an extension, no CLI built-in, no provider |
 
 ## Scope: what is and is not ported
@@ -23,7 +23,7 @@ never visible (the first needs bash mode, the second renders nothing in the orig
 Until the rest is ported, `refusal.go` refuses each unported command (`/reply`, `/queue`, `/stash-history`, `/bash-mode`,
 `/bash-reset`, `/powerline-perf`, `/vibe`, `/cd`) with an error notification and each unported setting (see the README) with a
 warning at session start, using the message `<package> (Go port) does not support <feature> yet. Install the original extension,
-npm:pi-powerline-footer@0.19.1, which runs unchanged in PiG.` `refusal_test.go` has one test per refused command and setting.
+npm:pi-powerline-footer@0.22.0, which runs unchanged in PiG.` `refusal_test.go` has one test per refused command and setting.
 The refusals live in the SDK adapter, not the core, so the render states and the Pi-recorded scenarios (which set none of these
 options) are unchanged.
 
@@ -57,17 +57,48 @@ options) are unchanged.
    the notifications, the settings file after the run (text and parsed), which widgets are installed and every line rendered.
    `render_test.go` replays the same states through the Go core. States that read a repository build a real repository on both
    sides; states with a currency cache write the cache file. This is a layer the porter harness does not have; it exists because
-   the bar is invisible over RPC. The driver imports the original's dev dependencies (0.84.4); with Pi 1.0.0's own pi-tui, pi-ai
+   the bar is invisible over RPC. The driver imports the original's dev dependencies (0.84.4 at v0.19.1; 0.85.1 at v0.22.0); with Pi 1.0.0's own pi-tui, pi-ai
    and pi-coding-agent linked in instead, all 178 states give the same output once the theme-token codes (an index into Pi's
    token list, which gained `scrollbarTrack` and `scrollbarThumb`) are mapped back to token names. 19 states put control
    characters and escape codes (tab, CR/LF, BEL, NUL, C1, OSC, APC, CSI) into the session name, the working directory and the
    model name; neither the original nor the port strips them, and the layout measures them as pi-tui does.
 
+## Sync to v0.22.0
+
+The status-bar deltas from v0.19.1 to v0.22.0 are ported; the oracle in `port/oracle` is updated to the same commit.
+
+- **Secondary overflow** — `powerline.secondaryOverflow` (`"drop"` default, `"wrap"`). In wrap mode overflowing secondary
+  segments continue on extra footer rows, preserving order and skipping a segment wider than the terminal.
+- **Bar padding** — `powerline.padding`, an integer 0–8 (default 1). Both edges of every primary and secondary row reserve it;
+  the default preserves the old bytes.
+- **Working indicator placement** — `powerline.workingIndicatorPlacement` (`"editor-border"` default, `"above-powerline"`),
+  validated and warned like the other settings; the custom editor that consumes it is not ported.
+- **Git status TTL** — `git.statusTtlMs` (default 1000 ms); any bash command now invalidates the dirty counts immediately, and
+  branch-changing bash still invalidates the branch.
+- **Cache hit rate** — `cache_read.format` adds `"request"` (latest request) and `"session-request"` (`cache X% · last Y%`),
+  with `--` until a request completes after a compaction or model switch. All rates use `input + cacheRead + cacheWrite` as the
+  denominator and the new `cacheHit` (≥70%), `cacheHitWarn` (30–69%), `cacheHitError` (<30%) semantic colors.
+- **Full-ledger billing** — `token-stats.ts`'s `SessionUsageCache` is ported: cost and token totals cover the whole session ledger
+  across branches (tool results, `usage`, compaction and branch-summary charges, billed error/abort turns) without double
+  counting subagent costs when native tool usage is present. Context usage, the last usable assistant, the latest request rate
+  and the branch thinking level still come from the active branch.
+- **Hidden extension status keys** — `powerline.hiddenExtensionStatusKeys` hides keys without declaring custom items. SDK v0.9.6
+  exposes `Context.FooterData()`, so `sdkHost` now reads other extensions' statuses and the host's git branch from it instead of
+  returning nil; G11 below is updated.
+- **Session cleanup** — `session_start` and the new `session_shutdown` handler clear the layout frame, token/context caches,
+  streaming and thinking state so a new, switched or reloaded session starts fresh.
+- **Auto follow-up** — `before_agent_start` ignores custom-message turns without a user prompt, preserving the current task.
+
+The render golden was compared against the v0.22.0 oracle: the only semantic change across the existing states is the billed
+failure in `errored-turns-ignored` (`$0.02` → `$0.52`); the v0.22 oracle's newer Pi dev dependency only shifts theme token codes,
+which the golden maps by name, so that state's expected cost is updated and the rest stay unchanged.
+
 ## Results
 
-- `go test -race`: pass. 82 twins + 25 named skips (`pigeq twins check --files` with the 11 slice files: exit 0; without `--files` the
-  142 deferred cases are listed as MISSING), 178 render states, the port's own `extras_test.go`, the SDK adapter in an interactive
-  fake host (`adapter_test.go`) and the footer renderer racing the handlers (`concurrency_test.go`).
+- `go test -race`: pass. The status-bar slice twins and named skips (the twin ledger is in `port/upstream-tests.json`), 178 render
+  states, the port's own `extras_test.go`, the SDK adapter in an interactive fake host (`adapter_test.go`) and the footer renderer
+  racing the handlers (`concurrency_test.go`). The v0.22.0 sync adds tests for padding, wrapping, status TTL, hidden keys,
+  request cache rates, ledger billing and session cleanup.
 - `pigeq check` against the Pi 1.0.0 goldens: 6 of 6 scenarios + port-gaps + exec-coverage, repeated 3 times.
 - `pigeq mutate --unit`: **152 mutations, all killed** (139, plus 13 added in review for the SDK adapter, the footer frame and the
   text widths; before the adapter tests, 6 adapter mutations survived because the scenarios run in RPC mode). The first run killed 90 of 144. The survivors showed that the first 101 states
@@ -89,10 +120,11 @@ options) are unchanged.
 
 ## Findings (to file against PiG, and notes on the porter)
 
-1. **G11 No footer data provider.** The original reads other extensions' statuses (`getExtensionStatuses`), the host's git branch and
-   branch-change events through `ReadonlyFooterDataProvider`. The Go SDK has none, so the `extension_statuses` segment and custom
-   items see only what this extension sets (nothing), and the branch comes from `git` itself. Needs `Context.ExtensionStatuses()`
-   (and a change notification) and the footer branch.
+1. **G11 Footer data provider.** At v0.19.1 the Go SDK had none. SDK v0.9.6 adds `Context.FooterData()` with
+   `ExtensionStatuses()` and `GitBranch()`, so the port now wires both (`sdkHost.ExtensionStatuses`, `ProviderGitBranch`) and the
+   `extension_statuses` segment, custom items and `hiddenExtensionStatusKeys` read other extensions' statuses. The host's footer
+   data refresh redraws footer renderers; the primary/status widget rows still repaint on the extension's events (a footer-data
+   change callback for widgets would be the next step).
 2. **G12 No settings write API.** The original persists `/powerline` choices by writing `settings.json`. The port does the same
    against the Pi agent directory (`PI_CODING_AGENT_DIR`, default `~/.pi/agent`), which a PiG host does not read; the choice
    persists for this extension only. `ctx.GetSettings()` is read-only.

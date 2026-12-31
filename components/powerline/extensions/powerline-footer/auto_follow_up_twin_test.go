@@ -744,6 +744,31 @@ func TestAutoFollowUpBeforeAgentStartSetsTheTask(t *testing.T) {
 	}
 }
 
+func TestAutoFollowUpCustomMessageTurnsPreserveTheTask(t *testing.T) {
+	tw(t, "auto-follow-up", "custom-message turns preserve the last user task and later user prompts still update it", func(t *testing.T) {
+		h := newFollowUpRig(t, jevRoute("follow_up", 0.95))
+		h.fu.beforeAgentStartEvent(map[string]any{
+			"type": "before_agent_start", "messageType": "custom",
+			"message": map[string]any{"role": "custom", "customType": "subagent_complete", "content": "Finished the review", "display": true},
+		})
+		h.input(steerInput("also lint"))
+		h.fu.beforeAgentStartEvent(map[string]any{"messageType": "user", "prompt": "Fix the login bug"})
+		h.input(steerInput("also format"))
+		h.fu.beforeAgentStartEvent(map[string]any{"prompt": "Fix the search bug"})
+		h.input(steerInput("also test"))
+		reqs := h.requestsSeen()
+		want := []string{"Fix the checkout bug", "Fix the login bug", "Fix the search bug"}
+		if len(reqs) != len(want) {
+			t.Fatalf("requests = %d, want %d", len(reqs), len(want))
+		}
+		for i, w := range want {
+			if reqs[i].State.CurrentTask != w {
+				t.Errorf("request %d current_task = %q, want %q", i, reqs[i].State.CurrentTask, w)
+			}
+		}
+	})
+}
+
 func TestRecentAgentContext(t *testing.T) {
 	text := func(s string) map[string]any { return map[string]any{"type": "text", "text": s} }
 	assistant := func(blocks ...any) map[string]any {

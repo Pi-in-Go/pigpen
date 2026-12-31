@@ -4,7 +4,7 @@ A Go extension for PiG that gives the model the live web: `web_search`, which qu
 results with URLs and snippets, `web_fetch`, which reads an http(s) page as text, and `/web-tools`, which picks the
 backend and stores its key. Ten backends are supported: **Brave, Tavily, Serper, Exa, You.com, Jina, Firecrawl,
 Perplexity, SearXNG and Ollama** (SearXNG and Ollama can be your own instance, so queries never leave your network).
-It is a port of `@juicesharp/rpiv-web-tools` 2.12.0 by juicesharp (see [CREDITS.md](CREDITS.md)), made with the
+It is a port of `@juicesharp/rpiv-web-tools` 2.16.0 by juicesharp (see [CREDITS.md](CREDITS.md)), made with the
 [extension porting Skill](../extension-port/README.md). It needs no Node runtime, and **starts no process and makes no
 network call until a tool runs**.
 
@@ -20,12 +20,14 @@ or take the [`pig-essentials`](../../piglets/pig-essentials/README.md) Piglet, w
 
 `web_search` needs a key. Run `/web-tools`, pick a provider and paste its key (SearXNG and Ollama ask for a base URL,
 then an optional key), or export the provider's variable: `BRAVE_SEARCH_API_KEY`, `TAVILY_API_KEY`, `SERPER_API_KEY`,
-`EXA_API_KEY`, `YOUCOM_API_KEY`, `JINA_API_KEY`, `FIRECRAWL_API_KEY`, `PERPLEXITY_API_KEY`, `SEARXNG_API_KEY` with
-`SEARXNG_URL`, `OLLAMA_API_KEY` with `OLLAMA_HOST`. Keys are read from the environment and the config file, never from
+`EXA_API_KEY`, `YOUCOM_API_KEY` (or You.com's `YDC_API_KEY` fallback), `JINA_API_KEY`, `FIRECRAWL_API_KEY`,
+`PERPLEXITY_API_KEY`, `SEARXNG_API_KEY` with `SEARXNG_URL`, `OLLAMA_API_KEY` with `OLLAMA_HOST`. Keys are read from the environment and the config file, never from
 anywhere else; `web_fetch` alone needs no key. `/web-tools --show` prints the resolved configuration with every key masked.
 
 The active provider is `WEB_SEARCH_PROVIDER`, else the config's `provider`, else `brave`; a single `web_search` call
-can name another with `provider`, which needs its own credentials (there is no silent fallback). Keys are stored per
+can name another with `provider`, which needs its own credentials (there is no silent fallback). The `provider`
+parameter lists only configured providers plus the active one, its description names the default provider and its
+source, and saving in `/web-tools` refreshes that list without a restart. Keys are stored per
 provider in `~/.config/rpiv-web-tools/config.json` (`$XDG_CONFIG_HOME` when set) with mode `0600`, and an environment
 variable wins over the file. The config also takes `baseUrls.<provider>`, `guidance.<tool>` (the prompt snippet and
 guidelines the model sees) and `interceptors.github`. A malformed file reads as empty, and a wrong-typed field costs
@@ -46,7 +48,7 @@ file whose path is in the result.
   `interceptors.github`). This port does not implement it, so while the option is on, `web_fetch` of a repository
   root, blob or tree URL is refused with a tool error, not fetched like any other page:
   `@pi-in-go/pigpen-rpiv-web-tools (Go port) does not support the GitHub URL interceptor (interceptors.github) yet.
-  Install the original extension, npm:@juicesharp/rpiv-web-tools@2.12.0, which runs unchanged in PiG.`
+  Install the original extension, npm:@juicesharp/rpiv-web-tools@2.16.0, which runs unchanged in PiG.`
   `/web-tools --show` says so too. With the option off (the default) nothing changes. See
   [port/PORT.md](port/PORT.md) (slice 2).
 - **Renderers return lines** (the Go SDK cannot return a TUI component), laid out at the width the host gives.

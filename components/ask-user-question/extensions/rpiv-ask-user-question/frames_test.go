@@ -1,7 +1,7 @@
 package ask_user_question
 
 // Differential frame-equivalence test (slice B). The goldens in port/frames/golden were recorded from the UNMODIFIED
-// original (rpiv-ask-user-question 2.11.0, port/oracle) under Pi's real pi-tui and pi-coding-agent by
+// original (rpiv-ask-user-question 2.11.0, port/oracle; goldens refreshed for behavior changed in the 2.16.0 sync) under Pi's real pi-tui and pi-coding-agent by
 // port/frames/recorder (see record.ts for what is real and what is faked there); the scenarios in port/frames/scenarios
 // are authored by port/frames/gen-scenarios.py. Pi's real TUI renders the questionnaire through ctx.ui.custom, which
 // pigeq's RPC mode cannot exercise, so this is the equivalence evidence for the questionnaire's rendering and key

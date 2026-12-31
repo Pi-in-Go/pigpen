@@ -10,22 +10,28 @@ import (
 // The powerline setting of settings.json, normalised. upstream: powerline-config.ts.
 
 type powerlineConfig struct {
-	Preset                  string
-	CustomItems             []customItem
-	DisabledSegments        []string
-	InvalidDisabledSegments []string
-	Layout                  *statusLayout
-	InvalidLayoutSegments   []string
-	Separator               string // "" when unset
-	SegmentOptions          segmentOptions
-	Placement               string
-	InvalidPlacement        *string
-	Welcome                 bool
-	StashSharpSShortcut     bool
-	CompactPromptMode       string
-	SendDelayMs             float64
-	AutoFollowUp            bool
-	WorkingVibesColor       string // "" when unset
+	Preset                           string
+	CustomItems                      []customItem
+	DisabledSegments                 []string
+	InvalidDisabledSegments          []string
+	Layout                           *statusLayout
+	InvalidLayoutSegments            []string
+	Separator                        string // "" when unset
+	SegmentOptions                   segmentOptions
+	Placement                        string
+	InvalidPlacement                 *string
+	Padding                          int
+	SecondaryOverflow                string
+	InvalidSecondaryOverflow         *string
+	WorkingIndicatorPlacement        string
+	InvalidWorkingIndicatorPlacement *string
+	Welcome                          bool
+	StashSharpSShortcut              bool
+	CompactPromptMode                string
+	SendDelayMs                      float64
+	AutoFollowUp                     bool
+	WorkingVibesColor                string // "" when unset
+	HiddenExtensionStatusKeys        []string
 }
 
 var builtinSegmentIDs = []string{"model", "shell_mode", "path", "git", "subagents", "queue", "token_in", "token_out", "token_total",
@@ -92,6 +98,23 @@ func jsString(v any) string {
 		return strings.Join(parts, ",")
 	}
 	return "[object Object]"
+}
+
+// normalizeStringChoice lowercases and trims a string option; an invalid or non-string value reports its text.
+func normalizeStringChoice(value any, present bool, def string, allowed ...string) (string, *string) {
+	if !present {
+		return def, nil
+	}
+	if s, ok := value.(string); ok {
+		n := strings.ToLower(jsTrim(s))
+		if slices.Contains(allowed, n) {
+			return n, nil
+		}
+		invalid := jsTrim(s)
+		return def, &invalid
+	}
+	invalid := jsString(value)
+	return def, &invalid
 }
 
 func normalizeSeparator(value any) string {
@@ -321,8 +344,12 @@ func normalizeSegmentOptions(raw *jsObject) segmentOptions {
 		opts.Path = p
 	}
 	if o := asObject(raw.vals["git"]); o != nil {
-		opts.Git = &gitOptions{ShowBranch: boolOpt(o, "showBranch"), ShowStaged: boolOpt(o, "showStaged"), ShowUnstaged: boolOpt(o, "showUnstaged"),
+		g := &gitOptions{ShowBranch: boolOpt(o, "showBranch"), ShowStaged: boolOpt(o, "showStaged"), ShowUnstaged: boolOpt(o, "showUnstaged"),
 			ShowUntracked: boolOpt(o, "showUntracked"), Polling: oneOf(o, "polling", "full", "branch", "off"), HostIcon: boolOpt(o, "hostIcon")}
+		if n, ok := o.vals["statusTtlMs"].(float64); ok && !math.IsInf(n, 0) && !math.IsNaN(n) && n >= 0 {
+			g.StatusTtlMs = &n
+		}
+		opts.Git = g
 	}
 	if o := asObject(raw.vals["time"]); o != nil {
 		opts.Time = &timeOptions{Format: oneOf(o, "format", "12h", "24h"), ShowSeconds: boolOpt(o, "showSeconds")}
@@ -338,7 +365,7 @@ func normalizeSegmentOptions(raw *jsObject) segmentOptions {
 		opts.Context = &contextOptions{Format: oneOf(o, "format", "full", "percent")}
 	}
 	if o := asObject(raw.vals["cache_read"]); o != nil {
-		opts.CacheRead = &cacheReadOptions{Format: oneOf(o, "format", "tokens", "percent", "both")}
+		opts.CacheRead = &cacheReadOptions{Format: oneOf(o, "format", "tokens", "percent", "both", "request", "session-request")}
 	}
 	return opts
 }
@@ -383,7 +410,7 @@ func mergePath(d, o pathOptions) pathOptions {
 }
 func mergeGit(d, o gitOptions) gitOptions {
 	return gitOptions{pick(d.ShowBranch, o.ShowBranch), pick(d.ShowStaged, o.ShowStaged), pick(d.ShowUnstaged, o.ShowUnstaged),
-		pick(d.ShowUntracked, o.ShowUntracked), pick(d.Polling, o.Polling), pick(d.HostIcon, o.HostIcon)}
+		pick(d.ShowUntracked, o.ShowUntracked), pick(d.Polling, o.Polling), pick(d.StatusTtlMs, o.StatusTtlMs), pick(d.HostIcon, o.HostIcon)}
 }
 func mergeTime(d, o timeOptions) timeOptions {
 	return timeOptions{pick(d.Format, o.Format), pick(d.ShowSeconds, o.ShowSeconds)}
@@ -401,7 +428,8 @@ func mergeCacheRead(d, o cacheReadOptions) cacheReadOptions {
 func parsePowerlineConfig(value any, presetNames []string) powerlineConfig {
 	def := powerlineConfig{
 		Preset: "default", DisabledSegments: []string{}, InvalidDisabledSegments: []string{}, InvalidLayoutSegments: []string{},
-		Placement: "above", Welcome: true, CompactPromptMode: "queue",
+		Placement: "above", Padding: 1, SecondaryOverflow: "drop", WorkingIndicatorPlacement: "editor-border",
+		Welcome: true, CompactPromptMode: "queue", HiddenExtensionStatusKeys: []string{},
 	}
 	if p := normalizePreset(value, presetNames); p != "" {
 		def.Preset = p
@@ -416,11 +444,22 @@ func parsePowerlineConfig(value any, presetNames []string) powerlineConfig {
 	layout, invalidLayout := normalizeLayout(o.vals["layout"], items)
 	pv, hasPlacement := o.vals["placement"]
 	placement, invalidPlacement := normalizePlacement(pv, hasPlacement)
+	sv, hasSecondaryOverflow := o.vals["secondaryOverflow"]
+	secondaryOverflow, invalidSecondaryOverflow := normalizeStringChoice(sv, hasSecondaryOverflow, "drop", "drop", "wrap")
+	wiv, hasWorkingIndicator := o.vals["workingIndicatorPlacement"]
+	workingIndicatorPlacement, invalidWorkingIndicator := normalizeStringChoice(wiv, hasWorkingIndicator, "editor-border", "editor-border", "above-powerline")
+	padding := 1
+	if n, ok := o.vals["padding"].(float64); ok && n == math.Trunc(n) && n >= 0 && n <= 8 {
+		padding = int(n)
+	}
 	cfg := powerlineConfig{
 		Preset: def.Preset, CustomItems: items, DisabledSegments: disabled, InvalidDisabledSegments: invalidDisabled,
 		Layout: layout, InvalidLayoutSegments: invalidLayout, Separator: normalizeSeparator(o.vals["separator"]),
 		SegmentOptions: normalizeSegmentOptions(o), Placement: placement, InvalidPlacement: invalidPlacement,
+		Padding: padding, SecondaryOverflow: secondaryOverflow, InvalidSecondaryOverflow: invalidSecondaryOverflow,
+		WorkingIndicatorPlacement: workingIndicatorPlacement, InvalidWorkingIndicatorPlacement: invalidWorkingIndicator,
 		Welcome: o.vals["welcome"] != false, CompactPromptMode: "queue",
+		HiddenExtensionStatusKeys: normalizeHiddenExtensionStatusKeys(o.vals["hiddenExtensionStatusKeys"]),
 	}
 	if p := normalizePreset(o.vals["preset"], presetNames); p != "" {
 		cfg.Preset = p
@@ -511,8 +550,33 @@ func nextPowerlineSettingWithOptions(existing any, updates *jsObject, currentPre
 	return next
 }
 
-func collectHiddenExtensionStatusKeys(items []customItem) map[string]bool {
+func normalizeHiddenExtensionStatusKeys(value any) []string {
+	keys := []string{}
+	arr, ok := value.([]any)
+	if !ok {
+		return keys
+	}
+	seen := map[string]bool{}
+	for _, entry := range arr {
+		s, ok := entry.(string)
+		if !ok {
+			continue
+		}
+		key := jsTrim(s)
+		if key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		keys = append(keys, key)
+	}
+	return keys
+}
+
+func collectHiddenExtensionStatusKeys(items []customItem, extraHiddenKeys []string) map[string]bool {
 	hidden := map[string]bool{}
+	for _, k := range extraHiddenKeys {
+		hidden[k] = true
+	}
 	for _, it := range items {
 		if it.ExcludeFromStatuses {
 			hidden[it.StatusKey] = true
@@ -526,7 +590,7 @@ func isNotificationExtensionStatus(value string) bool {
 }
 
 func getNotificationExtensionStatuses(statuses []statusEntry, hidden map[string]bool) []string {
-	var out []string
+	out := []string{}
 	for _, e := range statuses {
 		if hidden[e.Key] || e.Value == "" || !isNotificationExtensionStatus(e.Value) {
 			continue

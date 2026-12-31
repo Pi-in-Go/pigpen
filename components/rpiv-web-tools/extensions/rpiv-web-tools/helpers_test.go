@@ -29,7 +29,7 @@ func TestMain(m *testing.M) {
 // clearEnv removes the environment the extension reads for one test (restored by the test's cleanup).
 func clearEnv(t *testing.T) {
 	t.Helper()
-	for _, k := range []string{"XDG_CONFIG_HOME", "WEB_SEARCH_PROVIDER", braveKeyEnv, tavilyKeyEnv, serperKeyEnv, exaKeyEnv, youcomKeyEnv,
+	for _, k := range []string{"XDG_CONFIG_HOME", "WEB_SEARCH_PROVIDER", braveKeyEnv, tavilyKeyEnv, serperKeyEnv, exaKeyEnv, youcomKeyEnv, youcomFallbackKeyEnv,
 		jinaKeyEnv, firecrawlKeyEnv, perplexityKeyEnv, searxngKeyEnv, searxngURLEnv, ollamaKeyEnv, ollamaHostEnv, "GITHUB_TOKEN"} {
 		t.Setenv(k, "")
 		os.Unsetenv(k)

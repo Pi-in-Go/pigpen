@@ -1,6 +1,10 @@
 package powerline_footer
 
-import "testing"
+import (
+	"fmt"
+	"math"
+	"testing"
+)
 
 var cfgPresets = []string{"default", "compact"}
 
@@ -161,7 +165,7 @@ func TestConfig(t *testing.T) {
 		eq(t, nextPowerlineSettingWithOptions("compact", jo(t, `{"placement":"below"}`), "compact"), js(t, `{"preset":"compact","placement":"below"}`), "converted")
 	})
 	tw(t, "custom-items", "collectHiddenExtensionStatusKeys includes default custom status keys", func(t *testing.T) {
-		hidden := collectHiddenExtensionStatusKeys([]customItem{ci("ci", "ci-status", "right", true, true), ci("review", "review", "secondary", true, false)})
+		hidden := collectHiddenExtensionStatusKeys([]customItem{ci("ci", "ci-status", "right", true, true), ci("review", "review", "secondary", true, false)}, nil)
 		eq(t, hidden["ci-status"], true, "promoted")
 		eq(t, hidden["review"], false, "kept")
 	})
@@ -176,5 +180,70 @@ func TestConfig(t *testing.T) {
 	tw(t, "custom-items", "getNotificationExtensionStatuses skips promoted hidden status keys", func(t *testing.T) {
 		statuses := []statusEntry{{"ci-status", "[ci] queued"}, {"review", "[review] running"}, {"plain", "plain status"}}
 		eq(t, getNotificationExtensionStatuses(statuses, map[string]bool{"ci-status": true}), []string{"[review] running"}, "notifications")
+	})
+	tw(t, "custom-items", "parsePowerlineConfig validates outer padding without coercion", func(t *testing.T) {
+		for _, padding := range []int{0, 1, 2, 8} {
+			eq(t, cfg(t, fmt.Sprintf(`{"padding":%d}`, padding)).Padding, padding, "valid")
+		}
+		for _, padding := range []string{"null", "-1", "9", "1.5", `"0"`, "true", "[]", "{}"} {
+			eq(t, cfg(t, `{"padding":`+padding+`}`).Padding, 1, "invalid "+padding)
+		}
+		for _, bad := range []any{math.NaN(), math.Inf(1), math.Inf(-1)} {
+			o := newObject()
+			o.set("padding", bad)
+			eq(t, parsePowerlineConfig(o, cfgPresets).Padding, 1, "non-finite")
+		}
+		eq(t, parsePowerlineConfig(nil, cfgPresets).Padding, 1, "unset")
+		eq(t, parsePowerlineConfig(js(t, `"compact"`), cfgPresets).Padding, 1, "shorthand")
+	})
+	tw(t, "custom-items", "parsePowerlineConfig validates git status refresh TTL without coercion", func(t *testing.T) {
+		for _, ttl := range []float64{0, 1, 10000} {
+			c := cfg(t, fmt.Sprintf(`{"git":{"statusTtlMs":%v}}`, ttl))
+			eq(t, c.SegmentOptions.Git != nil && c.SegmentOptions.Git.StatusTtlMs != nil && *c.SegmentOptions.Git.StatusTtlMs == ttl, true, "valid")
+		}
+		for _, invalid := range []string{"null", "-1", `"1000"`, "true", "[]", "{}"} {
+			c := cfg(t, `{"git":{"statusTtlMs":`+invalid+`}}`)
+			eq(t, c.SegmentOptions, segmentOptions{Git: &gitOptions{}}, "invalid "+invalid)
+		}
+		for _, bad := range []any{math.NaN(), math.Inf(1), math.Inf(-1)} {
+			o := newObject()
+			g := newObject()
+			g.set("statusTtlMs", bad)
+			o.set("git", g)
+			eq(t, parsePowerlineConfig(o, cfgPresets).SegmentOptions, segmentOptions{Git: &gitOptions{}}, "non-finite")
+		}
+	})
+	tw(t, "custom-items", "parsePowerlineConfig validates secondary overflow mode", func(t *testing.T) {
+		unset := cfg(t, `{}`)
+		wrap := cfg(t, `{"secondaryOverflow":" Wrap "}`)
+		invalid := cfg(t, `{"secondaryOverflow":"scroll"}`)
+		eq(t, unset.SecondaryOverflow, "drop", "unset")
+		eq(t, unset.InvalidSecondaryOverflow == nil, true, "unset invalid")
+		eq(t, wrap.SecondaryOverflow, "wrap", "wrap")
+		eq(t, wrap.InvalidSecondaryOverflow == nil, true, "wrap invalid")
+		eq(t, invalid.SecondaryOverflow, "drop", "invalid")
+		eq(t, invalid.InvalidSecondaryOverflow, s("scroll"), "invalid text")
+	})
+	tw(t, "custom-items", "parsePowerlineConfig validates working indicator placement", func(t *testing.T) {
+		unset := cfg(t, `{}`)
+		above := cfg(t, `{"workingIndicatorPlacement":" Above-Powerline "}`)
+		invalid := cfg(t, `{"workingIndicatorPlacement":"below"}`)
+		eq(t, unset.WorkingIndicatorPlacement, "editor-border", "unset")
+		eq(t, unset.InvalidWorkingIndicatorPlacement == nil, true, "unset invalid")
+		eq(t, above.WorkingIndicatorPlacement, "above-powerline", "above")
+		eq(t, above.InvalidWorkingIndicatorPlacement == nil, true, "above invalid")
+		eq(t, invalid.WorkingIndicatorPlacement, "editor-border", "invalid")
+		eq(t, invalid.InvalidWorkingIndicatorPlacement, s("below"), "invalid text")
+	})
+	tw(t, "custom-items", "hiddenExtensionStatusKeys hides keys without declaring custom items", func(t *testing.T) {
+		c := cfg(t, `{"hiddenExtensionStatusKeys":[" mcp ","lsp","mcp",42,""]}`)
+		eq(t, c.HiddenExtensionStatusKeys, []string{"mcp", "lsp"}, "keys")
+		hidden := collectHiddenExtensionStatusKeys(nil, c.HiddenExtensionStatusKeys)
+		eq(t, hidden["mcp"], true, "mcp")
+		eq(t, hidden["lsp"], true, "lsp")
+		eq(t, getNotificationExtensionStatuses([]statusEntry{{"mcp", "[mcp] 3 servers"}}, hidden), []string{}, "notifications")
+	})
+	tw(t, "custom-items", "hiddenExtensionStatusKeys defaults to empty for invalid values", func(t *testing.T) {
+		eq(t, cfg(t, `{"hiddenExtensionStatusKeys":"mcp"}`).HiddenExtensionStatusKeys, []string{}, "keys")
 	})
 }

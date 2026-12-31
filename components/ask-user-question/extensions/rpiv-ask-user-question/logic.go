@@ -111,8 +111,12 @@ func buildItemsForQuestion(q question) []ui.WrappingSelectItem {
 func formatAnswerScalar(a questionAnswer) string {
 	switch a.Kind {
 	case "multi":
-		if len(a.Selected) > 0 {
-			return strings.Join(a.Selected, ", ")
+		values := append([]string{}, a.Selected...)
+		if a.Answer != nil && *a.Answer != "" {
+			values = append(values, *a.Answer)
+		}
+		if len(values) > 0 {
+			return strings.Join(values, ", ")
 		}
 		return noInput
 	case "custom":
@@ -155,19 +159,46 @@ func buildQuestionnaireResponse(r *questionnaireResult, p questionParams) toolOu
 		return buildToolResult(declineMessage, d)
 	}
 	var segments []string
+	var unanswered []int
 	for i := range p.Questions {
+		found := false
 		for _, a := range r.Answers {
 			if a.QuestionIndex == i {
 				segments = append(segments, buildAnswerSegment(a))
+				found = true
 				break
 			}
 		}
+		if !found {
+			unanswered = append(unanswered, i)
+		}
 	}
-	if r.GlobalNote != "" {
-		segments = append(segments, "global note: "+r.GlobalNote+".")
-	}
-	if len(segments) == 0 {
+	hasGlobalNote := r.GlobalNote != ""
+	if len(segments) == 0 && !hasGlobalNote {
 		return buildToolResult(declineMessage, questionnaireResult{Answers: r.Answers, Cancelled: true})
 	}
-	return buildToolResult(envelopePrefix+" "+strings.Join(segments, " ")+" "+envelopeSuffix, *r)
+	if len(unanswered) > 0 {
+		segments = append(segments, buildUnansweredSegment(unanswered, p))
+	}
+	if hasGlobalNote {
+		segments = append(segments, "global note: "+r.GlobalNote+".")
+	}
+	details := *r
+	if len(unanswered) > 0 {
+		details.Unanswered = unanswered
+	}
+	return buildToolResult(envelopePrefix+" "+strings.Join(segments, " ")+" "+envelopeSuffix, details)
+}
+
+// buildUnansweredSegment is `unanswered: "<question>", "<question>".` for a partial submit.
+func buildUnansweredSegment(indexes []int, p questionParams) string {
+	parts := make([]string, len(indexes))
+	for j, i := range indexes {
+		q := ""
+		if i >= 0 && i < len(p.Questions) {
+			q = p.Questions[i].Question
+		}
+		parts[j] = `"` + q + `"`
+	}
+	return "unanswered: " + strings.Join(parts, ", ") + "."
 }

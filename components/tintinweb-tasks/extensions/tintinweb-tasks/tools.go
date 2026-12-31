@@ -454,12 +454,22 @@ func (a *app) taskStop(ctx sdk.Context, p map[string]any) (string, error) {
 		t := a.store.get(resolved)
 		if t != nil && t.Status == statusInProgress {
 			if agentID, _ := t.Metadata["agentId"].(string); agentID != "" {
-				a.store.update(resolved, updateFields{Status: strPtr(statusCompleted)})
-				a.autoClear.trackCompletion(resolved, a.cadence.CurrentTurn)
-				a.stopSubagent(ctx, agentID)
+				// Stop first so the message can reflect the real outcome. The task is marked completed either
+				// way (best-effort stop): a confirmed stop settles it, and an unconfirmed one still reconciles
+				// through the subagents:failed listener if the agent reports later — the agent map keeps the
+				// mapping until then.
+				confirmed := a.stopSubagent(ctx, agentID)
+				// A lifecycle listener may have settled the task during the await; keep its outcome.
+				if cur := a.store.get(resolved); cur != nil && cur.Status == statusInProgress {
+					a.store.update(resolved, updateFields{Status: strPtr(statusCompleted)})
+					a.autoClear.trackCompletion(resolved, a.cadence.CurrentTurn)
+				}
 				a.widget.setActiveTask(resolved, false)
 				a.widget.update()
-				return fmt.Sprintf("Task #%s stopped successfully", resolved), nil
+				if confirmed {
+					return fmt.Sprintf("Task #%s stopped", resolved), nil
+				}
+				return fmt.Sprintf("Task #%s stop requested — not confirmed; it will reconcile when the agent reports.", resolved), nil
 			}
 		}
 		return "", fmt.Errorf("No running background process for task %s", taskID)
@@ -509,6 +519,7 @@ func (a *app) taskExecute(ctx sdk.Context, p map[string]any) (string, error) {
 		}
 		// Mark in_progress and spawn the agent through the bus.
 		a.store.update(taskID, updateFields{Status: strPtr(statusInProgress)})
+		spawnStore := a.store
 		prompt := a.buildTaskPrompt(t, additional)
 		options := map[string]any{"description": t.Subject, "isBackground": true}
 		if maxTurns != nil {
@@ -517,16 +528,22 @@ func (a *app) taskExecute(ctx sdk.Context, p map[string]any) (string, error) {
 		if model != "" {
 			options["model"] = model
 		}
-		agentID, err := a.spawnSubagent(ctx, agentType, prompt, options)
+		agentID, err := a.spawnSubagent(ctx, agentType, prompt, options, func(lateID string) {
+			a.adoptLateAgent(spawnStore, taskID, lateID)
+		})
 		if err != nil {
 			debug("spawn:error task=#"+taskID, err)
-			a.store.update(taskID, updateFields{Status: strPtr(statusPending)})
-			results = append(results, fmt.Sprintf("#%s: spawn failed — %s", taskID, err.Error()))
+			if isTimeoutError(err) {
+				// A timeout does not prove the agent never started. Reverting to pending would invite a
+				// duplicate spawn, so leave it in_progress; a late reply links the agent via adoptLateAgent.
+				results = append(results, fmt.Sprintf("#%s: spawn timed out — the agent is linked if its reply arrives late; if none appears, reset with TaskUpdate status=pending before retrying", taskID))
+			} else {
+				a.store.update(taskID, updateFields{Status: strPtr(statusPending)})
+				results = append(results, fmt.Sprintf("#%s: spawn failed — %s", taskID, err.Error()))
+			}
 			continue
 		}
-		a.agents.set(agentID, taskID)
-		a.store.update(taskID, updateFields{Owner: strPtr(agentID), Metadata: withMeta(t.Metadata, "agentId", agentID)})
-		a.widget.setActiveTask(taskID, true)
+		a.bindAgent(taskID, agentID)
 		launched = append(launched, fmt.Sprintf("#%s → agent %s", taskID, agentID))
 	}
 	// Save the cascade configuration for the completion listener.

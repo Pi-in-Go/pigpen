@@ -1,7 +1,7 @@
 # Adaptations
 
-Every change between the unmodified original (`port/oracle/skills`, obra/superpowers v7.0.0, commit
-`bb92a77741419a4ab5f06e711a283343f1ada0c3`) and the Skills shipped here (`skills/`), written by `port/adapt.py`.
+Every change between the unmodified original (`port/oracle/skills`, obra/superpowers v7.1.0, commit
+`522986dabe61efd8bee711a6ffe30df679cf6195`) and the Skills shipped here (`skills/`), written by `port/adapt.py`.
 Two kinds of change, and no others: the Skill `name` and its directory take the `pigpen-superpowers-` prefix
 (Pigpen's Skill gate requires `pigpen-<name>` and a directory equal to the name), and a reference of the form
 `superpowers:<skill>` becomes `pigpen-superpowers-<skill>`. All other files and bytes are as upstream.
@@ -14,17 +14,17 @@ Two kinds of change, and no others: the Skill `name` and its directory take the 
 | `executing-plans` | `pigpen-superpowers-executing-plans` | changed | SKILL.md: 14 |
 | `finishing-a-development-branch` | `pigpen-superpowers-finishing-a-development-branch` | changed | - |
 | `receiving-code-review` | `pigpen-superpowers-receiving-code-review` | changed | - |
-| `requesting-code-review` | `pigpen-superpowers-requesting-code-review` | changed | - |
-| `subagent-driven-development` | `pigpen-superpowers-subagent-driven-development` | changed | SKILL.md: 6 |
+| `requesting-code-review` | `pigpen-superpowers-requesting-code-review` | changed | SKILL.md: 2 |
+| `subagent-driven-development` | `pigpen-superpowers-subagent-driven-development` | changed | SKILL.md: 3; references/batching.md: 1; references/branch-guard.md: 2; references/cannot-verify.md: 1; references/final-review.md: 3; references/fix-loop.md: 1; references/handling-reports.md: 1; references/preflight.md: 1; references/resuming.md: 1 |
 | `systematic-debugging` | `pigpen-superpowers-systematic-debugging` | changed | SKILL.md: 2 |
 | `test-driven-development` | `pigpen-superpowers-test-driven-development` | changed | writing-good-tests.md: 1 |
 | `using-git-worktrees` | `pigpen-superpowers-using-git-worktrees` | changed | - |
-| `using-superpowers` | `pigpen-superpowers-using-superpowers` | changed | SKILL.md: 2; references/claude-code-tools.md: 2; references/gemini-tools.md: 2 |
+| `using-superpowers` | `pigpen-superpowers-using-superpowers` | changed | SKILL.md: 2; references/claude-code-tools.md: 2; references/gemini-tools.md: 2; references/hermes-tools.md: 2 |
 | `verification-before-completion` | `pigpen-superpowers-verification-before-completion` | changed | - |
 | `writing-plans` | `pigpen-superpowers-writing-plans` | changed | SKILL.md: 5 |
-| `writing-skills` | `pigpen-superpowers-writing-skills` | changed | SKILL.md: 4; testing-skills-with-subagents.md: 1 |
+| `writing-skills` | `pigpen-superpowers-writing-skills` | changed | SKILL.md: 2; references/bulletproofing.md: 1; references/discovery.md: 3; references/flowcharts.md: 1; references/testing-skills-with-subagents.md: 1 |
 
-41 references rewritten in total.
+56 references rewritten in total.
 
 ## The extension
 

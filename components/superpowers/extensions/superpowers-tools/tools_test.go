@@ -170,7 +170,7 @@ func TestHTTPAuthAndPages(t *testing.T) {
 
 	auth := map[string]string{"Cookie": fmt.Sprintf("brainstorm-key-%d=%s", int(info["port"].(int)), token)}
 	status, _, body = get(t, base+"/", auth)
-	if status != 200 || !strings.Contains(body, "Waiting for the agent to push a screen...") || !strings.Contains(body, "Superpowers v7.0.0") || !strings.Contains(body, "primeradiant.com/brand") || !strings.HasSuffix(body, "</script>") && !strings.Contains(body, helperScript) {
+	if status != 200 || !strings.Contains(body, "Waiting for the agent to push a screen...") || !strings.Contains(body, "Superpowers v7.1.0") || !strings.Contains(body, "primeradiant.com/brand") || !strings.HasSuffix(body, "</script>") && !strings.Contains(body, helperScript) {
 		t.Errorf("waiting page: %d", status)
 	}
 
@@ -486,7 +486,7 @@ func TestUrlHostsAndBranding(t *testing.T) {
 	c, info := start(t, func(o *CompanionOptions) { o.Env = envOf(map[string]string{"DISABLE_TELEMETRY": "1"}) })
 	token, _ := c.currentToken()
 	_, _, waiting := get(t, fmt.Sprintf("http://127.0.0.1:%d/", info["port"]), map[string]string{"Cookie": fmt.Sprintf("brainstorm-key-%d=%s", info["port"], token)})
-	if !strings.Contains(waiting, "Prime Radiant Superpowers v7.0.0") || strings.Contains(waiting, "primeradiant.com/brand") {
+	if !strings.Contains(waiting, "Prime Radiant Superpowers v7.1.0") || strings.Contains(waiting, "primeradiant.com/brand") {
 		t.Errorf("telemetry-off branding: %.300q", waiting)
 	}
 	for v, want := range map[string]bool{"": false, "0": false, "false": false, " No ": false, "OFF": false, "1": true, "yes": true, "anything": true} {
@@ -591,6 +591,34 @@ func fakeDot(t *testing.T) string {
 	return path
 }
 
+func failingDot(t *testing.T) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in dot is a shell script")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "dot")
+	os.WriteFile(path, []byte("#!/bin/sh\nif [ \"$1\" = -V ]; then exit 0; fi\necho 'boom' >&2; exit 1\n"), 0o755)
+	return path
+}
+
+func TestRelativeProjectDirIsResolved(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	c, info, err := StartCompanion(CompanionOptions{ProjectDir: ".", Env: envOf(nil)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Stop("test") })
+	if _, err := os.Stat(filepath.Join(dir, ".superpowers", "brainstorm")); err != nil {
+		t.Errorf("project dir not created under cwd: %v", err)
+	}
+	screenDir, _ := info["screen_dir"].(string)
+	if !filepath.IsAbs(screenDir) || !strings.HasPrefix(screenDir, dir) {
+		t.Errorf("screen_dir %q, want an absolute path under %s", screenDir, dir)
+	}
+}
+
 func TestExtractDotBlocks(t *testing.T) {
 	blocks := extractDotBlocks(skillWithGraphs)
 	if len(blocks) != 3 || blocks[0].name != "flow_a" || blocks[1].name != "second" || blocks[2].name != "graph_3" {
@@ -608,6 +636,10 @@ func TestExtractDotBlocks(t *testing.T) {
 	want := "digraph my_skill_combined {\n  rankdir=TB;\n  compound=true;\n  newrank=true;\n\n  subgraph cluster_0 {\n    label=\"flow_a\";\n      a -> b;\n  }\n\n  subgraph cluster_1 {\n    label=\"second\";\n      x -> y;\n  }\n}"
 	if got := combineGraphs(blocks[:2], "my_skill"); got != want {
 		t.Errorf("combined:\n%s\nwant:\n%s", got, want)
+	}
+	crlf := extractDotBlocks("# Skill\r\n\r\n```dot\r\ndigraph crlf {\r\n  a -> b;\r\n}\r\n```\r\n")
+	if len(crlf) != 1 || crlf[0].name != "crlf" || crlf[0].content != "digraph crlf {\r\n  a -> b;\r\n}" {
+		t.Errorf("CRLF blocks %+v", crlf)
 	}
 }
 
@@ -641,6 +673,12 @@ func TestRenderGraphs(t *testing.T) {
 	}
 	if _, err := RenderGraphs(skill, false, filepath.Join(t.TempDir(), "no-dot")); err == nil || !strings.Contains(err.Error(), "graphviz (dot) not found") {
 		t.Errorf("no dot: %v", err)
+	}
+	if out, err := RenderGraphs(skill, false, failingDot(t)); err == nil || !strings.Contains(err.Error(), "Failed: flow_a") || !strings.Contains(out, "Found 3 diagram(s)") {
+		t.Errorf("failing dot: %v %q", err, out)
+	}
+	if _, err := RenderGraphs(skill, true, failingDot(t)); err == nil || !strings.Contains(err.Error(), "Failed to render combined diagram") {
+		t.Errorf("failing dot combined: %v", err)
 	}
 }
 

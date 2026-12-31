@@ -10,7 +10,7 @@ import (
 // The refusals of the dialog walker, which answers a terminal host that cannot render the questionnaire (these rigs):
 // not twins of the original's tests, which have no such case.
 
-const refusalTail = " yet. Install the original extension, npm:@juicesharp/rpiv-ask-user-question@2.11.0, which runs unchanged in PiG."
+const refusalTail = " yet. Install the original extension, npm:@juicesharp/rpiv-ask-user-question@2.16.0, which runs unchanged in PiG."
 
 func refusalHead(feature string) string {
 	return "@pi-in-go/pigpen-ask-user-question (Go port) does not support " + feature
@@ -49,7 +49,7 @@ func TestRefusesACustomCollapseKey(t *testing.T) {
 		t.Fatalf("got %q, want it to contain %q", got, want)
 	}
 	eq(t, r.dialogCount(), 0, "no dialog is shown")
-	eq(t, channels(r), "rpiv:ask-user:prompt rpiv:ask-user:blocked rpiv:ask-user:blocked", "only the questionnaire attempt emits")
+	eq(t, channels(r), "rpiv:ask-user:prompt rpiv:ask-user:blocked herdr:blocked rpiv:ask-user:blocked herdr:blocked", "only the questionnaire attempt emits")
 }
 
 func TestKeepsDefaultAndOffCollapseKeys(t *testing.T) {
@@ -79,7 +79,7 @@ func TestRefusesAPreviewBeyondTheDialogCut(t *testing.T) {
 		t.Fatalf("got %q, want it to contain %q", got, want)
 	}
 	eq(t, r.dialogCount(), 0, "no dialog is shown")
-	eq(t, channels(r), "rpiv:ask-user:prompt rpiv:ask-user:blocked rpiv:ask-user:blocked", "only the questionnaire attempt emits")
+	eq(t, channels(r), "rpiv:ask-user:prompt rpiv:ask-user:blocked herdr:blocked rpiv:ask-user:blocked herdr:blocked", "only the questionnaire attempt emits")
 }
 
 func TestPreviewLengthIsCountedInUTF16Units(t *testing.T) {

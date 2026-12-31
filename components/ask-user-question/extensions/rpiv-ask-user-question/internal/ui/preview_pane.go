@@ -10,7 +10,9 @@ import (
 // PreviewPaneProps is the per-tick projection of PreviewPane state. upstream: PreviewPaneProps. InputMode is true
 // while the "other" row is focused and accepting input; it drives the full-width early returns.
 type PreviewPaneProps struct {
-	NotesVisible  bool
+	NotesVisible bool
+	// HasNote: the question carries a saved note, so the affordance offers to edit it.
+	HasNote       bool
 	SelectedIndex int
 	Focused       bool
 	InputMode     bool
@@ -57,7 +59,18 @@ func (p *PreviewPane) getAdaptiveLeft(paneWidth int) int {
 }
 
 func (p *PreviewPane) SetProps(props PreviewPaneProps) { p.props = props }
-func (p *PreviewPane) HandleInput(data string)         {}
+
+// notesAffordance is the notes affordance shown under the preview: while focused with the editor closed.
+func (p *PreviewPane) notesAffordance() string {
+	if !p.props.Focused || p.props.NotesVisible {
+		return NotesAffordanceNone
+	}
+	if p.props.HasNote {
+		return NotesAffordanceEdit
+	}
+	return NotesAffordanceAdd
+}
+func (p *PreviewPane) HandleInput(data string) {}
 
 func (p *PreviewPane) Invalidate() {
 	p.previewBlock.Invalidate()
@@ -81,7 +94,7 @@ func (p *PreviewPane) Render(width int) []string {
 	for range StackedGapRows {
 		out = append(out, "")
 	}
-	return append(out, p.previewBlock.RenderBlock(width, p.props.SelectedIndex, mode, p.props.Focused, p.props.NotesVisible)...)
+	return append(out, p.previewBlock.RenderBlock(width, p.props.SelectedIndex, mode, p.notesAffordance())...)
 }
 
 func (p *PreviewPane) FocusedItemRowRange(width int) (int, int) {
@@ -153,7 +166,7 @@ func (p *PreviewPane) renderSideBySide(width int, mode PreviewLayoutMode) []stri
 
 func (p *PreviewPane) renderPaddedPreviewLines(colWidth int, mode PreviewLayoutMode) []string {
 	inner := max(1, colWidth-PreviewPaddingLeft)
-	contentLines := p.previewBlock.RenderBlock(inner, p.props.SelectedIndex, mode, p.props.Focused, p.props.NotesVisible)
+	contentLines := p.previewBlock.RenderBlock(inner, p.props.SelectedIndex, mode, p.notesAffordance())
 	first := ""
 	if len(contentLines) > 0 {
 		first = contentLines[0]

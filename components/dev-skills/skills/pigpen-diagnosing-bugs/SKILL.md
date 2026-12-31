@@ -3,7 +3,7 @@ name: pigpen-diagnosing-bugs
 description: Diagnosis loop for hard bugs and performance regressions. Use when the user says "diagnose"/"debug this", or reports something broken/throwing/failing/slow.
 ---
 
-Adapted from `skills/engineering/diagnosing-bugs/SKILL.md` of mattpocock/skills at d81f3a1
+Adapted from `skills/engineering/diagnosing-bugs/SKILL.md` of mattpocock/skills at d1478fc
 (MIT), condensed. The changes are listed in the Package's CREDITS.md.
 
 # Diagnosing Bugs
@@ -91,7 +91,7 @@ Write the regression test **before the fix**, but only if there is a **correct s
 If a correct seam exists:
 
 1. Turn the minimised repro into a failing test at that seam.
-2. Watch it fail.
+2. Watch it fail. If you forced the red by mutating code or a fixture, `diff` against a pristine copy to prove the mutation landed before you trust it.
 3. Apply the fix.
 4. Watch it pass, then revert the fix and confirm the test goes red again: a regression test that cannot fail guards nothing.
 5. Re-run the Phase 1 feedback loop against the original (un-minimised) scenario.

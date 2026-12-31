@@ -1,7 +1,7 @@
 {
   "name": "@pi-in-go/pigpen-superpowers",
   "version": "0.3.0",
-  "description": "The skills of obra/superpowers (Jesse Vincent) at release v7.0.0, with PiG's Skill names, and a Go port of its Pi extension that injects the using-superpowers bootstrap into the first model request of a session and after each compaction",
+  "description": "The skills of obra/superpowers (Jesse Vincent) at release v7.1.0, with PiG's Skill names, and a Go port of its Pi extension that injects the using-superpowers bootstrap into every model request of a session and after each compaction",
   "keywords": [
     "pig-package",
     "skills",

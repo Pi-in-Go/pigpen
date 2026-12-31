@@ -1,6 +1,7 @@
 {
  "auto-follow-up": [
   "a steered message Jev is confident can wait is queued as a follow-up",
+  "custom-message turns preserve the last user task and later user prompts still update it",
   "corrections and unsure answers stay as steering",
   "Esc while Jev decides returns the messages to the editor in order instead of starting a new turn",
   "a run that finishes on its own during the Jev call still delivers the message",
@@ -101,6 +102,10 @@
   "configured separators resolve independently of presets",
   "${style} separator leaves padding to the footer renderer",
   "parsePowerlineConfig validates primary powerline placement",
+  "parsePowerlineConfig validates outer padding without coercion",
+  "parsePowerlineConfig validates git status refresh TTL without coercion",
+  "parsePowerlineConfig validates secondary overflow mode",
+  "parsePowerlineConfig validates working indicator placement",
   "parsePowerlineConfig supports queue compact prompt mode",
   "parsePowerlineConfig supports welcome and legacy sharp-S settings",
   "parsePowerlineConfig extracts supported segment options",
@@ -113,6 +118,8 @@
   "nextPowerlineSettingWithOptions preserves object settings",
   "nextPowerlineSettingWithOptions converts string presets to object settings",
   "collectHiddenExtensionStatusKeys includes default custom status keys",
+  "hiddenExtensionStatusKeys hides keys without declaring custom items",
+  "hiddenExtensionStatusKeys defaults to empty for invalid values",
   "normalizeCompactExtensionStatus strips baked-in trailing separators",
   "normalizeExtensionStatusValue keeps notification-style statuses renderable for custom items",
   "getNotificationExtensionStatuses skips promoted hidden status keys"
@@ -135,6 +142,9 @@
   "render scheduler allows callbacks to schedule follow-up renders",
   "render scheduler cancels pending status renders"
  ],
+ "git-bash-invalidation": [
+  "bash tool results invalidate the git status cache"
+ ],
  "git-optional-locks": [
   "read-only git commands opt out of git's optional index lock",
   "readOnlyGitEnv overrides an inherited GIT_OPTIONAL_LOCKS=1",
@@ -151,6 +161,8 @@
   "branch lookup works when git lacks branch --show-current",
   "cwd changes clear displayed status, branch and host, including in-flight reads",
   "attached, detached and worktree branch displays follow repository transitions",
+  "status refresh honors the configured TTL",
+  "status refresh defaults to a one-second TTL",
   "detectGitHost recognizes known hosts over SSH and HTTPS",
   "detectGitHost normalizes www and sub-domains",
   "detectGitHost treats unknown or self-hosted remotes as a generic host",
@@ -181,7 +193,7 @@
  "post-compaction-queue": [
   "successful retry keeps readiness through busy settlement without inbox I/O",
   "new compaction cancellation and session replacement retire pending readiness",
-  "reload -\u003e editor /compact -\u003e captured prompt starts after delayed manual completion without agent_settled"
+  "reload -> editor /compact -> captured prompt starts after delayed manual completion without agent_settled"
  ],
  "queue-store": [
   "queue store summarizes queued and blocked prompts",
@@ -254,7 +266,19 @@
   "cache recomputes when the last event is replaced with a same-sized list",
   "cache does not rescan for in-place changes to non-trailing events",
   "reset forces recomputation",
-  "index.ts wires the token stats cache into buildSegmentContext"
+  "index.ts wires the token stats cache into buildSegmentContext",
+  "billed ${stopReason} counts without replacing the last usable assistant",
+  "SessionUsageCache keeps the latest-request rate current through a model switch, streaming and compaction",
+  "lastRequestCache follows the latest usable request and resets on compaction or model switch",
+  "${type} charges count without affecting assistant/context state and refresh at the tail",
+  "native tool usage wins over legacy details on the same result, including zero usage",
+  "malformed usage and legacy costs cannot poison totals",
+  "full ledger accounting stays separate from same-size branch navigation and idle charges",
+  "cache switches between legacy-only and native usage on the same tail",
+  "full ledger cache does not rescan historical usage on unchanged renders",
+  "ledger count catches appends followed by a return to the cached leaf",
+  "tree navigation resets snapshots on SDKs without a ledger count",
+  "malformed metadata is safe in cached as well as direct accounting"
  ],
  "usage-display": [
   "context_pct defaults to the full tokens/window rendering",
@@ -265,7 +289,20 @@
   "cache_read defaults to raw token count",
   "cache_read percent format renders the cache hit rate",
   "cache_read both format renders raw token count and cache hit rate",
+  "cache_read hit rate counts cache writes as prompt tokens",
+  "cache_read hit rate is zero when the prompt was only written to the cache",
   "cache_read percent and both formats handle zero input without NaN",
+  "parsePowerlineConfig accepts the request cache_read format",
+  "cache_read request format renders the latest request's hit rate, counting cache writes",
+  "cache_read request format shows a placeholder until a request completes after a reset",
+  "cache_read request format shows a request with no prompt tokens as a placeholder",
+  "cache_read request format stays visible for a request that only wrote to the cache",
+  "cache_read request format colors the hit rate by band",
+  "cache_read request format colors can be overridden through the colors config",
+  "cache_read session-request format shows the session rate and the latest request's rate",
+  "cache_read session-request format shows a placeholder for the latest request until one completes",
+  "cache_read session-request format colors each rate by its own band",
+  "cache_read session-request format is hidden without cache activity",
   "queue segment hides when empty",
   "queue segment summarizes queued and blocked items",
   "queue segment highlights compaction-held prompts",

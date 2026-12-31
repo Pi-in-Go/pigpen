@@ -52,6 +52,7 @@ type fetchProvider interface {
 type providerMeta struct {
 	Name, Label    string
 	EnvVar         string
+	FallbackEnvVar string
 	BaseURLEnvVar  string
 	DefaultBaseURL string
 	Roles          []string
@@ -60,20 +61,21 @@ type providerMeta struct {
 }
 
 const (
-	braveKeyEnv      = "BRAVE_SEARCH_API_KEY"
-	tavilyKeyEnv     = "TAVILY_API_KEY"
-	serperKeyEnv     = "SERPER_API_KEY"
-	exaKeyEnv        = "EXA_API_KEY"
-	youcomKeyEnv     = "YOUCOM_API_KEY"
-	jinaKeyEnv       = "JINA_API_KEY"
-	firecrawlKeyEnv  = "FIRECRAWL_API_KEY"
-	perplexityKeyEnv = "PERPLEXITY_API_KEY"
-	searxngKeyEnv    = "SEARXNG_API_KEY"
-	searxngURLEnv    = "SEARXNG_URL"
-	searxngDefault   = "http://localhost:8080"
-	ollamaKeyEnv     = "OLLAMA_API_KEY"
-	ollamaHostEnv    = "OLLAMA_HOST"
-	ollamaDefault    = "http://localhost:11434"
+	braveKeyEnv          = "BRAVE_SEARCH_API_KEY"
+	tavilyKeyEnv         = "TAVILY_API_KEY"
+	serperKeyEnv         = "SERPER_API_KEY"
+	exaKeyEnv            = "EXA_API_KEY"
+	youcomKeyEnv         = "YOUCOM_API_KEY"
+	youcomFallbackKeyEnv = "YDC_API_KEY"
+	jinaKeyEnv           = "JINA_API_KEY"
+	firecrawlKeyEnv      = "FIRECRAWL_API_KEY"
+	perplexityKeyEnv     = "PERPLEXITY_API_KEY"
+	searxngKeyEnv        = "SEARXNG_API_KEY"
+	searxngURLEnv        = "SEARXNG_URL"
+	searxngDefault       = "http://localhost:8080"
+	ollamaKeyEnv         = "OLLAMA_API_KEY"
+	ollamaHostEnv        = "OLLAMA_HOST"
+	ollamaDefault        = "http://localhost:11434"
 )
 
 // providers is the ordered list of backends. upstream: providers/index.ts:63-74.
@@ -82,7 +84,7 @@ var providers = []providerMeta{
 	{Name: "tavily", Label: "Tavily", EnvVar: tavilyKeyEnv, Roles: []string{"search", "fetch"}},
 	{Name: "serper", Label: "Serper", EnvVar: serperKeyEnv, Roles: []string{"search"}},
 	{Name: "exa", Label: "Exa", EnvVar: exaKeyEnv, Roles: []string{"search", "fetch"}},
-	{Name: "youcom", Label: "You.com", EnvVar: youcomKeyEnv, Roles: []string{"search", "fetch"}},
+	{Name: "youcom", Label: "You.com", EnvVar: youcomKeyEnv, FallbackEnvVar: youcomFallbackKeyEnv, Roles: []string{"search", "fetch"}},
 	{Name: "jina", Label: "Jina", EnvVar: jinaKeyEnv, Roles: []string{"search", "fetch"}},
 	{Name: "firecrawl", Label: "Firecrawl", EnvVar: firecrawlKeyEnv, Roles: []string{"search", "fetch"}},
 	{Name: "perplexity", Label: "Perplexity", EnvVar: perplexityKeyEnv, Roles: []string{"search"}},

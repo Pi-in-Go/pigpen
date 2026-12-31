@@ -1,7 +1,7 @@
 {
   "name": "@pi-in-go/pigpen-ponytail",
   "version": "0.1.1",
-  "description": "Go port of @dietrichgebert/ponytail for PiG: the lazy-senior-dev ruleset (lite, full, ultra), /ponytail and its review, audit, gain, debt and help commands, and six Skills",
+  "description": "Go port of @dietrichgebert/ponytail for PiG: the lazy-senior-dev ruleset (lite, full, ultra), /ponytail and its review, audit, gain, debt, help and task-to-pr commands, and seven Skills",
   "keywords": [
     "pig-package",
     "ponytail",
@@ -46,7 +46,8 @@
       "skills/pigpen-ponytail-debt",
       "skills/pigpen-ponytail-gain",
       "skills/pigpen-ponytail-help",
-      "skills/pigpen-ponytail-review"
+      "skills/pigpen-ponytail-review",
+      "skills/pigpen-ponytail-task-to-pr"
     ]
   }
 }

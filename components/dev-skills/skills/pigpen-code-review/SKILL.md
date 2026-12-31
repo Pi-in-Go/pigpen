@@ -4,7 +4,7 @@ description: "Review the changes since a fixed point (commit, branch, tag, or me
 disable-model-invocation: true
 ---
 
-Adapted from `skills/engineering/code-review/SKILL.md` of mattpocock/skills at d81f3a1
+Adapted from `skills/engineering/code-review/SKILL.md` of mattpocock/skills at d1478fc
 (MIT). The changes are listed in the Package's CREDITS.md.
 
 Two-axis review of the diff between `HEAD` and a fixed point the user supplies:
@@ -12,7 +12,7 @@ Two-axis review of the diff between `HEAD` and a fixed point the user supplies:
 - **Standards**: does the code conform to this repo's documented coding standards?
 - **Spec**: does the code faithfully implement the originating issue / spec?
 
-If subagents are available, run both axes as **parallel sub-agents** so they don't pollute each other's context, then aggregate their findings; otherwise run the two axes one after the other yourself.
+If subagents are available, run both axes as **parallel sub-agents** so they don't pollute each other's context: start every sub-agent with a fresh context window, issue both calls together in the foreground, and aggregate the reports they return. Otherwise run the two axes one after the other yourself.
 
 This is a user-selected evaluation after the change works. Read the evidence that it works (run output, test results, a manual check) before reviewing. If there is none, report that gap instead of substituting a broad automated suite. Focused commands may verify a concrete finding.
 
@@ -37,7 +37,7 @@ Look for the originating spec, in this order:
 
 ### 3. Identify the standards sources
 
-Anything in the repo that documents how code should be written, such as `CODING_STANDARDS.md`, `CONTRIBUTING.md`, agent instructions, or lint and style rules.
+Search the repo for every file that documents how code should be written, including agent instructions and lint and style rules. When `CODING_STANDARDS.md` or `CONTRIBUTING.md` exists, it must be on the list.
 
 On top of whatever the repo documents, the Standards axis always carries the **smell baseline** below: a fixed set of Fowler code smells (_Refactoring_, ch.3) that applies even when a repo documents nothing. Two rules bind it:
 

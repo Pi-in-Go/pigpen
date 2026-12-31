@@ -90,8 +90,6 @@ export interface JevConfig {
 	apiKeyFile: string | undefined;
 	timeoutMs: number;
 	retries: number;
-	/** Cap on the serialized state handed to Jev. */
-	maxStateChars: number;
 	gate: GateConfig;
 	output: OutputConfig;
 }
@@ -121,7 +119,6 @@ export function defaultJevConfig(): JevConfig {
 		apiKeyFile: undefined,
 		timeoutMs: DEFAULT_TIMEOUT_MS,
 		retries: DEFAULT_RETRIES,
-		maxStateChars: 8000,
 		gate: {
 			enabled: true,
 			mode: "shadow",
@@ -134,7 +131,7 @@ export function defaultJevConfig(): JevConfig {
 		},
 		output: {
 			enabled: true,
-			tools: ["bash"],
+			tools: ["bash", "codemode"],
 			outputChars: 2000,
 			leakThreshold: 0.9,
 			minConfidence: 0.6,
@@ -270,8 +267,6 @@ function readConfigFile(path: string, warnings: string[]): ParsedConfigFile {
 	if (timeoutMs !== undefined) out.timeoutMs = timeoutMs;
 	const retries = asNonNegativeInt(Reflect.get(parsed, "retries"));
 	if (retries !== undefined) out.retries = retries;
-	const maxStateChars = asPositiveInt(Reflect.get(parsed, "maxStateChars"));
-	if (maxStateChars !== undefined) out.maxStateChars = maxStateChars;
 
 	const gate = Reflect.get(parsed, "gate");
 	if (typeof gate === "object" && gate !== null) {
@@ -327,7 +322,27 @@ function readConfigFile(path: string, warnings: string[]): ParsedConfigFile {
 		out.output = parsedOutput;
 	}
 
+	for (const key of ignoredKeys(parsed, out)) {
+		warnings.push(`${path}: ignored ${key} (unknown key or unusable value)`);
+	}
 	return out;
+}
+
+function ignoredKeys(raw: object, kept: object, prefix = ""): string[] {
+	const ignored: string[] = [];
+	for (const [key, value] of Object.entries(raw)) {
+		const parsed: unknown = Reflect.get(kept, key);
+		if (parsed === undefined) {
+			ignored.push(`${prefix}${key}`);
+		} else if (isPlainObject(value) && isPlainObject(parsed)) {
+			ignored.push(...ignoredKeys(value, parsed, `${prefix}${key}.`));
+		}
+	}
+	return ignored;
+}
+
+function isPlainObject(value: unknown): value is object {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function asToolNames(value: unknown): string[] | undefined {

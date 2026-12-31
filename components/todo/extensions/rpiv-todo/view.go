@@ -1,6 +1,10 @@
 package rpiv_todo
 
-import "strconv"
+import (
+	"fmt"
+	"strconv"
+	"strings"
+)
 
 // themer is the part of the host theme the views use (sdk.UITheme satisfies it).
 type themer interface {
@@ -103,15 +107,22 @@ func formatCommandTaskLine(t task, glyph string) string {
 // upstream: view/format.ts:101-120.
 func renderTodoCall(args params, theme themer, state taskState) string {
 	action, _ := text(args, "action")
-	glyph, ok := actionGlyph[action]
-	if !ok {
-		glyph = action
+	out := theme.Fg("toolTitle", theme.Bold("todo "))
+	if action != "" {
+		glyph, ok := actionGlyph[action]
+		if !ok {
+			glyph = action
+		}
+		out += theme.Fg("muted", glyph)
 	}
-	out := theme.Fg("toolTitle", theme.Bold("todo ")) + theme.Fg("muted", glyph)
 	switch {
 	case action == "create" && args["subject"] != nil && args["subject"] != "":
 		subject, _ := text(args, "subject")
 		out += " " + theme.Fg("dim", sanitizeTerminalText(subject))
+	case action == "create":
+		if tasks, ok := arrayValue(args["tasks"]); ok {
+			out += " " + theme.Fg("dim", fmt.Sprintf("%d tasks", len(tasks)))
+		}
 	case (action == "update" || action == "get" || action == "delete") && args["id"] != nil:
 		id, _ := number(args["id"])
 		subject, _ := selectTaskSubjectByID(state, id)
@@ -127,9 +138,24 @@ func renderTodoCall(args params, theme themer, state taskState) string {
 	return out
 }
 
-// renderTodoResult is the result's status echo: only create, update and delete advertise a status; the
-// other actions fall back to a plain ✓. upstream: view/format.ts:129-164.
-func renderTodoResult(details *taskDetails, theme themer) string {
+// renderTodoResult is the result's status echo: a failed call renders ✗ with its reason; a successful
+// create, update or delete echoes a status; anything else is ✓. upstream: view/format.ts:129-164.
+func renderTodoResult(details *taskDetails, theme themer, isError bool, contentText string) string {
+	reducerError := ""
+	if details != nil {
+		reducerError = details.Error
+	}
+	if isError || reducerError != "" {
+		message := reducerError
+		if message == "" {
+			message = contentText
+		}
+		line := sanitizeTerminalText(strings.Split(message, "\n")[0])
+		if line == "" {
+			return theme.Fg("error", "✗")
+		}
+		return theme.Fg("error", "✗ "+line)
+	}
 	status := ""
 	if details != nil {
 		last := func() string {

@@ -1,7 +1,7 @@
 package a2aext
 
 // Interoperability with kagent. kagent speaks A2A 1.0 through a2a-go v2 (kagent's go.mod
-// requires github.com/a2aproject/a2a-go/v2 v2.6.0, the version pinned here). The test drives a
+// requires github.com/a2aproject/a2a-go/v2 v2.9.0, the version pinned here). The test drives a
 // real kagent A2A server: kagent's own adk/pkg/a2a/server package with an echo executor
 // (port/interop/kagent, built by scripts/interop-kagent.mjs from a kagent checkout).
 // Without KAGENT_A2A_ECHO the tests are skipped, by name, and the report says so.

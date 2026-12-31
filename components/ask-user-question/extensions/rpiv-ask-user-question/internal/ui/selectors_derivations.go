@@ -48,3 +48,16 @@ func SelectActivePreviewPaneIndex(currentTab, totalQuestions int) int {
 	}
 	return min(currentTab, totalQuestions-1)
 }
+
+// SelectSavedNote is the committed note for a question tab, or ok=false when it has none. The in-flight
+// side-band is authoritative (a note saved before the question is answered lives only there, and a present
+// empty string means cleared), with answer.notes as the mirror. upstream: selectSavedNote.
+func SelectSavedNote(notesByTab map[int]string, answers map[int]QuestionAnswer, tab int) (string, bool) {
+	if note, ok := notesByTab[tab]; ok {
+		return note, note != ""
+	}
+	if a, ok := answers[tab]; ok && a.Notes != "" {
+		return a.Notes, true
+	}
+	return "", false
+}

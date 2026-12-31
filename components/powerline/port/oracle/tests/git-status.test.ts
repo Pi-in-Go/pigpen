@@ -10,7 +10,9 @@ function fixture(t: test.TestContext) {
   const root = mkdtempSync(join(tmpdir(), "powerline-git-status-"));
   t.after(async () => {
     await waitForGitUpdates();
-    rmSync(root, { recursive: true, force: true });
+    // A git lookup that hit runGit's timeout resolves before the killed git.exe
+    // exits; on Windows its handle on the directory fails rmSync with EPERM.
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
   const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
   const repo = (name: string, host: string) => {
@@ -189,6 +191,54 @@ test("attached, detached and worktree branch displays follow repository transiti
   await waitForGitUpdates();
   assert.deepEqual(getGitStatus("feature", "full", worktree), { branch: "feature", staged: 0, unstaged: 1, untracked: 1 });
   assert.deepEqual(getGitStatus("main", "off", cwd), { branch: "main", staged: 0, unstaged: 0, untracked: 0 });
+});
+
+test("status refresh honors the configured TTL", async (t) => {
+  const { repo } = fixture(t);
+  const cwd = repo("main", "github.com");
+  let now = 1_000;
+  t.mock.method(Date, "now", () => now);
+
+  writeFileSync(join(cwd, "dirty"), "dirty");
+  getGitStatus("main", "full", cwd, 10_000);
+  await waitForGitUpdates();
+  assert.deepEqual(getGitStatus("main", "full", cwd, 10_000), { branch: "main", staged: 0, unstaged: 0, untracked: 1 });
+
+  // Inside the configured TTL, no background refresh picks up the new file.
+  writeFileSync(join(cwd, "another"), "dirty");
+  now += 5_000;
+  getGitStatus("main", "full", cwd, 10_000);
+  await waitForGitUpdates();
+  assert.deepEqual(getGitStatus("main", "full", cwd, 10_000), { branch: "main", staged: 0, unstaged: 0, untracked: 1 });
+
+  // Once the TTL elapsed, the next render refreshes in the background.
+  now += 5_000;
+  getGitStatus("main", "full", cwd, 10_000);
+  await waitForGitUpdates();
+  assert.deepEqual(getGitStatus("main", "full", cwd, 10_000), { branch: "main", staged: 0, unstaged: 0, untracked: 2 });
+});
+
+test("status refresh defaults to a one-second TTL", async (t) => {
+  const { repo } = fixture(t);
+  const cwd = repo("main", "github.com");
+  let now = 1_000;
+  t.mock.method(Date, "now", () => now);
+
+  writeFileSync(join(cwd, "dirty"), "dirty");
+  getGitStatus("main", "full", cwd);
+  await waitForGitUpdates();
+  assert.deepEqual(getGitStatus("main", "full", cwd), { branch: "main", staged: 0, unstaged: 0, untracked: 1 });
+
+  writeFileSync(join(cwd, "another"), "dirty");
+  now += 999;
+  getGitStatus("main", "full", cwd);
+  await waitForGitUpdates();
+  assert.deepEqual(getGitStatus("main", "full", cwd), { branch: "main", staged: 0, unstaged: 0, untracked: 1 });
+
+  now += 1;
+  getGitStatus("main", "full", cwd);
+  await waitForGitUpdates();
+  assert.deepEqual(getGitStatus("main", "full", cwd), { branch: "main", staged: 0, unstaged: 0, untracked: 2 });
 });
 
 test("detectGitHost recognizes known hosts over SSH and HTTPS", () => {

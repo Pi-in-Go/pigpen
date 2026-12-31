@@ -18,15 +18,15 @@ packages:
   subagents: local:../../components/tintinweb-subagents
   ponytail: local:../../components/ponytail
 extensions:
-  # Task tracking (tintinweb, @tintinweb/pi-tasks 0.9.0, MIT): TaskCreate, TaskList, TaskGet, TaskUpdate, TaskOutput, TaskStop, TaskExecute and /tasks.
+  # Task tracking (tintinweb, @tintinweb/pi-tasks 0.9.1, MIT): TaskCreate, TaskList, TaskGet, TaskUpdate, TaskOutput, TaskStop, TaskExecute and /tasks.
   - name: tintinweb-tasks
     origins: [package:tasks]
     tools: [TaskCreate, TaskExecute, TaskGet, TaskList, TaskOutput, TaskStop, TaskUpdate]
-  # The ask_user_question tool (juicesharp, @juicesharp/rpiv-ask-user-question 2.11.0, MIT); slice A: the dialog walker.
+  # The ask_user_question tool (juicesharp, @juicesharp/rpiv-ask-user-question 2.16.0, MIT).
   - name: rpiv-ask-user-question
     origins: [package:ask-user-question]
     tools: [ask_user_question]
-  # Live web (juicesharp, @juicesharp/rpiv-web-tools 2.12.0, MIT): web_search over ten providers, web_fetch and /web-tools. No GitHub interceptor.
+  # Live web (juicesharp, @juicesharp/rpiv-web-tools 2.16.0, MIT): web_search over ten providers, web_fetch and /web-tools. No GitHub interceptor.
   - name: rpiv-web-tools
     origins: [package:web-tools]
     tools: [web_fetch, web_search]
@@ -34,7 +34,7 @@ extensions:
   - name: tintinweb-subagents
     origins: [package:subagents]
     tools: [Agent, get_subagent_result, steer_subagent]
-  # The ponytail mode (Dietrich Gebert, @dietrichgebert/ponytail 4.10.0, MIT): /ponytail and the review, audit, gain, debt and help commands.
+  # The ponytail mode (Dietrich Gebert, @dietrichgebert/ponytail 5.4.0, MIT): /ponytail and the review, audit, gain, debt, help and task-to-pr commands.
   - name: ponytail
     origins: [package:ponytail]
 skills:
@@ -51,7 +51,9 @@ skills:
     origins: [package:ponytail]
   - name: pigpen-ponytail-review
     origins: [package:ponytail]
-  # The Superpowers skills (Jesse Vincent, obra/superpowers v7.0.0, MIT); names prefixed pigpen-superpowers-.
+  - name: pigpen-ponytail-task-to-pr
+    origins: [package:ponytail]
+  # The Superpowers skills (Jesse Vincent, obra/superpowers v7.1.0, MIT); names prefixed pigpen-superpowers-.
   - name: pigpen-superpowers-brainstorming
     origins: [package:superpowers]
   - name: pigpen-superpowers-diagnosing-superpowers

@@ -1,4 +1,4 @@
-// Package superpowers_tools is the Go port of the two Node helpers of obra/superpowers v7.0.0 that its Skills tell the model
+// Package superpowers_tools is the Go port of the two Node helpers of obra/superpowers v7.1.0 that its Skills tell the model
 // to run: the visual companion server of the brainstorming Skill (skills/brainstorming/scripts/server.cjs,
 // start-server.sh, stop-server.sh) and the flowchart renderer of the writing-skills Skill (render-graphs.js). Each is a
 // tool here, so no Node is needed at run time.

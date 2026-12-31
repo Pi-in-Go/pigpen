@@ -513,3 +513,33 @@ func TestToolReportsAHostFailure(t *testing.T) {
 		t.Fatalf("failure = %q, want the host's error", failure)
 	}
 }
+
+func TestToolPersistsStateEntries(t *testing.T) {
+	tw(t, fRegister, "appends the call's details snapshot as a state entry on create / update / delete / clear", func(t *testing.T) {
+		r := startRig(t, HostOptions{})
+		r.call(map[string]any{"action": "create", "subject": "a"})
+		r.call(map[string]any{"action": "update", "id": 1.0, "status": "in_progress"})
+		r.call(map[string]any{"action": "delete", "id": 1.0})
+		_, last := r.call(map[string]any{"action": "clear"})
+		entries := r.CallsTo("appendEntry")
+		if len(entries) != 4 {
+			t.Fatalf("entries = %d", len(entries))
+		}
+		for _, e := range entries {
+			eq(t, e.Args["customType"], "rpiv-todo-state", "customType")
+		}
+		lastData := entries[len(entries)-1].Args["data"].(map[string]any)
+		eq(t, lastData["nextId"], last["nextId"], "nextId")
+		eq(t, len(lastData["tasks"].([]any)), 0, "cleared tasks")
+	})
+	tw(t, fRegister, "appends nothing for reads, failures, or a no-effect update", func(t *testing.T) {
+		r := startRig(t, HostOptions{})
+		r.call(map[string]any{"action": "create", "subject": "a"})
+		before := len(r.CallsTo("appendEntry"))
+		r.call(map[string]any{"action": "list"})
+		r.call(map[string]any{"action": "get", "id": 1.0})
+		r.call(map[string]any{"action": "update", "id": 99.0, "status": "completed"})
+		r.call(map[string]any{"action": "update", "id": 1.0, "status": "pending"})
+		eq(t, len(r.CallsTo("appendEntry")), before, "no new entries")
+	})
+}

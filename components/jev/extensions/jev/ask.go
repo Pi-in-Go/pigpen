@@ -80,8 +80,7 @@ func (x *ext) execAsk(ctx sdk.Context, params map[string]any) (any, error) {
 	}
 	gctx, cancel := goContext(ctx)
 	defer cancel()
-	// maxStateChars caps what the model can send, like the gate's state.
-	resp, err := s.be.Ask(gctx, ctx, jsonString(elide(state, s.cfg.MaxStateChars)), true, qs)
+	resp, err := s.be.Ask(gctx, ctx, jsonString(state), true, qs)
 	if err != nil {
 		return askFail("%s", x.redact(err.Error()))
 	}

@@ -341,8 +341,8 @@ test('the real ports list', async (t) => {
     const by = Object.fromEntries(data.ports.map((p) => [p.id, p]));
     assert.equal(by['web-search'].upstream.commit, '9a734ed195da2f4cccc2fb5e7128f6774a380f47');
     assert.equal(by.acp.upstream.commit, 'b0581c9c1d675e634234674484247008b03d69b4');
-    assert.equal(by.jev.upstream.commit, '88e5fb3888948e7065110d47cdf6ac57abb71ba4');
-    assert.equal(by.a2a.upstream.commit, 'ebf17c56ef7e63c72883a45454a538bbc0df66b8');
+    assert.equal(by.jev.upstream.commit, 'cbbc35dacee9337e575f7de913ef2757ad64a198');
+    assert.equal(by.a2a.upstream.commit, 'c746bfd5e4db3806d423d0cea15dbf0919f9bbfa');
     assert.equal(by['typesafe-client'].additionalUpstreams[0].name, 'system-one-adapter-python');
   });
   await t.test('credits the copyright holder the upstream LICENSE names', () => {
@@ -360,7 +360,7 @@ test('the real ports list', async (t) => {
     assert.equal(skills.targetPackage, 'components/dev-skills');
     assert.equal(skills.kind, 'port', 'the dev Skills are adaptations of public Skills');
     assert.deepEqual(upstreams(skills).map((u) => [u.url, u.commit, u.license]), [
-      ['https://github.com/mattpocock/skills', 'd81f3a183412e71a5b1e84ca21bc1a35eea03a60', 'MIT'],
+      ['https://github.com/mattpocock/skills', 'd1478fcb140db0b93c0c8df17bcfd311844749d0', 'MIT'],
       ['https://github.com/mitsuhiko/agent-stuff', '0865c849befd2021490679f96a8dee58c84ac857', 'Apache-2.0'],
     ]);
   });

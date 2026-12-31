@@ -1,6 +1,6 @@
 # Logic Prototype
 
-> Adapted from `skills/engineering/prototype/LOGIC.md` of mattpocock/skills at d81f3a1 (MIT). The changes are listed in the Package's CREDITS.md.
+> Adapted from `skills/engineering/prototype/LOGIC.md` of mattpocock/skills at d1478fc (MIT). The changes are listed in the Package's CREDITS.md.
 
 A single, self-contained HTML file (a **shareable demo**) that lets anyone drive a state model by clicking buttons. Use this when the question is about **business logic, state transitions, or data shape**: the kind of thing that looks reasonable on paper but only feels wrong once you push it through real cases.
 

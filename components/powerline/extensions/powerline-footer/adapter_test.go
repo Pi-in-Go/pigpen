@@ -169,3 +169,47 @@ func TestTUIThemeTokensArePi100s(t *testing.T) {
 		t.Errorf("an unknown token falls back to text: %q", top)
 	}
 }
+
+func TestTUIHiddenExtensionStatusKeys(t *testing.T) {
+	settings := func(hidden string) string {
+		keys := ""
+		if hidden != "" {
+			keys = `,"hiddenExtensionStatusKeys":` + hidden
+		}
+		return `{"powerline":{"welcome":false,"layout":{"left":["extension_statuses"],"right":[],"secondary":[]}` + keys + `}}`
+	}
+	state := map[string]any{"footerData": map[string]any{
+		"extensionStatuses": map[string]any{"mcp": "[mcp] 3 servers", "ci": "CI ok", "deploy": "[deploy] busy"},
+	}}
+	shown := tuiRig{settings: settings(""), state: state}.start(t)
+	top, _ := lastWidget(t, shown, "powerline-top")
+	if !strings.Contains(top, "CI ok") || strings.Contains(top, "3 servers") || strings.Contains(top, "deploy") {
+		t.Errorf("top bar %q should show only the compact extension status", top)
+	}
+	status, _ := lastWidget(t, shown, "powerline-status")
+	if !strings.Contains(status, "[mcp] 3 servers") || !strings.Contains(status, "[deploy] busy") {
+		t.Errorf("status row %q lacks notification statuses", status)
+	}
+	hidden := tuiRig{settings: settings(`["mcp","deploy"]`), state: state}.start(t)
+	topHidden, _ := lastWidget(t, hidden, "powerline-top")
+	if !strings.Contains(topHidden, "CI ok") || strings.Contains(topHidden, "3 servers") {
+		t.Errorf("top bar %q did not hide mcp/kept ci", topHidden)
+	}
+	if statusHidden, _ := lastWidget(t, hidden, "powerline-status"); statusHidden != "" {
+		t.Errorf("status row %q shows a hidden notification status", statusHidden)
+	}
+}
+
+func TestTUIProviderBranchFromFooterData(t *testing.T) {
+	settings := `{"powerline":{"welcome":false,"layout":{"left":["model","git"],"right":[],"secondary":[]},"git":{"polling":"branch"}}}`
+	state := map[string]any{"footerData": map[string]any{"gitBranch": "provider-branch"}}
+	h := tuiRig{settings: settings, state: state}.start(t)
+	top, _ := lastWidget(t, h, "powerline-top")
+	if !strings.Contains(top, "provider-branch") {
+		t.Errorf("top bar %q lacks the host footer-data branch", top)
+	}
+	if !h.Registered("session_shutdown") {
+		t.Error("session_shutdown handler not registered")
+	}
+	h.Fire("session_shutdown", map[string]any{"reason": "quit"})
+}

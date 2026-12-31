@@ -1,4 +1,4 @@
-// Package rpiv_todo is a Go port of @juicesharp/rpiv-todo (rpiv-mono packages/rpiv-todo 2.11.0): a todo
+// Package rpiv_todo is a Go port of @juicesharp/rpiv-todo (rpiv-mono packages/rpiv-todo 2.16.0): a todo
 // tool for the model, the /todos command and a live overlay that survives reload and compaction.
 package rpiv_todo
 
@@ -23,12 +23,13 @@ var (
 		"Task status is a 4-state machine: pending → in_progress → completed, plus deleted as a tombstone. Pass activeForm (present-continuous label, e.g. 'researching existing tool') when marking in_progress.",
 		`To change a task's status, call update with the task id and the target status, e.g. {"action":"update","id":3,"status":"completed"} or {"action":"update","id":3,"status":"in_progress","activeForm":"writing tests"}. status is the field that changes the task; an update without a mutable field (status or another) is rejected.`,
 		"Use blockedBy to express dependencies (A is blocked by B). On create, pass blockedBy as the initial set. On update, use addBlockedBy / removeBlockedBy (additive merge — do not resend the full array). Cycles are rejected.",
+		"To create several independent tasks at once, pass create with tasks: [{subject}, ...]. Do not also pass subject. tasks[] cannot blockedBy each other (ids do not exist until the call commits); create the prerequisite first, then the dependent with blockedBy. Dependency chains stay single-create.",
 		"list hides tombstoned (deleted) tasks by default; pass includeDeleted:true to see them. Pass status to filter by a single status.",
 		"Subject must be short and imperative (e.g. 'Research existing tool'); description is for long-form detail. activeForm is a present-continuous label shown while in_progress.",
 	}
 )
 
-const toolDescription = "Manage a task list for tracking multi-step progress. Actions: create (new task), update (change status/fields/dependencies), list (all tasks, optionally filtered by status), get (single task details), delete (tombstone), clear (reset all). Status: pending → in_progress → completed, plus deleted tombstone. Use this to plan and track multi-step work like research, design, and implementation."
+const toolDescription = "Manage a task list for tracking multi-step progress. Actions: create (new task, or several independent tasks at once via tasks[]), update (change status/fields/dependencies), list (all tasks, optionally filtered by status), get (single task details), delete (tombstone), clear (reset all). Status: pending → in_progress → completed, plus deleted tombstone. Use this to plan and track multi-step work like research, design, and implementation."
 
 // str, num, strEnum build the property schemas of the TypeBox parameters.
 func str(description string) map[string]any {
@@ -52,11 +53,29 @@ func enumOf(values ...string) []any {
 func toolParameters() sdk.Schema {
 	status := str("Set this task's status (update): one of pending, in_progress, completed, deleted. When action is list, filters returned tasks by this status.")
 	status["enum"] = enumOf(statusPending, statusInProgress, statusCompleted, statusDeleted)
+	createItem := map[string]any{
+		"type":     "object",
+		"required": []any{"subject"},
+		"properties": map[string]any{
+			"subject":     str("Task subject line"),
+			"description": str("Long-form task description"),
+			"activeForm":  str("Present-continuous spinner label shown while status is in_progress (e.g. 'writing tests')"),
+			"blockedBy":   numList("Existing task ids this item waits on. Cannot name another item in this same batch; create the prerequisite first, then the dependent with blockedBy."),
+			"owner":       str("Agent/owner assigned to this task"),
+			"metadata": map[string]any{
+				"type":              "object",
+				"patternProperties": map[string]any{"^.*$": map[string]any{}},
+				"description":       "Arbitrary metadata",
+			},
+		},
+	}
+	action := map[string]any{"type": "string", "enum": enumOf("create", "update", "list", "get", "delete", "clear"),
+		"description": "Required in every call — the operation to perform: create (one task by subject, or several with tasks[]), update (change an existing task by id), list, get (one task by id), delete (tombstone by id), clear (reset all)."}
 	return sdk.Schema{
 		"type": "object",
 		"properties": map[string]any{
-			"action":          map[string]any{"type": "string", "enum": enumOf("create", "update", "list", "get", "delete", "clear")},
-			"subject":         str("Task subject line (required for create)"),
+			"action":          action,
+			"subject":         str("Task subject line (required for create unless tasks[] is set)"),
 			"description":     str("Long-form task description"),
 			"activeForm":      str("Present-continuous spinner label shown while status is in_progress (e.g. 'writing tests')"),
 			"status":          status,
@@ -71,6 +90,11 @@ func toolParameters() sdk.Schema {
 			},
 			"id":             map[string]any{"type": "number", "description": "Task id (required for update, get, delete)"},
 			"includeDeleted": map[string]any{"type": "boolean", "description": "If true, list action returns deleted (tombstoned) tasks as well. Default: false."},
+			"tasks": map[string]any{
+				"type":        "array",
+				"items":       createItem,
+				"description": "Batch create: independent tasks in one call, one-of with subject. The whole list is validated then committed together. Items cannot blockedBy each other; create the prerequisite first, then the dependent with blockedBy.",
+			},
 		},
 		"required": []any{"action"},
 	}
@@ -209,6 +233,7 @@ func (a *app) toolDefinition(g guidanceFields) sdk.ToolDefinition {
 		PromptSnippet:    snippet,
 		PromptGuidelines: guidelines,
 		Parameters:       toolParameters(),
+		PrepareArguments: prepareTodoArguments,
 		Execute:          a.execute,
 		// renderCall reflects the FOREGROUND slot, not the calling session's: the render context carries no
 		// session identity. A child call whose task lives only in the child's slot falls back to `#<id>`,
@@ -217,8 +242,17 @@ func (a *app) toolDefinition(g guidanceFields) sdk.ToolDefinition {
 		RenderCall: func(ctx sdk.Context, args map[string]any, _ sdk.ToolRenderContext, width int) ([]string, error) {
 			return wrapText(renderTodoCall(args, ctx.UITheme(), a.st.getRenderState()), width), nil
 		},
-		RenderResult: func(ctx sdk.Context, result sdk.ToolRenderResult, _ sdk.ToolRenderResultOptions, _ sdk.ToolRenderContext, width int) ([]string, error) {
-			return wrapText(renderTodoResult(detailsFromJSON(result.Details), ctx.UITheme()), width), nil
+		RenderResult: func(ctx sdk.Context, result sdk.ToolRenderResult, _ sdk.ToolRenderResultOptions, render sdk.ToolRenderContext, width int) ([]string, error) {
+			contentText := ""
+			for _, c := range result.Content {
+				if t, _ := c["type"].(string); t == "text" {
+					if text, ok := c["text"].(string); ok {
+						contentText = text
+						break
+					}
+				}
+			}
+			return wrapText(renderTodoResult(detailsFromJSON(result.Details), ctx.UITheme(), render.IsError, contentText), width), nil
 		},
 	}
 }
@@ -232,6 +266,7 @@ func detailsFromJSON(v any) *taskDetails {
 	d := &taskDetails{}
 	d.Action, _ = m["action"].(string)
 	d.Params, _ = m["params"].(map[string]any)
+	d.Error, _ = m["error"].(string)
 	if raw, ok := m["tasks"].([]any); ok {
 		for _, r := range raw {
 			if tm, ok := r.(map[string]any); ok {
@@ -266,6 +301,9 @@ func (a *app) execute(ctx sdk.Context, p map[string]any) (any, error) {
 	details, err := marshalDetails(env.Details)
 	if err != nil {
 		return nil, err
+	}
+	if changesState(r.Op) {
+		_ = ctx.AppendEntry(stateEntryType, json.RawMessage(details))
 	}
 	if callID := ctx.ToolCallID(); callID != "" {
 		a.hold(callID, release)

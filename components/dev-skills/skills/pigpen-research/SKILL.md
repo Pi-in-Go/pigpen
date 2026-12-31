@@ -3,10 +3,10 @@ name: pigpen-research
 description: Investigate a question against high-trust primary sources and capture the findings. Use when the user wants a topic researched, docs or API facts gathered, or reading legwork delegated.
 ---
 
-Adapted from `skills/engineering/research/SKILL.md` of mattpocock/skills at d81f3a1 (MIT).
+Adapted from `skills/engineering/research/SKILL.md` of mattpocock/skills at d1478fc (MIT).
 The changes are listed in the Package's CREDITS.md.
 
-Investigate the question. If your setup has subagents and the work can run in the background, spin up a **background agent** to do the research so you keep working while it reads; otherwise do it yourself.
+Investigate the question. If your setup has subagents and the work can run in the background, spin up a **background agent** with a fresh context window to do the research so you keep working while it reads; otherwise do it yourself.
 
 The job:
 

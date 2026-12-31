@@ -1,80 +1,48 @@
 // Package superpowers is a Go port of obra/superpowers' Pi extension
-// (.pi/extensions/superpowers.ts, release v6.4.2): it contributes the Skills directory and injects the
-// using-superpowers bootstrap as a user message into the first model request of a session, and again into
-// the first request after a compaction.
+// (.pi/extensions/superpowers.ts, release v7.1.0): it injects the using-superpowers bootstrap as a user
+// message into every model request of a session, and again after each compaction.
 package superpowers
 
 import (
-	"path/filepath"
 	"sync/atomic"
 	"time"
 
 	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
-// bootstrapSkillName is the shipped Skill the bootstrap is built from; the original's directory is
-// skills/using-superpowers.
-const bootstrapSkillName = "skill:pigpen-superpowers-using-superpowers"
-
-// skillsDir is the directory the package's Skills load from: the parent of the shipped using-superpowers
-// Skill's directory, as the host reports it ("" when the host does not list that Skill).
-//
-// The original takes it from import.meta.url (<package root>/skills). A Go extension has no such location: its
-// binary is built elsewhere, with -trimpath, and the SDK has no accessor for the extension's own directory,
-// so the port asks the host where the package's Skills were loaded from.
-func skillsDir(ctx sdk.Context) (string, error) {
-	commands, err := ctx.GetCommands()
-	if err != nil {
-		return "", err
-	}
-	for _, command := range commands {
-		if command.Source == "skill" && command.Name == bootstrapSkillName && command.SourceInfo.Path != "" {
-			return filepath.Dir(filepath.Dir(command.SourceInfo.Path)), nil
-		}
-	}
-	return "", nil
-}
-
 // Extension returns the bootstrap extension.
 func Extension() *sdk.Extension {
 	e := sdk.New("superpowers")
 
-	// let injectBootstrap = true: one flag per loaded extension.
+	// let injectBootstrap = true; let bootstrapTimestamp = Date.now(): one flag and one timestamp per
+	// loaded extension. The timestamp stays the same across requests of a session and refreshes on
+	// session_start and session_compact, so the injected message does not invalidate the prompt cache.
 	var injectBootstrap atomic.Bool
 	injectBootstrap.Store(true)
+	var bootstrapTimestamp atomic.Int64
+	bootstrapTimestamp.Store(time.Now().UnixMilli())
 
-	// pi.on("resources_discover", async () => ({ skillPaths: [skillsDir] }))
-	e.OnEvent(sdk.EventResourcesDiscover, func(ctx sdk.Context, _ map[string]any) (any, error) {
-		dir, err := skillsDir(ctx)
-		if err != nil || dir == "" {
-			return nil, err
-		}
-		return map[string]any{"skillPaths": []string{dir}}, nil
-	})
-
-	// pi.on("session_start" | "session_compact", ...): inject again.
+	// pi.on("session_start" | "session_compact", ...): inject again and refresh the timestamp.
 	e.OnEvent(sdk.EventSessionStart, func(_ sdk.Context, _ map[string]any) (any, error) {
 		injectBootstrap.Store(true)
+		bootstrapTimestamp.Store(time.Now().UnixMilli())
 		return nil, nil
 	})
 	e.OnEvent(sdk.EventSessionCompact, func(_ sdk.Context, _ map[string]any) (any, error) {
 		injectBootstrap.Store(true)
+		bootstrapTimestamp.Store(time.Now().UnixMilli())
 		return nil, nil
 	})
 
-	// pi.on("agent_end", ...): the first request is answered, stop injecting.
-	e.OnEvent(sdk.EventAgentEnd, func(_ sdk.Context, _ map[string]any) (any, error) {
-		injectBootstrap.Store(false)
-		return nil, nil
-	})
-
-	// pi.on("context", ...): put the bootstrap in front of the conversation, after any compaction summaries.
+	// Messages returned from a context handler are sent to the provider but never written to session
+	// history, so the bootstrap has to be injected into every provider request, on every prompt, for the
+	// whole session.
 	e.OnEvent(sdk.EventContext, func(_ sdk.Context, data map[string]any) (any, error) {
 		if !injectBootstrap.Load() {
 			return nil, nil
 		}
 		messages, _ := data["messages"].([]any)
-		out := withBootstrap(messages)
+		out := withBootstrap(messages, bootstrapTimestamp.Load())
 		if out == nil {
 			return nil, nil
 		}
@@ -85,7 +53,7 @@ func Extension() *sdk.Extension {
 
 // withBootstrap is the original's context handler once the flag is known to be set: the messages with the bootstrap
 // inserted after the leading compaction summaries, or nil when a message already holds it or there is no bootstrap.
-func withBootstrap(messages []any) []any {
+func withBootstrap(messages []any, timestamp int64) []any {
 	for _, message := range messages {
 		if messageContainsBootstrap(message) {
 			return nil
@@ -98,7 +66,7 @@ func withBootstrap(messages []any) []any {
 	bootstrapMessage := map[string]any{
 		"role":      "user",
 		"content":   []any{map[string]any{"type": "text", "text": bootstrap}},
-		"timestamp": time.Now().UnixMilli(),
+		"timestamp": timestamp,
 	}
 	insertAt := firstNonCompactionSummaryIndex(messages)
 	out := make([]any, 0, len(messages)+1)

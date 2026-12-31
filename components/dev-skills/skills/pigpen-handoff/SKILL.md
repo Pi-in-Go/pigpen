@@ -5,10 +5,10 @@ argument-hint: "What will the next session be used for?"
 disable-model-invocation: true
 ---
 
-Adapted from `skills/productivity/handoff/SKILL.md` of mattpocock/skills at d81f3a1 (MIT).
+Adapted from `skills/productivity/handoff/SKILL.md` of mattpocock/skills at d1478fc (MIT).
 The changes are listed in the Package's CREDITS.md.
 
-Write a handoff document summarising the current conversation so a fresh agent can continue the work. Save to the temporary directory of the user's OS - not the current workspace. A handoff is session memory, not a deliverable: do not commit one to the repository.
+Write a handoff document summarising the current conversation so a fresh agent can continue the work. Save to the temporary directory of the user's OS (`$TMPDIR`, else `/tmp`; `%TEMP%` on Windows) - not the current workspace. A handoff is session memory, not a deliverable: do not commit one to the repository.
 
 The document is an index, not a store. Durable knowledge already has a home: specs, ADRs, glossaries, plans, issues, commits, and diffs. Do not duplicate content already captured in those artifacts; reference them by path or URL instead. What belongs inline is only what exists nowhere else yet: the current state of the task, the next step, the dead ends already tried, and the constraints spoken but not yet written down. If something inline deserves to outlive the handoff, file it properly first (a decision record, a glossary term, an issue comment) and then point at it.
 

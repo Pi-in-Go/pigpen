@@ -3,7 +3,7 @@
   "sources": {
     "mattpocock/skills": {
       "url": "https://github.com/mattpocock/skills",
-      "commit": "d81f3a183412e71a5b1e84ca21bc1a35eea03a60"
+      "commit": "d1478fcb140db0b93c0c8df17bcfd311844749d0"
     },
     "mitsuhiko/agent-stuff": {
       "url": "https://github.com/mitsuhiko/agent-stuff",
@@ -16,8 +16,8 @@
       "source": "mattpocock/skills",
       "path": "skills/engineering/tdd/SKILL.md",
       "vendored": "upstream/mattpocock-skills/tdd.md",
-      "upstreamBlob": "250871ccdfefa7525309acfebda090edf4046882",
-      "adaptedSha256": "be053ab1a06cbf2f7208fced1151462511dadf806530d3d1aa0fc830b442be87",
+      "upstreamBlob": "01eadaa34e7c9a63a67d6dc3cce1cc81b0e49985",
+      "adaptedSha256": "dc01aeb85b6c6410bfada5fce77dbc03ef045d4cdf7327245dc73fc3d4649e35",
       "adaptations": [
         "Renamed `pigpen-tdd`; an opening note names the source and the pin.",
         "Added a paragraph that makes it an explicit test-first mode (load it when asked for TDD, or when an accepted plan selects red-green-refactor).",
@@ -32,8 +32,8 @@
       "source": "mattpocock/skills",
       "path": "skills/engineering/diagnosing-bugs/SKILL.md",
       "vendored": "upstream/mattpocock-skills/diagnosing-bugs.md",
-      "upstreamBlob": "1b929e29fb519c26b500d3eda744177986883ac8",
-      "adaptedSha256": "352853d0f185e5b22382cd5a1a309ff2ac5f4139d118a82f31dcd71c6a4cceb2",
+      "upstreamBlob": "d039541ddd1c46e6ddbd662fe99d49b686fc5e12",
+      "adaptedSha256": "b7bf7c91e756ddf6f4882ffb630dbc4d690b2e8872b3d0c9315566d25a60c9ee",
       "adaptations": [
         "Renamed `pigpen-diagnosing-bugs`; an opening note names the source and the pin.",
         "Condensed: the phase prose is shortened and the checklists became bullets or prose. The ten-way loop list, *Redact*, minimise, ranked hypotheses, tagged debug logs and the cleanup list keep their content.",
@@ -47,8 +47,8 @@
       "source": "mattpocock/skills",
       "path": "skills/productivity/handoff/SKILL.md",
       "vendored": "upstream/mattpocock-skills/handoff.md",
-      "upstreamBlob": "2eb98a51b97bb5bac461a26ad14828eeac827909",
-      "adaptedSha256": "4e1ce10247a781097bbb5faf0645d1afca95a693e9b6f45ef5ed32a5b38ca7f3",
+      "upstreamBlob": "a224edc643a20ddb989f9bca1547440169159810",
+      "adaptedSha256": "62b5ac64ec3521d439d0627b61dd49d6c7a092a566e40232140770bb08407432",
       "adaptations": [
         "Renamed `pigpen-handoff`; an opening note names the source and the pin. The rest of the frontmatter is the original's.",
         "Added that a handoff is session memory, not a deliverable, and is not committed.",
@@ -61,8 +61,8 @@
       "source": "mattpocock/skills",
       "path": "skills/engineering/research/SKILL.md",
       "vendored": "upstream/mattpocock-skills/research.md",
-      "upstreamBlob": "fecee97e9457ba039678d2fcf1b1bc9fca78307d",
-      "adaptedSha256": "9d34c1394bae63f1cfcbedc449d3d8cf34ee032bf98b38e76930849a935b6665",
+      "upstreamBlob": "ffc9eb89849cc4cf74962ce93d786ffd17c6a5dc",
+      "adaptedSha256": "62701ecb8362a2167fa7a4b2ab22ff8b63bdc3e6e656455ef792940f2be944ba",
       "adaptations": [
         "Renamed `pigpen-research`; an opening note names the source and the pin.",
         "The description and body no longer require a background agent or a Markdown file in the repository: a background agent is used only when the setup has subagents.",
@@ -75,8 +75,8 @@
       "source": "mattpocock/skills",
       "path": "skills/productivity/grilling/SKILL.md",
       "vendored": "upstream/mattpocock-skills/grilling.md",
-      "upstreamBlob": "8ca78c6d8f901aab0c5a1f896034b70e666ff2a3",
-      "adaptedSha256": "4bc5687a5c3b4893df044a525d070d141536075b8f34e836f706634b6f8b82e4",
+      "upstreamBlob": "d2f09a18e6a6c65c55f1271ba08dfeaf06f0bed3",
+      "adaptedSha256": "d57c436bf318e345709ef38c03cb810cb83b909d1bef179d5388a0837f826195",
       "adaptations": [
         "Renamed `pigpen-grilling`; an opening note names the source and the pin. The description is the original's.",
         "One question at a time instead of a numbered round of the whole frontier: the question that most unblocks the rest is asked, the answer awaited, the frontier recomputed.",
@@ -91,7 +91,7 @@
       "path": "skills/engineering/prototype/SKILL.md",
       "vendored": "upstream/mattpocock-skills/prototype.md",
       "upstreamBlob": "a0044501fe0d385b4d8575b610188ede9b236ccf",
-      "adaptedSha256": "494dfa796780770875398951218877da747ed53ee0f68942e178d89140619889",
+      "adaptedSha256": "e33668ac6275e2e47ba2e0e206ec225c323bfbf2f94d636f909811640ec9e885",
       "adaptations": [
         "Renamed `pigpen-prototype`; an opening note names the source and the pin.",
         "Rule 6 points at \"the ticket the prototype answers\" instead of the implementation issue, and adds a decision record for a decision that is hard to reverse and surprising. Everything else is the original's."
@@ -103,7 +103,7 @@
       "path": "skills/engineering/prototype/LOGIC.md",
       "vendored": "upstream/mattpocock-skills/prototype-LOGIC.md",
       "upstreamBlob": "32be86a0a5d9928db84b3988e55f9debe476ab40",
-      "adaptedSha256": "f8e1fdeb41f5894f9803a1826fe4be6b0b4af4022e4eb58ca37ca1e546e87075",
+      "adaptedSha256": "d4a5bd654a4d8e9379adf2e0e337800754fb6fbe6a6c89ebd565f36cb7cec650",
       "adaptations": [
         "Condensed: the *When this is the right shape* list keeps its examples; steps 2 to 5 lose their elaboration. The single shareable HTML file, the portable pure module, the layout (title, state panel, free-play buttons, tabbed walkthroughs) and the anti-patterns are the original's.",
         "Step 1 uses the project glossary's terms; step 3 says an illegal action explains why it is illegal. The pointer to the prototype Skill names `SKILL.md`."
@@ -115,7 +115,7 @@
       "path": "skills/engineering/prototype/UI.md",
       "vendored": "upstream/mattpocock-skills/prototype-UI.md",
       "upstreamBlob": "3977951663490882c2632b40695d9f59a2fe2408",
-      "adaptedSha256": "92aef82c33f29d164c8e9ce0999d86b01056ce3edfbea5c6979c04bdf42770e9",
+      "adaptedSha256": "f213f681a8c8013d91067d5cc4eea2587337c0048a17e050f72e23d11cc898f6",
       "adaptations": [
         "Condensed: the two sub-shapes, the switcher component and the anti-patterns keep the original's content; the process steps are shorter.",
         "Step 2 adds fake data with realistic shapes and awkward lengths and wiring only the interactions the question is about."
@@ -126,8 +126,8 @@
       "source": "mattpocock/skills",
       "path": "skills/engineering/code-review/SKILL.md",
       "vendored": "upstream/mattpocock-skills/code-review.md",
-      "upstreamBlob": "e28d7acbf7b3bb4d7817b7eb5d9c105af03f6ec4",
-      "adaptedSha256": "6854475efead2aa1e05ff43c616faba17961ade03329ce5ab86868cdc7cf5e7a",
+      "upstreamBlob": "83183e0ad36fd0eef25d37c7e483284b7e34c1f0",
+      "adaptedSha256": "cb0e02473c8f5cb33b19f48fa5014ddc11eddd6859e50ee7ae0b4c5d8dfca3dc",
       "adaptations": [
         "Renamed `pigpen-code-review`; an opening note names the source and the pin. The description drops \"in parallel sub-agents\".",
         "The two axes run as parallel sub-agents when subagents are available, one after the other otherwise.",

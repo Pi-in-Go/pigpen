@@ -158,3 +158,48 @@ func TestResumeNeverRestoresTheRememberedModel(t *testing.T) {
 		t.Fatalf("resume was switched: %v", calls)
 	}
 }
+
+// pt-remember-model.ts returns early when PT_SUBAGENT_CHILD=1: the child runs
+// with an explicit --model, so its selection must not clobber the remembered
+// default and the remembered default must not override the child's model.
+func TestSubagentChildDoesNotRememberASelection(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("PIG_HOME", home)
+	dir := filepath.Join(home, "agent")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	seeded := `{"version":1,"rememberModel":{"enabled":true},"modelGuard":{"enabled":false}}`
+	if err := os.WriteFile(filepath.Join(dir, settingsFileName), []byte(seeded), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PT_SUBAGENT_CHILD", "1")
+	h := StartHost(t, Extension(), HostOptions{})
+	if failure := fire(h, "model_select", selectModel()); failure != "" {
+		t.Fatalf("model_select: %s", failure)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "settings.json"))
+	if err != nil || string(raw) != "{}\n" {
+		t.Fatalf("settings.json = %q, %v; a subagent child changed the default model", raw, err)
+	}
+	raw, err = os.ReadFile(filepath.Join(dir, settingsFileName))
+	if err != nil || string(raw) != seeded {
+		t.Fatalf("pmt-settings.json = %q, %v; a subagent child remembered its selection", raw, err)
+	}
+}
+
+func TestSubagentChildDoesNotRestoreTheRememberedModel(t *testing.T) {
+	rememberedHome(t)
+	t.Setenv("PT_SUBAGENT_CHILD", "1")
+	h := restoreHost(t, nil)
+	h.FireAll("session_start", map[string]any{"reason": "startup"})
+	if calls := h.CallsTo("resolveModel"); len(calls) != 0 {
+		t.Fatalf("a subagent child resolved the remembered model: %v", calls)
+	}
+	if calls := h.CallsTo("setModel"); len(calls) != 0 {
+		t.Fatalf("a subagent child switched to the remembered model: %v", calls)
+	}
+}

@@ -2,8 +2,8 @@
  {
   "name": "flag-starts-off",
   "file": "extension.go",
-  "find": "injectBootstrap.Store(true)\n\n\t// pi.on(\"resources_discover\"",
-  "replace": "injectBootstrap.Store(false)\n\n\t// pi.on(\"resources_discover\""
+  "find": "\tvar injectBootstrap atomic.Bool\n\tinjectBootstrap.Store(true)",
+  "replace": "\tvar injectBootstrap atomic.Bool\n\tinjectBootstrap.Store(false)"
  },
  {
   "name": "session-start-does-not-reset",
@@ -16,12 +16,6 @@
   "file": "extension.go",
   "find": "e.OnEvent(sdk.EventSessionCompact, func(_ sdk.Context, _ map[string]any) (any, error) {\n\t\tinjectBootstrap.Store(true)",
   "replace": "e.OnEvent(sdk.EventSessionCompact, func(_ sdk.Context, _ map[string]any) (any, error) {\n\t\tinjectBootstrap.Store(false)"
- },
- {
-  "name": "agent-end-keeps-injecting",
-  "file": "extension.go",
-  "find": "e.OnEvent(sdk.EventAgentEnd, func(_ sdk.Context, _ map[string]any) (any, error) {\n\t\tinjectBootstrap.Store(false)",
-  "replace": "e.OnEvent(sdk.EventAgentEnd, func(_ sdk.Context, _ map[string]any) (any, error) {\n\t\tinjectBootstrap.Store(true)"
  },
  {
   "name": "context-ignores-the-flag",
@@ -56,38 +50,20 @@
  {
   "name": "timestamp-in-seconds",
   "file": "extension.go",
-  "find": "time.Now().UnixMilli()",
-  "replace": "time.Now().Unix()"
+  "find": "\"timestamp\": timestamp,",
+  "replace": "\"timestamp\": timestamp / 1000,"
  },
  {
-  "name": "skill-paths-key",
+  "name": "timestamp-now-each-request",
   "file": "extension.go",
-  "find": "map[string]any{\"skillPaths\": []string{dir}}",
-  "replace": "map[string]any{\"skillpaths\": []string{dir}}"
+  "find": "out := withBootstrap(messages, bootstrapTimestamp.Load())",
+  "replace": "out := withBootstrap(messages, time.Now().UnixMilli())"
  },
  {
-  "name": "skills-dir-is-the-skill-dir",
+  "name": "session-compact-keeps-old-timestamp",
   "file": "extension.go",
-  "find": "filepath.Dir(filepath.Dir(command.SourceInfo.Path))",
-  "replace": "filepath.Dir(command.SourceInfo.Path)"
- },
- {
-  "name": "skills-dir-wrong-skill",
-  "file": "extension.go",
-  "find": "const bootstrapSkillName = \"skill:pigpen-superpowers-using-superpowers\"",
-  "replace": "const bootstrapSkillName = \"skill:using-superpowers\""
- },
- {
-  "name": "skills-dir-any-source",
-  "file": "extension.go",
-  "find": "command.Source == \"skill\" && command.Name",
-  "replace": "command.Name"
- },
- {
-  "name": "skills-dir-error-swallowed",
-  "file": "extension.go",
-  "find": "\tif err != nil || dir == \"\" {\n\t\t\treturn nil, err\n\t\t}",
-  "replace": "\tif err != nil || dir == \"\" {\n\t\t\treturn nil, nil\n\t\t}"
+  "find": "e.OnEvent(sdk.EventSessionCompact, func(_ sdk.Context, _ map[string]any) (any, error) {\n\t\tinjectBootstrap.Store(true)\n\t\tbootstrapTimestamp.Store(time.Now().UnixMilli())",
+  "replace": "e.OnEvent(sdk.EventSessionCompact, func(_ sdk.Context, _ map[string]any) (any, error) {\n\t\tinjectBootstrap.Store(true)\n\t\tbootstrapTimestamp.Store(bootstrapTimestamp.Load())"
  },
  {
   "name": "marker-changed",

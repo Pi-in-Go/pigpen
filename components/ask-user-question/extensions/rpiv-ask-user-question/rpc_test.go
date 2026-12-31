@@ -70,17 +70,30 @@ func TestRPCDialogWalker(t *testing.T) {
 		text, details := r.ask(multiArgs())
 		d := r.dialogAt(0)
 		eq(t, d.Method, "ui.input", "method")
-		eq(t, d.Placeholder, "1,3", "placeholder")
-		eq(t, d.Title, "[Colors] Pick colors?\n\n1. red — r\n2. green — g\n3. blue — b\n\nEnter the numbers of all that apply, comma-separated (e.g. \"1,3\"), or type a custom answer as plain text.", "title")
+		eq(t, d.Placeholder, "1,3; custom answer", "placeholder")
+		eq(t, d.Title, "[Colors] Pick colors?\n\n1. red — r\n2. green — g\n3. blue — b\n\nEnter the numbers of all that apply, comma-separated (e.g. \"1,3\"). Add \"; custom answer\" to include your own text, or type only custom text.", "title")
 		eq(t, text, `User has answered your questions: "Pick colors?"="red, blue". You can now continue with the user's answers in mind.`, "text")
 		eq(t, answerAt(details, 0)["selected"], []any{"red", "blue"}, "selected")
+	})
+	tw(t, fRPC, "multi-select submits checked labels and typed text together", func(t *testing.T) {
+		r := startRig(t, rpcOpts(), pick("1,3; custom answer"))
+		text, details := r.ask(multiArgs())
+		eq(t, text, `User has answered your questions: "Pick colors?"="red, blue, custom answer". You can now continue with the user's answers in mind.`, "text")
+		eq(t, answerAt(details, 0)["kind"], "multi", "kind")
+		eq(t, answerAt(details, 0)["selected"], []any{"red", "blue"}, "selected")
+		eq(t, answerAt(details, 0)["answer"], "custom answer", "answer")
 	})
 	tw(t, fRPC, "multi-select treats non-index input as a typed custom answer, not a silent drop", func(t *testing.T) {
 		r := startRig(t, rpcOpts(), pick("red, something else entirely"))
 		text, details := r.ask(multiArgs())
 		eq(t, text, `User has answered your questions: "Pick colors?"="red, something else entirely". You can now continue with the user's answers in mind.`, "text")
 		eq(t, details["cancelled"], false, "cancelled")
-		eq(t, answerAt(details, 0)["kind"], "custom", "kind")
+		eq(t, answerAt(details, 0)["kind"], "multi", "kind")
+		var none []any
+		if got := answerAt(details, 0)["selected"]; got != nil {
+			none = got.([]any)
+		}
+		eq(t, len(none), 0, "selected")
 		r = startRig(t, rpcOpts(), pick("  purple please  "))
 		text, _ = r.ask(multiArgs())
 		eq(t, text, `User has answered your questions: "Pick colors?"="purple please". You can now continue with the user's answers in mind.`, "trimmed text")
@@ -144,7 +157,10 @@ func TestRPCMultiSelectIndexParsing(t *testing.T) {
 			eq(t, a["selected"], sel, "input "+in)
 		} else {
 			eq(t, a["answer"], want, "input "+in)
-			eq(t, a["kind"], "custom", "kind for "+in)
+			eq(t, a["kind"], "multi", "kind for "+in)
+			if sel, ok := a["selected"].([]any); ok && len(sel) != 0 {
+				t.Fatalf("input %s: selected %v, want none", in, sel)
+			}
 		}
 	}
 }
@@ -213,5 +229,5 @@ func TestRPCMultiSelectDialogTitleStatesTheAnswerFormat(t *testing.T) {
 	r.ask(multiArgs())
 	eq(t, r.dialogAt(0).Title,
 		"[Colors] Pick colors?\n\n1. red — r\n2. green — g\n3. blue — b\n\n"+
-			`Enter the numbers of all that apply, comma-separated (e.g. "1,3"), or type a custom answer as plain text.`, "title")
+			`Enter the numbers of all that apply, comma-separated (e.g. "1,3"). Add "; custom answer" to include your own text, or type only custom text.`, "title")
 }

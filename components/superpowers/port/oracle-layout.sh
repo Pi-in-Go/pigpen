@@ -8,10 +8,9 @@
 # as pigpen-superpowers-using-superpowers (port/adapt.py), so the layout gives the original a
 # skills/using-superpowers/SKILL.md that is the shipped Skill with ONE line removed: its `description:` line.
 # The extension reads only the Skill's body (it strips the frontmatter), so the injected text is the shipped text;
-# and a Skill without a description is not loaded by Pi, so the original's resources_discover contributes no Skill
-# to the system prompt. The port cannot know its own directory (see PORT.md, finding F1) and contributes none under
-# a bare `-e` either, so the two lanes differ in nothing but the extension's code. What resources_discover returns is
-# proven by the layer-1 twin and by installing the Package under a real pig (PORT.md).
+# and a Skill without a description is not loaded by Pi, so neither lane contributes a Skill to the system prompt.
+# Since v7.0.2 the original registers no resources_discover; neither does the port, so the two lanes differ in
+# nothing but the extension's code.
 # The unmodified Skills tree stays in port/oracle/skills; port/adapt.py is the proof it differs from the shipped tree
 # by the recorded renames only.
 set -eu

@@ -63,7 +63,7 @@ func TestExecute(t *testing.T) {
 			questionArg("Q1?", "One", false, map[string]any{"label": "A", "description": "a", "preview": "P"}, optArg("B", "b")),
 			questionArg("Q2?", "Two", true, optArg("x", "xx"), optArg("y", "yy")))
 		r.ask(args)
-		eq(t, at(r.emittedEvents(), 0).Payload, map[string]any{"questions": []any{
+		eq(t, at(r.emittedEvents(), 0).Payload, map[string]any{"toolCallId": "call-1", "questions": []any{
 			map[string]any{"question": "Q1?", "header": "One", "multiSelect": false, "options": []any{
 				map[string]any{"label": "A", "description": "a", "hasPreview": true},
 				map[string]any{"label": "B", "description": "b", "hasPreview": false}}},
@@ -116,4 +116,32 @@ func blockedLifecycle(r *rig) []any {
 		}
 	}
 	return out
+}
+
+func TestBlockedEventsCarryToolCallIdAndHerdr(t *testing.T) {
+	r := startRig(t, rpcOpts(), pick("1. A — a"))
+	r.ask(singleArgs())
+	var rpiv, herdr []map[string]any
+	for _, e := range r.emittedEvents() {
+		switch e.Channel {
+		case "rpiv:ask-user:blocked":
+			rpiv = append(rpiv, e.Payload)
+		case "herdr:blocked":
+			herdr = append(herdr, e.Payload)
+		}
+	}
+	eq(t, len(rpiv), 2, "rpiv blocked events")
+	eq(t, rpiv[0]["toolCallId"], "call-1", "toolCallId on active")
+	eq(t, rpiv[0]["active"], true, "active")
+	eq(t, rpiv[1]["toolCallId"], "call-1", "toolCallId on inactive")
+	eq(t, rpiv[1]["active"], false, "inactive")
+	eq(t, len(herdr), 2, "herdr blocked events")
+	eq(t, herdr[0]["active"], true, "herdr active")
+	eq(t, herdr[0]["label"], "Waiting for your answer", "label")
+	eq(t, herdr[1]["active"], false, "herdr inactive")
+	if _, has := herdr[1]["label"]; has {
+		t.Fatal("inactive herdr event must not carry a label")
+	}
+	prompt := at(r.emittedEvents(), 0)
+	eq(t, prompt.Payload["toolCallId"], "call-1", "prompt toolCallId")
 }

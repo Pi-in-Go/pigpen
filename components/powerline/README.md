@@ -5,7 +5,7 @@ and cost totals, context usage, session, host, time, other extensions' notificat
 with what does not fit moving to a second row, and styled by presets (`default`, `minimal`, `compact`, `full`, `nerd`, `ascii`),
 separators, custom items and your own colors and icons.
 
-It is a port of `pi-powerline-footer` 0.19.1 (see [CREDITS.md](CREDITS.md)), made with the
+It is a port of `pi-powerline-footer` 0.22.0 (see [CREDITS.md](CREDITS.md)), made with the
 [extension porting Skill](../extension-port/README.md). It needs no Node runtime.
 
 ## Use
@@ -21,19 +21,22 @@ pig install ./components/powerline
 ## What is ported
 
 The segments, the layout, presets and separators, custom items, the settings and their warnings, the persisted `/powerline`
-changes, token and cost totals (subagent costs included), context usage, git status and host icons, currency conversion, and the
-Nerd Font detection. In RPC mode it clears the same widgets and status Pi does and draws nothing.
+changes, token and cost totals across every session branch (subagent costs included), context usage, git status and host icons,
+currency conversion, and the Nerd Font detection. The `powerline` settings include `padding` (0–8, default 1),
+`secondaryOverflow` (`drop` or `wrap`), `workingIndicatorPlacement`, `hiddenExtensionStatusKeys`, `git.statusTtlMs`, and the
+`cache_read` formats `tokens`, `percent`, `both`, `request` and `session-request` (hit rates use
+`cacheRead / (input + cacheRead + cacheWrite)` and support the `cacheHit`, `cacheHitWarn` and `cacheHitError` color overrides).
+Other extensions' statuses and the host's git branch are read from the host's footer data.
 
-**Not ported yet:** the bash-mode editor, the prompt queue and stash, the welcome header, the working-message vibes, quote reply,
-`/cd`, the editor chrome and shortcuts. Two things differ because the Go SDK lacks them: other extensions' statuses are not
-visible to the bar (it only draws its own), and the primary bar is widget lines laid out at the terminal width when the bar is
-refreshed. See [port/PORT.md](port/PORT.md).
+In RPC mode it clears the same widgets and status Pi does and draws nothing. **Not ported yet:** the bash-mode editor, the prompt
+queue and stash, the welcome header, the working-message vibes, quote reply, `/cd`, the editor chrome and shortcuts; the primary
+bar is widget lines laid out at the terminal width when the bar is refreshed. See [port/PORT.md](port/PORT.md).
 
 Nothing unported is silently accepted. The commands the original adds (`/reply`, `/queue`, `/stash-history`, `/bash-mode`,
 `/bash-reset`, `/powerline-perf`, `/vibe`, `/cd`) answer with an error naming the feature, and a setting or environment variable
-that turns an unported feature on (`powerline.welcome: true`, `sendDelayMs`, `autoFollowUp`, `stashSharpSShortcut`,
-`workingVibes`, `workingVibe`, `bashMode`, `powerlineShortcuts`, `showLastPrompt: true`, `POWERLINE_DEBUG_PERF=1`) gets a warning at
-session start:
+that turns an unported feature on (`powerline.welcome: true`, `sendDelayMs`, `stashSharpSShortcut`, `workingVibes`,
+`workingVibe`, `bashMode`, `powerlineShortcuts`, `showLastPrompt: true`, `POWERLINE_DEBUG_PERF=1`) gets a warning at session
+start:
 
 > @pi-in-go/pigpen-powerline (Go port) does not support &lt;feature&gt; yet. Install the original extension,
-> npm:pi-powerline-footer@0.19.1, which runs unchanged in PiG.
+> npm:pi-powerline-footer@0.22.0, which runs unchanged in PiG.

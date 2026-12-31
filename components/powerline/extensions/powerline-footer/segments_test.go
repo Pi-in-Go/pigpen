@@ -15,6 +15,13 @@ type plainTheme struct{}
 
 func (plainTheme) Fg(_, text string) (string, error) { return text, nil }
 
+// taggedTheme wraps colored text with its token name, so tests can read the band applied.
+type taggedTheme struct{}
+
+func (taggedTheme) Fg(token, text string) (string, error) {
+	return "<" + token + ">" + text + "</>", nil
+}
+
 // noTheme fails on any lookup, like a theme that must not be consulted.
 type noTheme struct{}
 
@@ -178,5 +185,107 @@ func TestUsageDisplay(t *testing.T) {
 		cx, cr := ctxOpts(merged)
 		eq(t, sv(cx), "full", "context")
 		eq(t, sv(cr), "both", "cache_read")
+	})
+	tw(t, "usage-display", "cache_read hit rate counts cache writes as prompt tokens", func(t *testing.T) {
+		withNerdFonts(t, "0")
+		u := usageStats{Input: 90, CacheRead: 5000, CacheWrite: 27009}
+		percent := newCtx(cacheOpts("percent"), func(c *segmentContext) { c.Usage = u })
+		eq(t, render("cache_read", percent), "cache 16%", "percent")
+		both := newCtx(cacheOpts("both"), func(c *segmentContext) { c.Usage = u })
+		eq(t, render("cache_read", both), "cache in: 5.0k (16%)", "both")
+	})
+	tw(t, "usage-display", "cache_read hit rate is zero when the prompt was only written to the cache", func(t *testing.T) {
+		withNerdFonts(t, "0")
+		c := newCtx(cacheOpts("percent"), func(c *segmentContext) { c.Usage = usageStats{CacheWrite: 27009} })
+		eq(t, renderSegment("cache_read", c), renderedSegment{Content: "", Visible: false}, "hidden")
+	})
+	tw(t, "usage-display", "parsePowerlineConfig accepts the request cache_read format", func(t *testing.T) {
+		request := parsePowerlineConfig(js(t, `{"cache_read":{"format":"request"}}`), cfgPresets)
+		sessionRequest := parsePowerlineConfig(js(t, `{"cache_read":{"format":"session-request"}}`), cfgPresets)
+		_, cr := ctxOpts(request.SegmentOptions)
+		eq(t, sv(cr), "request", "request")
+		_, cr = ctxOpts(sessionRequest.SegmentOptions)
+		eq(t, sv(cr), "session-request", "session-request")
+	})
+	tw(t, "usage-display", "cache_read request format renders the latest request's hit rate, counting cache writes", func(t *testing.T) {
+		withNerdFonts(t, "0")
+		c := newCtx(cacheOpts("request"), func(c *segmentContext) {
+			c.Usage = usageStats{Input: 1000, CacheRead: 9000, CacheWrite: 27009}
+			c.LastRequestCache = &RequestCacheUsage{Input: 90, CacheRead: 5000, CacheWrite: 27009}
+		})
+		eq(t, render("cache_read", c), "cache 16%", "content")
+	})
+	tw(t, "usage-display", "cache_read request format shows a placeholder until a request completes after a reset", func(t *testing.T) {
+		withNerdFonts(t, "0")
+		c := newCtx(cacheOpts("request"), func(c *segmentContext) { c.Usage = usageStats{CacheRead: 8000} })
+		eq(t, render("cache_read", c), "cache --", "content")
+	})
+	tw(t, "usage-display", "cache_read request format shows a request with no prompt tokens as a placeholder", func(t *testing.T) {
+		withNerdFonts(t, "0")
+		c := newCtx(cacheOpts("request"), func(c *segmentContext) {
+			c.Usage = usageStats{CacheRead: 5}
+			c.LastRequestCache = &RequestCacheUsage{}
+		})
+		eq(t, render("cache_read", c), "cache --", "content")
+	})
+	tw(t, "usage-display", "cache_read request format stays visible for a request that only wrote to the cache", func(t *testing.T) {
+		withNerdFonts(t, "0")
+		c := newCtx(cacheOpts("request"), func(c *segmentContext) {
+			c.Usage = usageStats{CacheWrite: 27009}
+			c.LastRequestCache = &RequestCacheUsage{Input: 90, CacheWrite: 27009}
+		})
+		eq(t, render("cache_read", c), "cache 0%", "content")
+		eq(t, renderSegment("cache_read", newCtx(cacheOpts("request"))), renderedSegment{Content: "", Visible: false}, "hidden")
+	})
+	tw(t, "usage-display", "cache_read request format colors the hit rate by band", func(t *testing.T) {
+		withNerdFonts(t, "0")
+		bandFor := func(rate float64) string {
+			c := newCtx(cacheOpts("request"), func(c *segmentContext) {
+				c.Theme = taggedTheme{}
+				c.Usage = usageStats{CacheRead: 1}
+				c.LastRequestCache = &RequestCacheUsage{Input: 100 - rate, CacheRead: rate}
+			})
+			return renderSegment("cache_read", c).Content
+		}
+		eq(t, bandFor(29), "<error>cache 29%</>", "29")
+		eq(t, bandFor(30), "<warning>cache 30%</>", "30")
+		eq(t, bandFor(69), "<warning>cache 69%</>", "69")
+		eq(t, bandFor(70), "<success>cache 70%</>", "70")
+	})
+	tw(t, "usage-display", "cache_read request format colors can be overridden through the colors config", func(t *testing.T) {
+		withNerdFonts(t, "0")
+		c := newCtx(cacheOpts("request"), func(c *segmentContext) {
+			c.Theme = taggedTheme{}
+			c.Colors = colorScheme{"cacheHitWarn": "accent"}
+			c.Usage = usageStats{Input: 50, CacheRead: 50}
+			c.LastRequestCache = &RequestCacheUsage{Input: 50, CacheRead: 50}
+		})
+		eq(t, renderSegment("cache_read", c).Content, "<accent>cache 50%</>", "content")
+	})
+	tw(t, "usage-display", "cache_read session-request format shows the session rate and the latest request's rate", func(t *testing.T) {
+		withNerdFonts(t, "0")
+		c := newCtx(cacheOpts("session-request"), func(c *segmentContext) {
+			c.Usage = usageStats{Input: 1000, CacheRead: 9000, CacheWrite: 27009}
+			c.LastRequestCache = &RequestCacheUsage{Input: 90, CacheRead: 5000, CacheWrite: 27009}
+		})
+		eq(t, render("cache_read", c), "cache 24%"+sepDot+"last 16%", "content")
+	})
+	tw(t, "usage-display", "cache_read session-request format shows a placeholder for the latest request until one completes", func(t *testing.T) {
+		withNerdFonts(t, "0")
+		c := newCtx(cacheOpts("session-request"), func(c *segmentContext) { c.Usage = usageStats{CacheRead: 8000} })
+		eq(t, render("cache_read", c), "cache 100%"+sepDot+"last --", "content")
+	})
+	tw(t, "usage-display", "cache_read session-request format colors each rate by its own band", func(t *testing.T) {
+		withNerdFonts(t, "0")
+		c := newCtx(cacheOpts("session-request"), func(c *segmentContext) {
+			c.Theme = taggedTheme{}
+			c.Usage = usageStats{Input: 50, CacheRead: 50}
+			c.LastRequestCache = &RequestCacheUsage{Input: 90, CacheRead: 10}
+		})
+		eq(t, renderSegment("cache_read", c).Content, "<warning>cache 50%</>"+sepDot+"<error>last 10%</>", "content")
+	})
+	tw(t, "usage-display", "cache_read session-request format is hidden without cache activity", func(t *testing.T) {
+		withNerdFonts(t, "0")
+		eq(t, renderSegment("cache_read", newCtx(cacheOpts("session-request"))), renderedSegment{Content: "", Visible: false}, "hidden")
 	})
 }

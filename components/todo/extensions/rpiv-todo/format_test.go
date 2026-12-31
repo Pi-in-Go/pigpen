@@ -54,6 +54,8 @@ func TestRenderTodoCallAndResult(t *testing.T) {
 		{"clear", params{"action": "clear"}, head + "∅</muted>"},
 		{"get", params{"action": "get", "id": 1.0}, head + "›</muted> <accent>seeded</accent>"},
 		{"delete", params{"action": "delete", "id": 1.0}, head + "×</muted> <accent>seeded</accent>"},
+		{"create batch", params{"action": "create", "tasks": []any{map[string]any{"subject": "a"}, map[string]any{"subject": "b"}}}, head + "+</muted> <dim>2 tasks</dim>"},
+		{"no action", params{}, "<toolTitle><bold>todo </bold></toolTitle>"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) { eq(t, renderTodoCall(c.args, th, st), c.want, "call") })
@@ -76,13 +78,14 @@ func TestRenderTodoCallAndResult(t *testing.T) {
 		{"missing details", nil, "<success>✓</success>"},
 	}
 	for _, c := range results {
-		t.Run("result "+c.name, func(t *testing.T) { eq(t, renderTodoResult(c.in, th), c.want, "result") })
+		t.Run("result "+c.name, func(t *testing.T) { eq(t, renderTodoResult(c.in, th, false, ""), c.want, "result") })
 	}
 }
 
-// upstream: view/format.ts:140-141: `params.status ?? task.status`. A rejected update still echoes the
-// status that was asked for, not the task's.
-func TestRenderTodoResultEchoesTheRequestedStatusOfARejectedUpdate(t *testing.T) {
-	d := &taskDetails{Action: "update", Params: params{"id": 1.0, "status": "in_progress"}, Tasks: []task{tk(1, "a", withStatus(statusCompleted))}, Error: "illegal transition completed → in_progress"}
-	eq(t, renderTodoResult(d, recordingTheme{}), "<warning>◐ in progress</warning>", "result")
+// A rejected update shows ✗ with the first line of its reason, not the status it asked for.
+func TestRenderTodoResultFailure(t *testing.T) {
+	d := &taskDetails{Action: "update", Params: params{"id": 1.0, "status": "in_progress"}, Tasks: []task{tk(1, "a", withStatus(statusCompleted))}, Error: "illegal transition completed → in_progress\nsecond line"}
+	eq(t, renderTodoResult(d, recordingTheme{}, false, ""), "<error>✗ illegal transition completed → in_progress</error>", "reducer error")
+	eq(t, renderTodoResult(nil, recordingTheme{}, true, "Validation failed for tool \"todo\":\n  - action: must be present"), "<error>✗ Validation failed for tool \"todo\":</error>", "rejected before execute")
+	eq(t, renderTodoResult(nil, recordingTheme{}, true, ""), "<error>✗</error>", "empty error")
 }

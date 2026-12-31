@@ -488,7 +488,10 @@ func TestRPCProtocolCorrectness(t *testing.T) {
 		defer unping()
 		r.emit("subagents:ready", obj{})
 		agentTask(r, "Timeout test", "desc")
-		eqv(t, contains(r.must("TaskExecute", obj{"task_ids": arr{"1"}}), "timeout"), true)
+		// A timeout is not proof the agent never started, so the task is not reverted to pending; it stays
+		// in_progress and the caller is told the outcome is unknown.
+		eqv(t, contains(r.must("TaskExecute", obj{"task_ids": arr{"1"}}), "spawn timed out"), true)
+		eqv(t, contains(r.must("TaskGet", obj{"taskId": "1"}), "Status: in_progress"), true)
 	})
 	tw(t, f, "ready broadcast sets subagentsAvailable even after init", func(t *testing.T) {
 		useEnv(t, "PI_TASKS", "off")
@@ -512,7 +515,7 @@ func TestRPCProtocolCorrectness(t *testing.T) {
 		r.must("TaskExecute", obj{"task_ids": arr{"1"}})
 		s, _, _, _ := m.snapshot()
 		eqv(t, len(s), 1)
-		eqv(t, contains(r.must("TaskStop", obj{"task_id": "1"}), "stopped successfully"), true)
+		eqv(t, contains(r.must("TaskStop", obj{"task_id": "1"}), "Task #1 stopped"), true)
 		_, stopped, _, _ := m.snapshot()
 		eqv(t, stopped, []string{"agent-1"})
 	})
@@ -523,7 +526,9 @@ func TestRPCProtocolCorrectness(t *testing.T) {
 		m.mu.Lock()
 		m.spawned = nil // the agent is no longer known to pi-subagents
 		m.mu.Unlock()
-		eqv(t, contains(r.must("TaskStop", obj{"task_id": "1"}), "stopped successfully"), true)
+		// TaskStop still resolves and marks the task completed, but the message no longer claims a confirmed stop.
+		eqv(t, contains(r.must("TaskStop", obj{"task_id": "1"}), "not confirmed"), true)
+		eqv(t, contains(r.must("TaskGet", obj{"taskId": "1"}), "Status: completed"), true)
 	})
 	tw(t, f, "stop RPC returns false on timeout without throwing", func(t *testing.T) {
 		defer tintinweb_tasks.SetRPCTimeouts(300*time.Millisecond, 100*time.Millisecond)()
@@ -533,7 +538,7 @@ func TestRPCProtocolCorrectness(t *testing.T) {
 		r.emit("subagents:ready", obj{})
 		r.must("TaskCreate", obj{"subject": "Timeout stop", "description": "desc"})
 		r.must("TaskUpdate", obj{"taskId": "1", "status": "in_progress", "metadata": obj{"agentType": "general-purpose", "agentId": "ghost-agent"}})
-		eqv(t, contains(r.must("TaskStop", obj{"task_id": "1"}), "stopped successfully"), true)
+		eqv(t, contains(r.must("TaskStop", obj{"task_id": "1"}), "not confirmed"), true)
 	})
 }
 

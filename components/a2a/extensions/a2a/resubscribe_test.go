@@ -50,7 +50,7 @@ func TestSubscribeToALiveTaskDeliversTheRest(t *testing.T) {
 	waitChan(t, started, "the worker")
 
 	// Another caller is not the owner: the task does not exist for them. Their subscription must end with
-	// an error and never deliver an event, not even after the task moves on (a2a-go v2.6.0 alone would attach them).
+	// an error and never deliver an event, not even after the task moves on (a2a-go v2.9.0 alone would attach them).
 	bob := a2aClient(t, base, tokenB)
 	var bobEvents atomic.Int32
 	var bobErr atomic.Value

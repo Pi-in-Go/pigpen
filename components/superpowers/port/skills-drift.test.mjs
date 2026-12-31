@@ -70,7 +70,7 @@ test('a stale ADAPTATIONS.md or CREDITS.md is drift', () => {
     const file = join(component, 'port', 'ADAPTATIONS.md');
     writeFileSync(file, readFileSync(file, 'utf8').replace(/\n\d+ references rewritten in total\.\n/, '\n7 references rewritten in total.\n'));
     const credits = join(component, 'CREDITS.md');
-    writeFileSync(credits, readFileSync(credits, 'utf8').replace(/bb92a77741419a4ab5f06e711a283343f1ada0c3/g, 'x'));
+    writeFileSync(credits, readFileSync(credits, 'utf8').replace(/522986dabe61efd8bee711a6ffe30df679cf6195/g, 'x'));
   });
   assert.match(problems.join('\n'), /ADAPTATIONS\.md: the reference total/);
   assert.match(problems.join('\n'), /CREDITS\.md: does not name the pinned commit/);

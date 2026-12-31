@@ -1,5 +1,6 @@
-;;;; autolith-bridge: run Autolith (https://autolith.rocks, by Lambda Symbolics) headless jobs from PiG.
-;;;; Autolith is a separate program; this extension only calls its documented `autolith run-job` interface and reads its S-expression events.
+;;;; autolith-bridge: run Autolith (https://autolith.rocks, by Lambda Symbolics) jobs and sessions from PiG.
+;;;; Autolith is a separate program: on < 0.68.0 this extension calls `autolith run-job` and reads S-expression events;
+;;;; on >= 0.68.0 it runs the scripted primary-session CLI (`autolith --permissions M` with the prompt on stdin).
 
 (defpackage "autolith-bridge" (:use "COMMON-LISP"))
 (in-package "autolith-bridge")
@@ -263,8 +264,8 @@ keeps its SBCL child and sandboxed shell commands running when it alone is signa
       (error "mktemp failed (exit ~D): ~A" (pig:exec-result-exit-code exec) (pig:exec-result-stderr exec)))
     dir))
 
-(defun run-autolith-job (ctx prompt role timeout permissions)
-  "Run an Autolith job and return the tool result. Cancelling the request (Esc) kills the process; the result file then says why."
+(defun run-autolith-job-legacy (ctx prompt role timeout permissions)
+  "Run an Autolith job via `autolith run-job` (< 0.68.0) and return the tool result. Cancelling the request (Esc) kills the process; the result file then says why."
   (let* ((dir (validate-temp-dir (pig:ctx-exec ctx "mktemp" :args '("-d" "-t" "autolith-bridge.XXXXXX"))))
          (id (format nil "pig-~(~36R~)" (random (expt 36 6) (make-random-state t))))
          (run (setf *last-run* (make-run :id id))) (stop (list nil))
@@ -359,6 +360,9 @@ and the last assistant message with text is the answer."
 (defvar *autolith-cli-style* nil
   "Cached Autolith CLI style: :top-level (>= 0.67.47) or :localgroup (< 0.67.47), from the first `autolith --version` that answered.")
 
+(defvar *autolith-job-mode* nil
+  "Cached Autolith job mode: :run-job (< 0.68.0, where `autolith run-job` exists) or :scripted (>= 0.68.0), from the first `autolith --version` that answered.")
+
 (defun parse-autolith-version (text)
   "Parse `autolith version X.Y.Z` (or bare `X.Y.Z`) into a list of integers, or NIL."
   (when (stringp text)
@@ -402,6 +406,23 @@ and the last assistant message with text is the answer."
             (setf *autolith-cli-style* (cli-style-for-version (pig:exec-result-stdout res)))
             :top-level))))
 
+(defun job-mode-for-version (version-text)
+  "Return :run-job for Autolith < 0.68.0 (where `autolith run-job` exists), else :scripted.
+Unknown or unparseable versions assume :scripted, the newer CLI without run-job."
+  (let ((parsed (parse-autolith-version version-text)))
+    (if (and parsed (not (version>= parsed '(0 68 0))))
+        :run-job
+        :scripted)))
+
+(defun autolith-job-mode (ctx)
+  "Whether this Autolith runs jobs through :run-job (< 0.68.0) or the :scripted primary session (>= 0.68.0).
+Only an answered probe is cached: a failed probe is asked again next time and assumes :scripted meanwhile."
+  (or *autolith-job-mode*
+      (let ((res (ignore-errors (pig:ctx-exec ctx "autolith" :args '("--version")))))
+        (if (and res (zerop (pig:exec-result-exit-code res)))
+            (setf *autolith-job-mode* (job-mode-for-version (pig:exec-result-stdout res)))
+            :scripted))))
+
 ;;; The argv of the pre-0.67.47 detached-session commands; 0.67.47+ uses the scripted path, which needs none of them.
 
 (defun status-args () (list "localgroup" "status" "--sexp"))
@@ -413,9 +434,9 @@ and the last assistant message with text is the answer."
 (defun detached-args (model)
   (append (list "--detached" "--permissions" "auto") (and model (list "--model" model))))
 
-(defun scripted-session-args (model)
+(defun scripted-session-args (model &optional (permissions "auto"))
   "Return the CLI argv for running a primary Autolith session with scripted stdin on Autolith >= 0.67.47."
-  (append (list "--permissions" "auto") (and model (list "--model" model))))
+  (append (list "--permissions" (or permissions "auto")) (and model (list "--model" model))))
 
 (defun run-job-args (permissions job out)
   (list "--permissions" permissions "run-job" "--input" job "--output" out "--events" "sexp"))
@@ -439,16 +460,22 @@ and the last assistant message with text is the answer."
   "Stop active work in session ID. A run-program, not ctx-exec: after Esc the request is cancelled and the host refuses further calls."
   (ignore-errors (sb-ext:run-program "autolith" (stop-session-args id) :search t :output nil :error nil :input nil)))
 
+(defun split-lines (text)
+  "TEXT split on newlines, without line terminators."
+  (loop with start = 0
+        with acc = '()
+        for nl = (position #\Newline text :start start)
+        do (push (subseq text start (or nl (length text))) acc)
+        while nl
+        do (setf start (1+ nl))
+        finally (return (nreverse acc))))
+
 (defun extract-script-answer (stdout)
-  "Extract the assistant response from `autolith` scripted-stdin output, stripping the echoed `› ...` submission line."
+  "Extract the answer/transcript from `autolith` scripted-stdin output.
+Autolith >= 0.67.47 echoes the submitted prompt as a `› ...` line, then prints `● <tool>` tool-call lines and transcript text;
+strip the prompt echo and keep the rest (including any tool markers and multi-line answers)."
   (let* ((prompt-prefix (concatenate 'string (string (code-char #x203a)) " "))
-         (lines (loop with start = 0
-                      with acc = '()
-                      for nl = (position #\Newline stdout :start start)
-                      do (push (subseq stdout start (or nl (length stdout))) acc)
-                      while nl
-                      do (setf start (1+ nl))
-                      finally (return (nreverse acc))))
+         (lines (split-lines stdout))
          (after-prompt (loop for tail on lines
                              when (and (>= (length (first tail)) (length prompt-prefix))
                                        (string= (subseq (first tail) 0 (length prompt-prefix)) prompt-prefix))
@@ -474,8 +501,23 @@ starts with `/` (`input-message` in src/application/input-work.lisp), so such a 
     (when (zerop (length line)) (error "prompt is empty"))
     (if (find (char line 0) "(?/") (concatenate 'string "Task: " line) line)))
 
-(defun run-autolith-session-scripted (ctx prompt model timeout)
-  "Run a primary Autolith session on Autolith >= 0.67.47 via scripted stdin (world-client-run-script)."
+(defun note-result (result note)
+  "Attach NOTE to the content and details of tool result RESULT."
+  (when note
+    (let ((content (gethash "content" result)))
+      (when (stringp content)
+        (setf (gethash "content" result)
+              (if (plusp (length content))
+                  (format nil "~A~%~%~A" content note)
+                  note))))
+    (let ((details (gethash "details" result)))
+      (when (hash-table-p details)
+        (setf (gethash "note" details) note))))
+  result)
+
+(defun run-autolith-scripted (ctx prompt model timeout permissions &key (kind "session") role-note)
+  "Run one primary Autolith session on Autolith >= 0.67.47 via scripted stdin (world-client-run-script).
+PERMISSIONS selects `--permissions`; KIND names the operation in messages; ROLE-NOTE is appended to the result when present."
   (let* ((dir (validate-temp-dir (pig:ctx-exec ctx "mktemp" :args '("-d" "-t" "autolith-session.XXXXXX"))))
          (id (format nil "pig-~(~36R~)" (random (expt 36 6) (make-random-state t))))
          (run (setf *last-run* (make-run :id id :state "running")))
@@ -489,31 +531,62 @@ starts with `/` (`input-message` in src/application/input-work.lisp), so such a 
            (ignore-errors (show ctx run))
            (let* ((exec (pig:ctx-exec ctx "bash"
                                       :args (append (list "-c" *script-launcher* "bash" prompt-file diag "autolith")
-                                                    (scripted-session-args model))
-                                      :timeout (* 1000 (+ timeout 60))))
+                                                    (scripted-session-args model permissions))
+                                      :timeout (* 1000 timeout)))
                   (answer (extract-script-answer (pig:exec-result-stdout exec)))
-                  (details (pig:obj "runId" id "seconds" (run-seconds run))))
-             (cond ((pig:ctx-cancelled-p ctx)
-                    (setf (run-state run) "cancelled")
-                    (pig:tool-result (format nil "Autolith session ~A was cancelled." id) :is-error t :details details))
-                   ((and (zerop (pig:exec-result-exit-code exec)) answer)
-                    (setf (run-state run) "succeeded")
-                    (pig:tool-result answer :details details))
-                   ((zerop (pig:exec-result-exit-code exec))
-                    (setf (run-state run) "done")
-                    (pig:tool-result (format nil "Autolith session ~A finished without an answer." id) :is-error t :details details))
-                   (t
-                    (setf (run-state run) "failed")
-                    (let ((d (string-trim '(#\Newline #\Space) (tail (slurp diag) 600))))
-                      (pig:tool-result (format nil "Autolith session exited with status ~D.~@[ Diagnostics:~%~A~]"
-                                               (pig:exec-result-exit-code exec) (and (plusp (length d)) d))
-                                       :is-error t :details details))))))
+                  (details (pig:obj "runId" id "mode" "scripted" "permissions" (or permissions "auto") "seconds" (run-seconds run))))
+             (note-result
+              (cond ((pig:ctx-cancelled-p ctx)
+                     (setf (run-state run) "cancelled")
+                     (pig:tool-result (format nil "Autolith ~A ~A was cancelled." kind id) :is-error t :details details))
+                    ((pig:exec-result-killed exec)
+                     (setf (run-state run) "timed-out")
+                     (pig:tool-result (format nil "Autolith ~A ~A did not finish within ~D seconds." kind id timeout) :is-error t :details details))
+                    ((and (zerop (pig:exec-result-exit-code exec)) answer)
+                     (setf (run-state run) "succeeded")
+                     (pig:tool-result answer :details details))
+                    ((zerop (pig:exec-result-exit-code exec))
+                     (setf (run-state run) "done")
+                     (pig:tool-result (format nil "Autolith ~A ~A finished without an answer." kind id) :is-error t :details details))
+                    (t
+                     (setf (run-state run) "failed")
+                     (let ((d (string-trim '(#\Newline #\Space) (tail (slurp diag) 600))))
+                       (pig:tool-result (format nil "Autolith ~A exited with status ~D.~@[ Diagnostics:~%~A~]"
+                                                kind (pig:exec-result-exit-code exec) (and (plusp (length d)) d))
+                                        :is-error t :details details))))
+              role-note)))
       (unwind-protect
            (progn
              (when (member (run-state run) '("starting" "running") :test #'string=)
                (setf (run-state run) (if (ignore-errors (pig:ctx-cancelled-p ctx)) "cancelled" "done") (run-tool run) nil))
              (ignore-errors (pig:ctx-set-widget ctx "autolith" (widget-lines run))))
         (ignore-errors (sb-ext:delete-directory dir :recursive t))))))
+
+(defun run-autolith-session-scripted (ctx prompt model timeout)
+  "Run a primary Autolith session on Autolith >= 0.67.47 via scripted stdin (world-client-run-script)."
+  (run-autolith-scripted ctx prompt model timeout "auto" :kind "session"))
+
+(defun job-permissions (value)
+  "Normalize the autolith_job permissions parameter: explicit auto/sandbox, default sandbox."
+  (cond ((equal value "auto") "auto")
+        ((equal value "sandbox") "sandbox")
+        (t "sandbox")))
+
+(defun run-autolith-job-scripted (ctx prompt role timeout permissions)
+  "Run an autolith_job on Autolith >= 0.68.0 through the scripted primary-session CLI.
+The obsolete child role is ignored with a note in the result and its metadata."
+  (let ((note (and role
+                   (format nil "Note: Autolith 0.68.0 and later removed run-job child roles; the role ~S was ignored and the job ran as a primary session." role))))
+    (run-autolith-scripted ctx prompt nil timeout (or permissions "sandbox") :kind "job" :role-note note)))
+
+(defun run-autolith-job (ctx prompt role timeout permissions)
+  "Run an Autolith job and return the tool result.
+On Autolith < 0.68.0 this uses `autolith run-job` and S-expression events; on >= 0.68.0 (and when the version is
+unknown) it runs a scripted primary session with the prompt on stdin."
+  (let ((permissions (or permissions "sandbox")))
+    (ecase (autolith-job-mode ctx)
+      (:run-job (run-autolith-job-legacy ctx prompt role timeout permissions))
+      (:scripted (run-autolith-job-scripted ctx prompt role timeout permissions)))))
 
 (defun run-autolith-session-legacy (ctx prompt model timeout)
   (let* ((exec-timeout (* 1000 (max 30 (min timeout 120))))
@@ -575,19 +648,19 @@ starts with `/` (`input-message` in src/application/input-work.lisp), so such a 
 
 (pig:define-extension "autolith-bridge"
   (:tool "autolith_job"
-         "Hand a job to Autolith (Lambda Symbolics' Common Lisp coding agent) and wait for its result. It runs as a headless child role with its own tools and model, shows live progress in a widget, and returns a summary and the evidence. Esc cancels it."
+         "Hand a job to Autolith (Lambda Symbolics' Common Lisp coding agent) and wait for its result. On Autolith 0.68.0+ it runs a primary session with the prompt on scripted stdin; on older Autolith it runs a headless run-job child role with its own tools and model, showing live progress in a widget and returning a summary and evidence. Esc cancels it."
          (pig:obj "type" "object"
                   "properties" (pig:obj "prompt" (pig:obj "type" "string" "description" "What Autolith should do.")
-                                        "role" (pig:obj "type" "string" "description" "Autolith child role: task (default), engineering, scout, reviewer, librarian, designer, sonic.")
+                                        "role" (pig:obj "type" "string" "description" "Autolith child role: task (default), engineering, scout, reviewer, librarian, designer, sonic. Used only on Autolith < 0.68.0; ignored with a note on 0.68.0+.")
                                         "timeout" (pig:obj "type" "integer" "description" "Seconds Autolith may take (default 900).")
                                         "permissions" (pig:obj "type" "string" "enum" #("auto" "sandbox")
-                                                               "description" "auto (default) denies shell commands that need approval; sandbox runs shell commands in Autolith's sandbox."))
+                                                               "description" "sandbox (default) runs shell commands in Autolith's sandbox; auto denies shell commands that need approval."))
                   "required" #("prompt"))
          (lambda (ctx params)
            (run-autolith-job ctx (or (string-param params "prompt") (error "prompt is required"))
-                    (or (string-param params "role") "task")
+                    (string-param params "role")
                     (let ((n (gethash "timeout" params))) (if (and (integerp n) (plusp n)) n 900))
-                    (if (equal (gethash "permissions" params) "sandbox") "sandbox" "auto"))))
+                    (job-permissions (gethash "permissions" params)))))
   (:tool "autolith_session"
          "Hand a task to a primary Autolith session, the only kind with the self.redefine, self.exercise and self.commit tools: it changes its own running Lisp image, checks the change and commits it as a private image commit. It takes about a minute to start, then answers."
          (pig:obj "type" "object"
@@ -599,7 +672,7 @@ starts with `/` (`input-message` in src/application/input-work.lisp), so such a 
            (run-autolith-session ctx (or (string-param params "prompt") (error "prompt is required"))
                                  (string-param params "model")
                                  (let ((n (gethash "timeout" params))) (if (and (integerp n) (plusp n)) n 300)))))
-  (:command "autolith" "Run an Autolith job from the prompt: /autolith [role=NAME] what to do"
+  (:command "autolith" "Run an Autolith job from the prompt: /autolith [role=NAME] what to do (role is used only on Autolith < 0.68.0)"
             (lambda (ctx args)
               (let* ((text (string-trim " " args))
                      (role (and (> (length text) 5) (string= "role=" text :end2 5)
@@ -607,7 +680,7 @@ starts with `/` (`input-message` in src/application/input-work.lisp), so such a 
                      (prompt (if role (string-left-trim " " (subseq text (or (position #\Space text) (length text)))) text)))
                 (if (zerop (length prompt))
                     (pig:ctx-notify ctx "usage: /autolith [role=NAME] what to do" "warning")
-                    (let ((result (run-autolith-job ctx prompt (or role "task") 900 "auto")))
+                    (let ((result (run-autolith-job ctx prompt role 900 "sandbox")))
                       (pig:ctx-send-message ctx "autolith" (gethash "content" result)))))))
   (:on :agent-end
        (lambda (ctx data)

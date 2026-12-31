@@ -165,7 +165,7 @@ func TestExtensionsThroughTheTool(t *testing.T) {
 		t.Errorf("warning: %v", notes)
 	}
 
-	raw, failure := h.Tool("subagent", map[string]any{"action": "get", "agent": "def"})
+	raw, failure := h.Tool("subagent_agents", map[string]any{"agent": "def"})
 	eq(t, failure, "", "get")
 	if !strings.Contains(string(raw), `Extensions: /provider.ts`) {
 		t.Errorf("get shows the default: %s", raw)
@@ -198,7 +198,7 @@ func TestModelSettingsThroughTheTool(t *testing.T) {
 	eq(t, failure, "", "failure")
 	eq(t, (*calls)[2].Args[:3], []string{"--print", "--model", "p/default"}, "the default for an agent without its own")
 
-	raw, failure := h.Tool("subagent", map[string]any{"action": "get", "agent": "def"})
+	raw, failure := h.Tool("subagent_agents", map[string]any{"agent": "def"})
 	eq(t, failure, "", "get")
 	if !strings.Contains(string(raw), `Model: p/role`) {
 		t.Errorf("get shows the override: %s", raw)

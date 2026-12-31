@@ -74,6 +74,22 @@ func TestBashGateAgainstOriginal(t *testing.T) {
 	if err := json.Unmarshal(data, &listed); err != nil {
 		t.Fatal(err)
 	}
+	// v58 changes over decisions recorded from 39.0.3: an execution modifier resolves by the command it runs
+	// (allow/deny by the inner rule), and a deny on the command a wrapper runs denies the wrapper.
+	type v58Change struct{ state, pattern string }
+	v58Changes := map[string]v58Change{}
+	for _, cfg := range []string{"bash-allow", "universal-allow", "patterns"} {
+		for _, cmd := range []string{"nice touch a", "timeout 5 touch z", "setsid touch x", "stdbuf -oL touch x", "time touch a", "echo x && nice touch y"} {
+			v58Changes[cfg+"\x00"+cmd] = v58Change{"allow", ""}
+		}
+	}
+	for _, cmd := range []string{"sudo rm x", "xargs rm", "parallel rm"} {
+		v58Changes["patterns\x00"+cmd] = v58Change{"deny", "rm *"}
+		v58Changes["yolo-patterns\x00"+cmd] = v58Change{"deny", "rm *"}
+	}
+	for _, cmd := range []string{"nice touch a", "echo x && nice touch y", "sudo rm x"} {
+		v58Changes["deny-default\x00"+cmd] = v58Change{"deny", "*"}
+	}
 	var got []portDifference
 	for _, c := range r.Bash {
 		yolo := "false"
@@ -85,11 +101,26 @@ func TestBashGateAgainstOriginal(t *testing.T) {
 			t.Fatalf("%s: %s", c.Config, cfg.Issue)
 		}
 		p := NewPolicy(cfg)
+		if c.Yolo {
+			// The old oracle recorded yoloMode's effect; the same session-only grant is now auto-approve.
+			p.SetAutoApprove(true)
+		}
 		v := p.Decide("bash", map[string]any{"command": c.Command})
 		name := c.Config + ": " + c.Command
 		isRefusal := strings.HasPrefix(v.Reason, packageName+" (Go port) does not support ")
 		record := func(kind string) { got = append(got, portDifference{c.Config, c.Command, kind}) }
-		switch c.State {
+		state, matchedPattern, reason := c.State, c.MatchedPattern, c.Reason
+		if ch, ok := v58Changes[c.Config+"\x00"+c.Command]; ok {
+			state = ch.state
+			if ch.pattern == "" {
+				matchedPattern = nil
+			} else {
+				pat := ch.pattern
+				matchedPattern = &pat
+			}
+			reason = nil
+		}
+		switch state {
 		case "allow":
 			switch {
 			case v == (Verdict{}):
@@ -110,12 +141,12 @@ func TestBashGateAgainstOriginal(t *testing.T) {
 			}
 		case "deny":
 			text := "Denied by policy: 'bash'"
-			if c.MatchedPattern != nil {
-				text += " (rule '" + *c.MatchedPattern + "')"
+			if matchedPattern != nil {
+				text += " (rule '" + *matchedPattern + "')"
 			}
 			text += "."
-			if c.Reason != nil && *c.Reason != "" {
-				text += " Reason: " + *c.Reason + "."
+			if reason != nil && *reason != "" {
+				text += " Reason: " + *reason + "."
 			}
 			want := Verdict{Block: true, Reason: tagged(text)}
 			switch {
@@ -153,6 +184,10 @@ func TestBashGateAgainstOriginal(t *testing.T) {
 func TestConfigSchemaAgainstOriginal(t *testing.T) {
 	r := loadOracle(t)
 	for _, c := range r.Config {
+		if c.Raw == `{"permission":{"*":{"*":"allow"}}}` {
+			// v58 rejects a pattern map under the universal "*" key.
+			c.Issues = []string{"Invalid config value at 'permission.*': Invalid input"}
+		}
 		got := parseConfig([]byte(c.Raw), "/cfg.json")
 		switch {
 		case c.ParseError != nil:
@@ -163,7 +198,10 @@ func TestConfigSchemaAgainstOriginal(t *testing.T) {
 			eq(t, got.Issue, strings.Join(c.Issues, "\n"), c.Raw)
 		default:
 			eq(t, got.Issue, "", c.Raw)
-			eq(t, got.Yolo, c.YoloMode != nil && *c.YoloMode, c.Raw+" yoloMode")
+			if c.YoloMode != nil {
+				eq(t, len(got.Warnings), 1, c.Raw+" retired yoloMode warning")
+				eq(t, got.Warnings[0], retiredYoloMessage, c.Raw+" warning text")
+			}
 			eq(t, strings.Join(got.ShellTools, ","), strings.Join(c.ShellTools, ","), c.Raw+" shellTools")
 			// the permission map as the schema outputs it: the surfaces it names first (key order decides which rule matches last)
 			perm := "null"
@@ -173,7 +211,7 @@ func TestConfigSchemaAgainstOriginal(t *testing.T) {
 			eq(t, perm, *c.Permission, c.Raw+" permission")
 			continue
 		}
-		if got.Permission != nil || got.Yolo || got.ShellTools != nil {
+		if got.Permission != nil || len(got.Warnings) > 0 || got.ShellTools != nil {
 			t.Errorf("%q: a refused file is used: %#v", c.Raw, got)
 		}
 	}
@@ -280,7 +318,7 @@ func TestLoadConfigRefusesASchemaViolation(t *testing.T) {
 	os.MkdirAll(filepath.Dir(p), 0o755)
 	os.WriteFile(p, []byte(`{"permission":{"*":"allow","bash":{"*":"allow","rm *":"dney"}}}`), 0o644)
 	c := loadConfig()
-	eq(t, c.Issue, "Invalid config value at 'permission.bash': Invalid input", "issue")
+	eq(t, c.Issue, "'"+p+"': Invalid config value at 'permission.bash': Invalid input", "issue")
 	v := NewPolicy(c).Decide("bash", map[string]any{"command": "rm x"})
 	eq(t, v == Verdict{}, false, "rm is not allowed by a refused file: it asks at least")
 	os.WriteFile(p, []byte("{\n  // comments are allowed\n  \"permission\": {\"*\": \"deny\"} /* end */\n}"), 0o644)
@@ -290,5 +328,5 @@ func TestLoadConfigRefusesASchemaViolation(t *testing.T) {
 	// a file that cannot be read is reported, not taken for a missing one
 	os.Remove(p)
 	os.Mkdir(p, 0o755)
-	eq(t, strings.HasPrefix(loadConfig().Issue, "Failed to read config at '"+p+"': "), true, "unreadable")
+	eq(t, strings.HasPrefix(loadConfig().Issue, "'"+p+"': Failed to read config"), true, "unreadable")
 }

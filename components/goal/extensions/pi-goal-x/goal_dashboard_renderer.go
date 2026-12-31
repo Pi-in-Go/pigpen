@@ -55,6 +55,21 @@ func boxHeader(theme goalTheme, width int, left string, right ...string) string 
 	if len(right) > 0 {
 		r0 = right[0]
 	}
+	style := dashboardLookOf(theme).style
+	if style == "plain" {
+		if r0 != "" {
+			return dashFit(left+" "+dashMuted(theme, r0), width)
+		}
+		return dashFit(left, width)
+	}
+	if style == "panel" {
+		edge := theme.fg("accent", "▌")
+		content := left
+		if r0 != "" {
+			content += " " + dashMuted(theme, r0)
+		}
+		return edge + " " + dashFit(content, width-2)
+	}
 	inner := dashMax(4, width-2)
 	l := dashFrame(theme, dashH) + " " + left
 	r := ""
@@ -73,6 +88,13 @@ func boxHeader(theme goalTheme, width int, left string, right ...string) string 
 }
 
 func boxLine(theme goalTheme, width int, content string) string {
+	style := dashboardLookOf(theme).style
+	if style == "plain" {
+		return dashFit(content, width)
+	}
+	if style == "panel" {
+		return theme.fg("edge", "▌") + " " + dashFit(content, width-2)
+	}
 	inner := dashMax(2, width-2)
 	contentFit := dashFit(content, inner-1)
 	pad := dashMax(0, inner-1-visibleWidth(contentFit))
@@ -83,6 +105,20 @@ func boxSectionRule(theme goalTheme, width int, label string, right ...string) s
 	r0 := ""
 	if len(right) > 0 {
 		r0 = right[0]
+	}
+	style := dashboardLookOf(theme).style
+	if style == "plain" {
+		if r0 != "" {
+			return dashFit(theme.fg("muted", label)+" "+r0, width)
+		}
+		return theme.fg("muted", label)
+	}
+	if style == "panel" {
+		content := theme.fg("muted", label)
+		if r0 != "" {
+			content += " " + r0
+		}
+		return theme.fg("edge", "▌") + " " + dashFit(content, width-2)
 	}
 	inner := dashMax(4, width-2)
 	left := dashFrame(theme, dashH+" "+label+" ")
@@ -103,6 +139,24 @@ func boxFooter(theme goalTheme, width int, content string, right ...string) stri
 	r0 := ""
 	if len(right) > 0 {
 		r0 = right[0]
+	}
+	style := dashboardLookOf(theme).style
+	if style == "plain" {
+		out := content
+		if r0 != "" {
+			out = strings.TrimSpace(out + " " + r0)
+		}
+		return dashFit(dashMuted(theme, out), width)
+	}
+	if style == "panel" {
+		out := content
+		if r0 != "" {
+			out = strings.TrimSpace(out + " " + r0)
+		}
+		if out == "" {
+			return ""
+		}
+		return theme.fg("edge", "▌") + " " + dashFit(dashMuted(theme, out), width-2)
 	}
 	inner := dashMax(4, width-2)
 	r := ""
@@ -135,12 +189,26 @@ func dashStatusLine(theme goalTheme, model *goalDashboardModel) string {
 	if model.otherOpenGoals > 0 {
 		open = " (+" + strconv.Itoa(model.otherOpenGoals) + " open)"
 	}
-	return theme.fg(color, "goal: "+model.status.footerLabel) + dashMuted(theme, usage+open)
+	label := model.status.footerLabel
+	switch dashboardLookOf(theme).pill {
+	case "text":
+	case "brackets":
+		label = "[" + label + "]"
+	default:
+		label = "goal: " + label
+	}
+	return theme.fg(color, label) + dashMuted(theme, usage+open)
 }
 
 func dashProgressBar(theme goalTheme, pct float64, barWidth int) string {
 	safeBar := dashMax(2, barWidth)
 	filled := dashMin(safeBar, dashMax(0, int(jsRound(float64(pct/100*float64(safeBar))))))
+	switch dashboardLookOf(theme).bar {
+	case "ascii":
+		return "[" + theme.fg("muted", strings.Repeat("#", filled)) + theme.fg("dim", strings.Repeat("-", safeBar-filled)) + "]"
+	case "slim":
+		return theme.fg("accent", strings.Repeat("━", filled)) + theme.fg("dim", strings.Repeat("─", safeBar-filled))
+	}
 	return "[" + theme.fg("muted", strings.Repeat("█", filled)) + theme.fg("dim", strings.Repeat("░", safeBar-filled)) + "]"
 }
 
@@ -180,16 +248,16 @@ func dashAccent(theme goalTheme, v string) string  { return theme.fg("accent", v
 func dashSuccess(theme goalTheme, v string) string { return theme.fg("success", v) }
 func dashAmber(theme goalTheme, v string) string   { return theme.fg("mdHeading", v) }
 
-func dashTaskMarker(node dashboardTaskNode) (symbol, color string) {
+func dashTaskMarker(theme goalTheme, node dashboardTaskNode) (symbol, color string) {
 	switch {
 	case node.isCurrent:
-		return "▸", "accent"
+		return markerSym(theme, "current", "▸"), "accent"
 	case node.status == "complete":
-		return "✓", "success"
+		return markerSym(theme, "done", "✓"), "success"
 	case node.status == "skipped":
-		return "~", "muted"
+		return markerSym(theme, "skipped", "~"), "muted"
 	}
-	return "·", "mdHeading"
+	return markerSym(theme, "pending", "·"), "mdHeading"
 }
 
 func dashPlural(n int) string {
@@ -200,7 +268,7 @@ func dashPlural(n int) string {
 }
 
 func dashRenderTaskRow(theme goalTheme, node dashboardTaskNode, indent, available int) string {
-	symbol, color := dashTaskMarker(node)
+	symbol, color := dashTaskMarker(theme, node)
 	indentText := strings.Repeat("  ", indent)
 	prefix := indentText + symbol + " " + node.id + "  "
 	contractMark := ""
@@ -234,7 +302,11 @@ func dashRenderCompactTaskRows(theme goalTheme, nodes []dashboardTaskNode, viewp
 	}
 	idWidth = dashMin(10, idWidth)
 	for _, node := range shown {
-		symbol, color := dashTaskMarker(node)
+		symbol, color := dashTaskMarker(theme, node)
+		timeMark := ""
+		if dashboardLookOf(theme).times && node.seconds != nil {
+			timeMark = " " + dashMuted(theme, formatTaskTime(*node.seconds))
+		}
 		contractMark := ""
 		if node.verificationContract != "" {
 			contractMark = dashDim(theme, " ☑")
@@ -245,7 +317,7 @@ func dashRenderCompactTaskRows(theme goalTheme, nodes []dashboardTaskNode, viewp
 		}
 		id := jsPadEnd(node.id, idWidth)
 		prefix := symbol + " " + id + "  "
-		titleBudget := dashMax(4, available-visibleWidth(prefix)-visibleWidth(contractMark)-visibleWidth(subtaskMark))
+		titleBudget := dashMax(4, available-visibleWidth(prefix)-visibleWidth(contractMark)-visibleWidth(subtaskMark)-visibleWidth(timeMark))
 		title := dashFit(node.title, titleBudget)
 		markerText := theme.fg(color, symbol)
 		idText := theme.fg(color, id)
@@ -254,7 +326,7 @@ func dashRenderCompactTaskRows(theme goalTheme, nodes []dashboardTaskNode, viewp
 			idText = dashAccent(theme, id)
 			body = dashAccent(theme, title)
 		}
-		rows = append(rows, markerText+" "+idText+"  "+body+contractMark+subtaskMark)
+		rows = append(rows, markerText+" "+idText+"  "+body+contractMark+subtaskMark+timeMark)
 	}
 	if viewport.hiddenBelow > 0 {
 		rows = append(rows, dashMuted(theme, "… +"+strconv.Itoa(viewport.hiddenBelow)+" more task"+dashPlural(viewport.hiddenBelow)))
@@ -292,6 +364,20 @@ func dashCollapseWS(s string) string { return wsRun.ReplaceAllString(s, " ") }
 // renderCompactDashboard: the persistent summary above the editor while a goal is focused.
 func renderCompactDashboard(model *goalDashboardModel, theme goalTheme, width int, opts goalCompactOptions) []string {
 	safeWidth := dashMax(10, width)
+	look := dashboardLookOf(theme)
+	if look.mode == "line" {
+		line := dashStatusLine(theme, model)
+		if model.budget != nil {
+			line += dashMuted(theme, " · "+formatBudget(model.budget.used, model.budget.total))
+		}
+		if model.taskProgress != nil {
+			line += dashMuted(theme, " · "+strconv.Itoa(model.taskProgress.completed)+"/"+strconv.Itoa(model.taskProgress.total)+" tasks")
+		}
+		if model.currentTask != nil {
+			line += theme.fg("accent", " · "+model.currentTask.title)
+		}
+		return []string{dashFit(line, safeWidth)}
+	}
 	mode := dashLayoutMode(safeWidth)
 	spec := dashSpecFor(mode)
 	inner := safeWidth - 2
@@ -320,12 +406,26 @@ func renderCompactDashboard(model *goalDashboardModel, theme goalTheme, width in
 	topLevel := []dashboardTaskNode{}
 	for _, n := range model.taskTree {
 		if n.depth == 0 {
+			if look.hideCompleted && (n.status == "complete" || n.status == "skipped") {
+				continue
+			}
 			topLevel = append(topLevel, n)
 		}
 	}
 	compactRows := compactTaskViewportRows(safeWidth)
+	showTaskList := true
+	if look.maxTaskRows != nil {
+		if *look.maxTaskRows == 0 {
+			showTaskList = false
+		} else {
+			compactRows = int(*look.maxTaskRows)
+			if compactRows < 1 {
+				compactRows = 1
+			}
+		}
+	}
 	listOverflows := len(topLevel) > compactRows
-	if len(topLevel) > 0 {
+	if showTaskList && len(topLevel) > 0 {
 		offset := anchoredScrollOffset(topLevel, compactRows)
 		if opts.scrollOffset != nil {
 			offset = *opts.scrollOffset

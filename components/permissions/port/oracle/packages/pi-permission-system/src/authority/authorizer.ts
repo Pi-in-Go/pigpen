@@ -1,4 +1,5 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { RuleSaver } from "#src/config/rule-saver";
 import type { DebugReviewLogger } from "#src/logging/session-logger";
 import type { AuthorizerLog, PermissionQuery } from "#src/service";
 import type { PermissionEventBus } from "#src/service/permission-events";
@@ -12,6 +13,7 @@ import type { PermissionPromptDecision } from "./permission-dialog";
 import type { PermissionForwardingTarget } from "./permission-forwarding";
 import { resolvePermissionForwardingTarget } from "./permission-forwarding";
 import type {
+  confirmRuleSave,
   PromptPreferences,
   requestPermissionDecision,
 } from "./permission-prompt-component";
@@ -23,11 +25,18 @@ import type { SubagentSessionRegistry } from "./subagent-registry";
  * A non-terminal chain link's ruling on an `ask`: decide (`allow`/`deny`) or
  * pass the ask on to the next link (`defer`). A `deny` carries an optional
  * teaching `reason` the invoking model sees, so it can self-correct.
+ *
+ * `allow_units` decides part of a bash chain's ask: the named asking units
+ * (by their `details.accessIntent.askingUnits[].command` text) are allowed, and
+ * the ask continues to the next link, and in the end the terminal, narrowed to
+ * the units still asking. Naming every asking unit allows the call; naming
+ * none of them defers (ADR 0007 §9).
  */
 export type AuthorizerVerdict =
   | { kind: "allow" }
   | { kind: "deny"; reason?: string }
-  | { kind: "defer" };
+  | { kind: "defer" }
+  | { kind: "allow_units"; units: readonly string[] };
 
 /**
  * A non-terminal link in the live-authority chain: reviews an `ask` and may
@@ -61,7 +70,7 @@ export interface NamedAuthorizer extends Authorizer {
 
 /**
  * The terminal link: on `ask`, rules on a single request and is told the
- * decision. Structurally cannot defer — it always returns a full
+ * decision. Constraint: it cannot defer. It always returns a full
  * {@link PermissionPromptDecision}, which is the type-level enforcement of
  * ADR 0007's terminal-cannot-defer invariant.
  *
@@ -90,8 +99,8 @@ export interface SelectedAuthority {
   /** The terminal that decides this node's asks, or relays them upward. */
   readonly terminal: TerminalAuthorizer;
   /**
-   * False when the terminal relays the ask to a serving node
-   * (`ParentAuthorizer`): that node resolves the request against its own
+   * Constraint: false only when the terminal relays the ask to a serving node
+   * (`ParentAuthorizer`). That node resolves the request against its own
    * recorded authority and escalates it through *its* chain over the same
    * child-fixed facts (#635), so resolving links here would adjudicate one ask
    * twice.
@@ -114,16 +123,21 @@ export interface AuthorizerSelectionDeps {
   /**
    * The session's dialog queue, threaded into `LocalUserAuthorizer`.
    *
-   * Shared rather than owned by the terminal, because a terminal is rebuilt on
-   * every activation and a per-activation queue would serialize nothing (#965).
+   * Constraint: shared rather than owned by the terminal, because a terminal is
+   * rebuilt on every activation and a per-activation queue would serialize
+   * nothing (#965).
    */
   dialogs: AskDialogAdmission;
   /** Read live at prompt time; threaded into `LocalUserAuthorizer`. */
   getPromptPreferences: () => PromptPreferences;
   /** Injected for testability; production callers pass the real function. */
   requestPermissionDecision: typeof requestPermissionDecision;
+  /** Injected for testability; production callers pass the real function. */
+  confirmRuleSave: typeof confirmRuleSave;
   /** Forwarding directory `ParentAuthorizer` reads/writes request and response files under. */
   forwardingDir: string;
+  /** The agent directory, whose global `config.local.json` a prompt may save into. */
+  agentDir: string;
   /** In-process subagent session registry for forwarding target resolution. */
   registry?: SubagentSessionRegistry;
   /** Whether a forwarding target is draining its inbox, on whichever channel can say. */
@@ -138,10 +152,10 @@ export interface AuthorizerSelectionDeps {
  * three-way local / relay / deny dispatch, and of the chain role that dispatch
  * implies.
  *
- * Evaluated on every session activation (`AuthorizerSelection.activate`), which
- * is what lets a node with a UI follow its declared parent's liveness: the
- * moment that parent stops serving, the next activation selects the local
- * dialog again.
+ * Constraint: evaluated on every session activation
+ * (`AuthorizerSelection.activate`), which is what lets a node with a UI follow
+ * its declared parent's liveness: the moment that parent stops serving, the
+ * next activation selects the local dialog again.
  */
 export function selectAuthorizer(
   ctx: ExtensionContext,
@@ -158,9 +172,16 @@ export function selectAuthorizer(
           dialogs: deps.dialogs,
           getPromptPreferences: deps.getPromptPreferences,
           requestPermissionDecision: deps.requestPermissionDecision,
+          confirmRuleSave: deps.confirmRuleSave,
           describeSession: () => ({
             name: ctx.sessionManager.getSessionName(),
             cwd: ctx.cwd,
+          }),
+          rules: new RuleSaver({
+            agentDir: deps.agentDir,
+            cwd: ctx.cwd,
+            isProjectTrusted: () => ctx.isProjectTrusted(),
+            logger: deps.logger,
           }),
         }),
         adjudicatesLocally: true,
@@ -185,9 +206,9 @@ export function selectAuthorizer(
  * The session a node with a UI should relay to, or `null` when it should decide
  * for itself.
  *
- * A human is present here, so only a definite "yes" relays: a target nobody can
- * confirm is draining its inbox leaves the ask with the human who is already
- * watching. That is the opposite burden of proof from
+ * Constraint: a human is present here, so only a definite "yes" relays. A
+ * target nobody can confirm is draining its inbox leaves the ask with the human
+ * who is already watching. That is the opposite burden of proof from
  * `ParentAuthorizer.checkServingLiveness`, where an unjudgeable target waits
  * out the timeout because a headless child has no alternative.
  */

@@ -86,8 +86,10 @@ func TestMutantsBContextBudget(t *testing.T) {
 
 // events-active-settings-nil
 func TestMutantsBContextUsageSnapshot(t *testing.T) {
-	r := focusedRig(t, nil, rigOptions{ContextUsage: map[string]any{"tokens": 100, "contextWindow": 1000, "percent": 10}})
+	r := focusedRig(t, nil, rigOptions{ContextUsage: map[string]any{"tokens": 100, "contextWindow": 1000, "percent": 10}, Settings: `{"showContextUsage":true}`})
 	mustContain(t, mbCtxContents(t, r.goalRig, nil), "Context snapshot: 100/1000 tokens (10%)")
+	off := focusedRig(t, nil, rigOptions{ContextUsage: map[string]any{"tokens": 100, "contextWindow": 1000, "percent": 10}})
+	mustNotContain(t, mbCtxContents(t, off.goalRig, nil), "Context snapshot:")
 }
 
 // events-postcompact-other-count, events-postcompact-no-ledger

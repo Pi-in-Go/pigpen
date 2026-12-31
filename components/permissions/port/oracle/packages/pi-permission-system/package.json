@@ -1,6 +1,6 @@
 {
   "name": "@gotgenes/pi-permission-system",
-  "version": "39.0.3",
+  "version": "58.1.3",
   "description": "Permission enforcement extension for the Pi coding agent.",
   "type": "module",
   "exports": {
@@ -34,6 +34,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "verify:public-types": "bash scripts/verify-public-types.sh",
+    "measure:ask-outcomes": "node scripts/measure-ask-outcomes.mjs",
+    "measure:bash-corpus": "node scripts/measure-bash-corpus.mjs",
     "measure:core-coverage": "node scripts/measure-core-coverage.mjs",
     "measure:path-false-positives": "node scripts/measure-path-false-positives.mjs",
     "measure:statement-descent": "node scripts/measure-statement-descent.mjs",
@@ -85,9 +87,10 @@
   },
   "devDependencies": {
     "@biomejs/biome": "catalog:",
-    "@earendil-works/pi-coding-agent": "1.0.0",
-    "@earendil-works/pi-tui": "1.0.0",
+    "@earendil-works/pi-coding-agent": "1.6.1",
+    "@earendil-works/pi-tui": "1.6.1",
     "@types/node": "catalog:",
+    "@typescript/native": "catalog:",
     "rollup": "catalog:",
     "rollup-plugin-dts": "catalog:",
     "rumdl": "catalog:",
@@ -95,8 +98,10 @@
     "vitest": "catalog:"
   },
   "dependencies": {
+    "jsonc-parser": "^3.3.1",
     "tree-sitter-bash": "^0.25.1",
     "web-tree-sitter": "^0.26.9",
-    "zod": "^4.4.3"
+    "yaml": "2.9.0",
+    "zod": "^4.6.7"
   }
 }

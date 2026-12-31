@@ -186,7 +186,7 @@ func TestAgentOutputFrontmatterIsTheDefault(t *testing.T) {
 	}
 
 	// `get` shows it, as the original's detail does
-	detail, failure := h.Tool("subagent", map[string]any{"action": "get", "agent": "writer"})
+	detail, failure := h.Tool("subagent_agents", map[string]any{"agent": "writer"})
 	eq(t, failure, "", "get")
 	if !strings.Contains(string(detail), "Output: draft.md") {
 		t.Errorf("get: %s", detail)

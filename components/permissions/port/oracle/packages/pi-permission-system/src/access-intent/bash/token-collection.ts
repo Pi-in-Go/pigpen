@@ -1,19 +1,20 @@
 import { basename } from "node:path";
 import { type TokenEffect, UNPROVEN_EFFECT } from "#src/access-intent/effect";
-import { proveCommandEffect } from "./command-effects";
-import { EXECUTION_HOST_TYPES, forEachExecutionIn } from "./nested-execution";
 import {
-  ARG_NODE_TYPES,
-  type ArgWord,
-  SKIP_SUBTREE_TYPES,
-  type WordReader,
-} from "./node-text";
+  type DeclaredCommandEffects,
+  NO_DECLARED_COMMAND_EFFECTS,
+} from "#src/config/command-effects-config";
+import { attributeCommandOperands } from "./command-effects";
+import type { OperandAttribution } from "./declared-command-effects";
+import { EXECUTION_HOST_TYPES, forEachExecutionIn } from "./nested-execution";
+import { type ArgWord, SKIP_SUBTREE_TYPES, type WordReader } from "./node-text";
 import type { TSNode } from "./parser";
 import {
   REDIRECT_NODE_TYPES,
   redirectEffectForDestination,
   redirectTargetIndex,
 } from "./redirect-analysis";
+import { WRAPPER_COMMAND_NAMES } from "./wrapper-analysis";
 
 /**
  * What a collected token is, as the collector that produced it established.
@@ -25,20 +26,41 @@ export type TokenRole =
   /** An operand of unknown path-hood: shape and the existence probe decide. */
   | "operand"
   /** A redirect's own target, which the syntax proves names a file. */
-  | "redirect-destination";
+  | "redirect-destination"
+  /**
+   * An operand of a command the user declared `effects: []` for: it touches no
+   * file, so neither path projection admits it, though its spelling still
+   * reaches the `bash` surface.
+   */
+  | "inert-operand";
 
 /**
  * A collected path-candidate token paired with the effect its position proved
  * and the role its collector gave it.
  *
- * The pairing is made where the token is *produced*, never by mapping a whole
- * result: a nested execution's tokens carry their own command's attribution
- * and must not be overwritten by the enclosing one.
+ * Constraint: the pairing is made where the token is *produced*, never by
+ * mapping a whole result. A nested execution's tokens carry their own command's
+ * attribution and must not be overwritten by the enclosing one.
  */
 export interface PathToken {
   readonly token: string;
   readonly effect: TokenEffect;
   readonly role: TokenRole;
+  /**
+   * The source span of the argument node.
+   *
+   * Constraint: set only when {@link token} is that whole node's resolved text.
+   * A token read from part of an argument (an option's embedded value, a script
+   * file glued to its flag) carries none, so nothing keyed on the span can
+   * mistake it for the whole word.
+   */
+  readonly span?: SourceSpan;
+}
+
+/** Where a node sits in the parsed source: `startIndex` to `endIndex`. */
+export interface SourceSpan {
+  readonly start: number;
+  readonly end: number;
 }
 
 // ── Public surface ─────────────────────────────────────────────────────────
@@ -51,9 +73,11 @@ export interface PathToken {
  * Reads no text from `heredoc_body`, `heredoc_end`, or `comment` subtrees, but
  * still descends an execution host for the commands it hosts — an interpolating
  * heredoc body runs its substitution even though its prose is never an operand
- * (#741). That is why the {@link EXECUTION_HOST_TYPES} branch sits above the
- * {@link SKIP_SUBTREE_TYPES} check: `heredoc_body` is in both sets, and the
- * host reading is the one that must win.
+ * (#741).
+ *
+ * Constraint: the {@link EXECUTION_HOST_TYPES} branch sits above the
+ * {@link SKIP_SUBTREE_TYPES} check, because `heredoc_body` is in both sets and
+ * the host reading is the one that must win.
  *
  * For commands in `PATTERN_FIRST_COMMANDS`, uses position- and role-based
  * argument skipping to avoid collecting inline patterns/scripts as path
@@ -64,24 +88,28 @@ export interface PathToken {
 export function collectPathCandidateTokens(
   node: TSNode,
   words: WordReader,
+  declared: DeclaredCommandEffects,
 ): PathToken[] {
-  if (node.type === "command") return collectCommandTokens(node, words);
-  if (node.type === "file_redirect") return collectRedirectTokens(node, words);
+  if (node.type === "command")
+    return collectCommandTokens(node, words, declared);
+  if (node.type === "file_redirect")
+    return collectRedirectTokens(node, words, declared);
   if (node.type === "for_statement") {
-    return collectStatementOperandTokens(node, "after-in", words);
+    return collectStatementOperandTokens(node, "after-in", words, declared);
   }
   if (node.type === "case_statement") {
-    return collectStatementOperandTokens(node, "before-in", words);
+    return collectStatementOperandTokens(node, "before-in", words, declared);
   }
   if (EXECUTION_HOST_TYPES.has(node.type)) {
-    return collectHostedExecutionTokens(node, words);
+    return collectHostedExecutionTokens(node, words, declared);
   }
   if (SKIP_SUBTREE_TYPES.has(node.type)) return [];
 
   const tokens: PathToken[] = [];
   for (let i = 0; i < node.childCount; i++) {
     const child = node.child(i);
-    if (child) tokens.push(...collectPathCandidateTokens(child, words));
+    if (child)
+      tokens.push(...collectPathCandidateTokens(child, words, declared));
   }
   return tokens;
 }
@@ -91,28 +119,54 @@ export function collectPathCandidateTokens(
  * commands use `collectPatternCommandTokens`; all others use
  * `collectGenericCommandTokens`.
  *
- * Every token the command owns carries the effect its head word proves — the
- * pure-reader core, read through the *raw* head word so a path-qualified
- * spelling proves nothing. A nested execution collected along the way keeps
- * its own command's attribution instead.
+ * Every token the command owns carries the attribution its head word
+ * establishes: the pure-reader core first, then the user's `commandEffects`
+ * declarations, both read through the *raw* head word so a path-qualified
+ * spelling proves nothing. A declared `effects: []` stamps the command's
+ * tokens `inert-operand` instead of `operand`. A nested execution collected
+ * along the way keeps its own command's attribution.
  */
 export function collectCommandTokens(
   node: TSNode,
   words: WordReader,
+  declared: DeclaredCommandEffects,
 ): PathToken[] {
-  const effect = proveCommandEffect(
-    extractCommandWord(node, words) ?? "",
-    commandArgumentWords(node, words),
-  );
   const commandName = extractCommandName(node, words);
+  const operand = operandStampOf(
+    attributeCommandOperands(
+      extractCommandWord(node, words) ?? "",
+      commandArgumentWords(node, words),
+      // A wrapper's arguments carry the command it runs, which no declaration
+      // describes (ADR 0013 §11), so a wrapper is attributed by the core alone.
+      // Constraint: see constraints.md, "No declaration describes a wrapper command".
+      commandName !== undefined && WRAPPER_COMMAND_NAMES.has(commandName)
+        ? NO_DECLARED_COMMAND_EFFECTS
+        : declared,
+    ),
+  );
   const config = commandName
     ? PATTERN_FIRST_COMMANDS.get(commandName)
     : undefined;
-  if (config) return collectPatternCommandTokens(node, config, effect, words);
+  if (config) {
+    return collectPatternCommandTokens(node, config, operand, words, declared);
+  }
   return [
-    ...collectGenericCommandTokens(node, effect, words),
-    ...collectEmbeddedOptionValues(node, effect, words),
+    ...collectGenericCommandTokens(node, operand, words, declared),
+    ...collectEmbeddedOptionValues(node, operand, words),
   ];
+}
+
+/** The effect and role every operand token a command owns is stamped with. */
+interface OperandStamp {
+  readonly effect: TokenEffect;
+  readonly role: TokenRole;
+}
+
+function operandStampOf(attribution: OperandAttribution): OperandStamp {
+  return {
+    effect: attribution.effect,
+    role: attribution.kind === "inert" ? "inert-operand" : "operand",
+  };
 }
 
 /**
@@ -134,11 +188,16 @@ export function collectCommandTokens(
  * (`2>&1`) contributes no token at all.
  *
  * The redirect's own target carries the `redirect-destination` role when the
- * syntax proves it names a file, so the projection admits it whether or not
- * the file exists yet (#609). Every other child is an `operand`. A word the
- * grammar appends after the target reaches here only in a statement whose parse
- * failed: everywhere else `getParser` has already handed it back to the command
- * it belongs to (#977).
+ * syntax proves it names a file, so the projection admits it whether or not the
+ * file exists yet (#609).
+ *
+ * Constraint: only the redirect's own target takes that role. Every other child
+ * is an `operand`.
+ *
+ * Constraint: a word the grammar appends after the target carries the command's
+ * effect, never the operator's, because `getParser` hands it back to the
+ * command it belongs to before this reads the tree (#977). It reaches here only
+ * in a statement whose parse failed.
  *
  * Reading the redirect node itself belongs to `redirect-analysis.ts`, which
  * the command enumerator consults for the same fact (#803).
@@ -146,13 +205,14 @@ export function collectCommandTokens(
 export function collectRedirectTokens(
   node: TSNode,
   words: WordReader,
+  declared: DeclaredCommandEffects,
 ): PathToken[] {
   const target = redirectTargetIndex(node);
   const tokens: PathToken[] = [];
   for (let i = 0; i < node.childCount; i++) {
     const child = node.child(i);
     if (!child) continue;
-    if (ARG_NODE_TYPES.has(child.type)) {
+    if (words.isReadableArgument(child)) {
       const effect = redirectEffectForDestination(node, child);
       if (effect) {
         const token = words.text(child);
@@ -160,10 +220,10 @@ export function collectRedirectTokens(
           i === target && provesTarget(effect, child, token, words)
             ? "redirect-destination"
             : "operand";
-        tokens.push({ token, effect, role });
+        tokens.push(wholeArgumentToken(child, token, { effect, role }));
       }
     }
-    tokens.push(...collectHostedExecutionTokens(child, words));
+    tokens.push(...collectHostedExecutionTokens(child, words, declared));
   }
   return tokens;
 }
@@ -171,11 +231,11 @@ export function collectRedirectTokens(
 /**
  * Whether a redirect's target is proven to name this literal file.
  *
- * The operator must have proved an effect: a redirect the parse could not
- * resolve proves nothing (#814). The value must be literal: a computed one
- * names a file only running the command decides (ADR 0009's computed-path
- * residual). And it must be non-empty, since bash refuses `> ""` rather than
- * writing anything.
+ * Constraint: all three conditions are required. The operator must have proved
+ * an effect: a redirect the parse could not resolve proves nothing (#814). The
+ * value must be literal: a computed one names a file only running the command
+ * decides (ADR 0009's computed-path residual). And it must be non-empty, since
+ * bash refuses `> ""` rather than writing anything.
  */
 function provesTarget(
   effect: TokenEffect,
@@ -190,12 +250,18 @@ function provesTarget(
 
 /**
  * Collect the path-candidate tokens of every command nested inside `node`'s
- * execution contexts, reading none of the host subtree's own text.
+ * execution contexts.
  *
- * This is what lets a heredoc body contribute its substitution's operands while
- * its prose stays out of the path surface entirely, and an argument node
- * contribute its quoted substitution's operands while its own text is judged
- * by whatever role its walker gave it (#945).
+ * Constraint: this reads executions, and none of the host subtree's own text.
+ * That is what lets a heredoc body contribute its substitution's operands while
+ * its prose stays out of the path surface entirely, and why a single-quoted
+ * argument, which runs nothing, contributes nothing.
+ *
+ * Constraint: each command walker searches an argument node with this as well
+ * as reading its text, which is judged by whatever role the walker gave it
+ * (#945). An unquoted `$(…)` parses as a `command_substitution` the ordinary
+ * recursion reaches, while a quoted one parses as a `string` both walkers claim
+ * as an argument and would otherwise stop at.
  *
  * `node` may be a context outright (`> $(cmd)`) or merely contain one
  * (`> ${DIR}/$(cmd)`), so the traversal is the root-inclusive
@@ -204,10 +270,11 @@ function provesTarget(
 function collectHostedExecutionTokens(
   node: TSNode,
   words: WordReader,
+  declared: DeclaredCommandEffects,
 ): PathToken[] {
   const tokens: PathToken[] = [];
   forEachExecutionIn(node, (contextNode) => {
-    tokens.push(...collectPathCandidateTokens(contextNode, words));
+    tokens.push(...collectPathCandidateTokens(contextNode, words, declared));
   });
   return tokens;
 }
@@ -236,17 +303,23 @@ type OperandSide = "before-in" | "after-in";
  *
  * Three properties carry the design:
  *
- * 1. A non-operand child falls through to the ordinary recursion, not to
- *    nothing. That is what keeps the `do_group` reaching the loop body's
+ * 1. Constraint: a non-operand child falls through to the ordinary recursion,
+ *    not to nothing. That is what keeps the `do_group` reaching the loop body's
  *    commands; searching it for hosted executions alone would silently drop
  *    every ordinary body command.
- * 2. An operand-side child outside {@link ARG_NODE_TYPES} falls through the
- *    same way, so a bare substitution in the word list is descended for its
- *    command as before and its operands keep that command's own attribution
- *    (#807) instead of the statement's.
+ * 2. Constraint: an operand-side child that is not a readable argument
+ *    ({@link WordReader.isReadableArgument}) falls through the same way, so a
+ *    bare substitution in the word list is descended for its command as before
+ *    and its operands keep that command's own attribution (#807) instead of the
+ *    statement's.
  * 3. An operand-side argument node is read *and* searched for hosted
  *    executions, since a `concatenation` can be both — the pairing
  *    {@link collectRedirectTokens} already performs on a destination.
+ *
+ * Constraint: a `case` pattern, a loop variable, and a function's own name are
+ * never read, since none names a path the statement touches. It is the same
+ * boundary the command enumerator's `STATEMENT_TYPES` filter draws from the
+ * other side.
  *
  * The token carries {@link UNPROVEN_EFFECT}: no command word owns it and no
  * redirect operator names it, so neither proof source can speak and the gates
@@ -256,6 +329,7 @@ function collectStatementOperandTokens(
   node: TSNode,
   operandSide: OperandSide,
   words: WordReader,
+  declared: DeclaredCommandEffects,
 ): PathToken[] {
   const tokens: PathToken[] = [];
   let seenIn = false;
@@ -267,16 +341,17 @@ function collectStatementOperandTokens(
       continue;
     }
     const side: OperandSide = seenIn ? "after-in" : "before-in";
-    if (side !== operandSide || !ARG_NODE_TYPES.has(child.type)) {
-      tokens.push(...collectPathCandidateTokens(child, words));
+    if (side !== operandSide || !words.isReadableArgument(child)) {
+      tokens.push(...collectPathCandidateTokens(child, words, declared));
       continue;
     }
-    tokens.push({
-      token: words.text(child),
-      effect: UNPROVEN_EFFECT,
-      role: "operand",
-    });
-    tokens.push(...collectHostedExecutionTokens(child, words));
+    tokens.push(
+      wholeArgumentToken(child, words.text(child), {
+        effect: UNPROVEN_EFFECT,
+        role: "operand",
+      }),
+    );
+    tokens.push(...collectHostedExecutionTokens(child, words, declared));
   }
   return tokens;
 }
@@ -303,11 +378,11 @@ export function extractCommandName(
  * Extract the head word of a `command` node exactly as it was written, or
  * undefined when it cannot be determined (e.g. variable expansion).
  *
- * Unbasenamed on purpose: `./grep` and `/tmp/evil/grep` name programs the
- * pure-reader core's audit never saw, so an effect proof must be able to tell
- * them from a bare `grep` — the Codex lesson the bare-basename rule encodes.
- * Documented against {@link extractCommandName}, which answers the other
- * question.
+ * Constraint: never basenamed. `./grep` and `/tmp/evil/grep` name programs the
+ * pure-reader core's audit never saw, so an effect proof must read this word to
+ * tell them from a bare `grep` — the Codex lesson the bare-basename rule
+ * encodes. Documented against {@link extractCommandName}, which answers the
+ * other question.
  */
 export function extractCommandWord(
   node: TSNode,
@@ -333,9 +408,10 @@ export function extractCommandWord(
  * a guard fires on an *option* (`find -delete`) and no collector emits one.
  *
  * Every named child but the prefix and a hosted redirect is a word, including
- * a bare `$opt` or `$(cmd)` outside {@link ARG_NODE_TYPES}: such a word
- * reaches the program as an argument too, and a proof that never saw it could
- * not know it might spell `-i`.
+ * a bare `$opt` or `$(cmd)` that no collector reads a path from
+ * ({@link WordReader.isReadableArgument}): such a word reaches the program as an
+ * argument too, and a proof that never saw it could not know it might spell
+ * `-i`.
  */
 function commandArgumentWords(node: TSNode, words: WordReader): ArgWord[] {
   const argWords: ArgWord[] = [];
@@ -353,13 +429,14 @@ function commandArgumentWords(node: TSNode, words: WordReader): ArgWord[] {
  * The children of a `command` node that supply no operand text of their own:
  * its head word, and any env-var prefix assignment.
  *
- * Both are skipped as operands — the head word is not an argument, and a prefix
- * assignment's value is assigned rather than accessed — but either can *host* a
- * substitution that really runs (`$(cat /etc/shadow)`,
- * `FOO=$(cat /etc/shadow) echo hi`), whose own operands are candidates like any
- * other position (ADR 0009's positional invariance). The two walkers below are
- * different state machines and so each carry their own skip, which is why the
- * question is named here once rather than spelled twice (#742).
+ * Constraint: both are skipped as operands — the head word is not an argument,
+ * and a prefix assignment's value is assigned rather than accessed — but both
+ * are searched for hosted executions, since either can *host* a substitution
+ * that really runs (`$(cat /etc/shadow)`, `FOO=$(cat /etc/shadow) echo hi`),
+ * whose own operands are candidates like any other position (ADR 0009's
+ * positional invariance). The two walkers below are different state machines
+ * and so each carry their own skip, which is why the question is named here
+ * once rather than spelled twice (#742).
  */
 export const COMMAND_PREFIX_TYPES: ReadonlySet<string> = new Set([
   "command_name",
@@ -393,7 +470,7 @@ const OPTION_VALUE_PATTERN = /^-{1,2}[^=\s]+=(.+)$/;
  */
 function collectEmbeddedOptionValues(
   node: TSNode,
-  effect: TokenEffect,
+  operand: OperandStamp,
   words: WordReader,
 ): PathToken[] {
   const values: PathToken[] = [];
@@ -401,11 +478,11 @@ function collectEmbeddedOptionValues(
     const child = node.child(i);
     if (!child) continue;
     if (COMMAND_PREFIX_TYPES.has(child.type)) continue;
-    if (!ARG_NODE_TYPES.has(child.type)) continue;
+    if (!words.isReadableArgument(child)) continue;
 
     const value = OPTION_VALUE_PATTERN.exec(words.text(child))?.[1];
     if (value !== undefined) {
-      values.push({ token: value, effect, role: "operand" });
+      values.push({ token: value, ...operand });
     }
   }
   return values;
@@ -414,10 +491,10 @@ function collectEmbeddedOptionValues(
 /** The value embedded in a single `--opt=value` token, if it carries one. */
 function embeddedOptionValueToken(
   text: string,
-  effect: TokenEffect,
+  operand: OperandStamp,
 ): PathToken[] {
   const value = OPTION_VALUE_PATTERN.exec(text)?.[1];
-  return value === undefined ? [] : [{ token: value, effect, role: "operand" }];
+  return value === undefined ? [] : [{ token: value, ...operand }];
 }
 
 /**
@@ -467,7 +544,14 @@ type PatternFlagRole =
   | "unknown-arity";
 
 interface PatternCommandConfig {
-  /** Recognized flag spellings, short and long, mapped to their roles. */
+  /**
+   * Recognized flag spellings, short and long, mapped to their roles.
+   *
+   * Constraint: list a flag as consuming only when it consumes on every
+   * supported platform and in every command sharing the entry, since
+   * over-listing drops a real operand while under-listing only over-surfaces
+   * (#823).
+   */
   readonly flags: ReadonlyMap<string, PatternFlagRole>;
   /**
    * Number of leading positional arguments that are patterns/scripts, not paths.
@@ -680,16 +764,17 @@ const RUBY_CONFIG: PatternCommandConfig = {
  *
  * Two classes share the table because they share the question. A pattern-first
  * *matching* tool (`sed`, `grep`, `rg`) leads with a pattern and skips one or
- * two positionals; an **interpreter** (`node`, `bun`, `python`, `perl`,
- * `ruby`) leads with nothing and skips none, so its script can only ever
- * arrive through a `script`-role flag and a script *file* stays an operand
- * (#863).
+ * two positionals.
  *
- * Names share a configuration object only when they share a *parser*, which is
- * narrower than being aliases: `egrep`/`fgrep` are the same binary as `grep`
- * here, and `nawk` is one-true-awk like `awk` — but `gawk` has its own config,
- * because it is the only one of the three that certainly means GNU awk and so
- * the only one whose long options certainly consume (#823).
+ * Constraint: an **interpreter** (`node`, `bun`, `python`, `perl`, `ruby`)
+ * leads with nothing and skips none, so its script can only ever arrive through
+ * a `script`-role flag and a script *file* stays an operand (#863).
+ *
+ * Constraint: names share a configuration object only when they share a
+ * *parser*, which is narrower than being aliases: `egrep`/`fgrep` are the same
+ * binary as `grep` here, and `nawk` is one-true-awk like `awk` — but `gawk` has
+ * its own config, because it is the only one of the three that certainly means
+ * GNU awk and so the only one whose long options certainly consume (#823).
  * `node` and `bun` split for the same reason from the other direction: they
  * assert identical spellings and are different binaries.
  */
@@ -786,8 +871,9 @@ function classifyPatternCommandFlag(
 function collectPatternCommandTokens(
   node: TSNode,
   config: PatternCommandConfig,
-  effect: TokenEffect,
+  operand: OperandStamp,
   words: WordReader,
+  declared: DeclaredCommandEffects,
 ): PathToken[] {
   const patternPositionals = config.patternPositionals ?? 1;
   let hasExplicitScript = false;
@@ -802,54 +888,61 @@ function collectPatternCommandTokens(
 
     if (COMMAND_PREFIX_TYPES.has(child.type)) {
       // Supplies no operand of its own, but may host one that really runs.
-      tokens.push(...collectHostedExecutionTokens(child, words));
+      tokens.push(...collectHostedExecutionTokens(child, words, declared));
       continue;
     }
 
-    const isArgNode = ARG_NODE_TYPES.has(child.type);
+    const isReadable = words.isReadableArgument(child);
     const text = words.text(child);
 
     // An argument is read for its text below, and its text alone — but a
     // quoted substitution sitting there really runs, and its own operands are
     // candidates wherever it sits (ADR 0009's positional invariance). The
-    // unquoted spelling reaches the nested command through the `!isArgNode`
+    // unquoted spelling reaches the nested command through the `!isReadable`
     // recursions below; the quoted one parses as a `string` and would
     // otherwise stop here, whichever role the argument turns out to have
     // (#945).
-    if (isArgNode) tokens.push(...collectHostedExecutionTokens(child, words));
+    if (isReadable)
+      tokens.push(...collectHostedExecutionTokens(child, words, declared));
 
-    // Handle the argument a previous flag consumed. The consumption discharges
-    // on whatever node type follows, not only on an ARG_NODE_TYPES one: a bare
-    // number (`-A 3`), an expansion (`-A $N`), and a substitution
+    // Handle the argument a previous flag consumed. Constraint: the consumption
+    // discharges on whatever node type follows, not only on a readable one.
+    // A bare number (`-A 3`), an expansion (`-A $N`), and a substitution
     // (`-A $(echo 3)`) are all this flag's argument, and carrying the pending
     // skip past them lands it on the *pattern* — shifting the positional count
     // by one and eating the command's real file operand (#823).
     if (pendingConsumption !== null) {
       const consumption = pendingConsumption;
       pendingConsumption = null;
-      if (!isArgNode) {
+      if (!isReadable) {
         // Contributes no operand text of its own, but may host a nested
         // execution whose operands are candidates (#741).
-        tokens.push(...collectPathCandidateTokens(child, words));
+        tokens.push(...collectPathCandidateTokens(child, words, declared));
         continue;
       }
-      const discharge = dischargePendingConsumption(consumption, text, effect);
+      const discharge = dischargePendingConsumption(
+        consumption,
+        child,
+        text,
+        operand,
+      );
       if (discharge.token) tokens.push(discharge.token);
       if (discharge.consumed) continue;
     }
 
-    // A node outside ARG_NODE_TYPES is still one word the shell passes as an
-    // argument (`grep 42 f`, `grep $PATTERN f`, `grep $(cmd) f`), so it spends
-    // a pattern positional even though no reliable operand text can be read
-    // from it. Counting only argument nodes left a numeric or computed pattern
-    // unseen, so the slot was spent on the command's real operand instead and
-    // the operand reached no path surface (#823).
+    // Constraint: a node that is not readable is still one word the shell
+    // passes as an argument (`grep 42 f`, `grep $PATTERN f`, `grep $(cmd) f`),
+    // so it spends a pattern positional even though no reliable operand text
+    // can be read from it. Counting only argument nodes left a numeric or
+    // computed pattern unseen, so the slot was spent on the command's real
+    // operand instead and the operand reached no path surface (#823).
     //
-    // A redirect hosted on the command node is not an argument and is excluded;
-    // counting it would push the real pattern out as an operand token. The
-    // exclusion is the narrow side on purpose: miscounting an argument as a
-    // redirect drops an operand, while the reverse only over-surfaces.
-    if (!isArgNode) {
+    // Constraint: only a redirect hosted on the command node is excluded. It is
+    // not an argument, and counting it would push the real pattern out as an
+    // operand token. The exclusion is narrow on purpose: miscounting an
+    // argument as a redirect drops an operand, while the reverse only
+    // over-surfaces.
+    if (!isReadable) {
       if (
         !EXECUTION_HOST_TYPES.has(child.type) &&
         !hasExplicitScript &&
@@ -858,7 +951,7 @@ function collectPatternCommandTokens(
         positionalsSeen++;
       }
       // Recurse for nested commands (e.g. command_substitution).
-      tokens.push(...collectPathCandidateTokens(child, words));
+      tokens.push(...collectPathCandidateTokens(child, words, declared));
       continue;
     }
 
@@ -888,15 +981,14 @@ function collectPatternCommandTokens(
             if (directive.role === "script-file")
               tokens.push({
                 token: directive.value,
-                effect,
-                role: "operand",
+                ...operand,
               });
             if (suppliesScript(directive.role)) hasExplicitScript = true;
             break;
           case "regular-flag":
             // Unrecognized: fall back to the blind `--opt=value` split, which is
             // safe precisely because the flag's role is unknown (#645).
-            tokens.push(...embeddedOptionValueToken(text, effect));
+            tokens.push(...embeddedOptionValueToken(text, operand));
             break;
         }
         continue;
@@ -907,11 +999,11 @@ function collectPatternCommandTokens(
     if (!hasExplicitScript && positionalsSeen < patternPositionals) {
       positionalsSeen++; // Skip: this is an inline pattern/script.
     } else {
-      tokens.push({ token: text, effect, role: "operand" });
+      tokens.push(wholeArgumentToken(child, text, operand));
     }
     // A quoted token that did not act as a flag above has its embedded value
     // split here instead.
-    tokens.push(...embeddedOptionValueToken(text, effect));
+    tokens.push(...embeddedOptionValueToken(text, operand));
   }
 
   return tokens;
@@ -957,14 +1049,15 @@ interface ConsumptionDischarge {
 /** Apply a pending consumption to the argument text that follows its flag. */
 function dischargePendingConsumption(
   role: PatternFlagRole,
+  argument: TSNode,
   text: string,
-  effect: TokenEffect,
+  operand: OperandStamp,
 ): ConsumptionDischarge {
   switch (role) {
     case "script-file":
       return {
         consumed: true,
-        token: { token: text, effect, role: "operand" },
+        token: wholeArgumentToken(argument, text, operand),
       };
     case "script":
     case "value":
@@ -982,8 +1075,9 @@ function dischargePendingConsumption(
  */
 function collectGenericCommandTokens(
   node: TSNode,
-  effect: TokenEffect,
+  operand: OperandStamp,
   words: WordReader,
+  declared: DeclaredCommandEffects,
 ): PathToken[] {
   const tokens: PathToken[] = [];
   let seenCommandName = false;
@@ -995,33 +1089,48 @@ function collectGenericCommandTokens(
     if (COMMAND_PREFIX_TYPES.has(child.type)) {
       // Supplies no operand of its own, but may host one that really runs.
       if (child.type === "command_name") seenCommandName = true;
-      tokens.push(...collectHostedExecutionTokens(child, words));
+      tokens.push(...collectHostedExecutionTokens(child, words, declared));
+      continue;
+    }
+
+    if (!words.isReadableArgument(child)) {
+      // Has no text to read, but may hold a nested command (an unquoted
+      // command_substitution).
+      tokens.push(...collectPathCandidateTokens(child, words, declared));
       continue;
     }
 
     // Read for its text below — but a quoted substitution among these
     // arguments really runs, and its own operands are candidates wherever it
     // sits (ADR 0009's positional invariance, #945). The unquoted spelling
-    // reaches the nested command through the trailing recursion.
-    if (ARG_NODE_TYPES.has(child.type))
-      tokens.push(...collectHostedExecutionTokens(child, words));
+    // reaches the nested command through the recursion above.
+    tokens.push(...collectHostedExecutionTokens(child, words, declared));
 
     // If there was no explicit command_name node, the first word-like
     // child is the command name itself — skip it.
-    if (!seenCommandName && ARG_NODE_TYPES.has(child.type)) {
+    if (!seenCommandName) {
       seenCommandName = true;
       continue;
     }
 
-    // Argument nodes: resolve their text and collect.
-    if (ARG_NODE_TYPES.has(child.type)) {
-      tokens.push({ token: words.text(child), effect, role: "operand" });
-      continue;
-    }
-
-    // Recurse into other children (e.g. command_substitution nested in args)
-    tokens.push(...collectPathCandidateTokens(child, words));
+    tokens.push(wholeArgumentToken(child, words.text(child), operand));
   }
 
   return tokens;
+}
+
+/**
+ * A token that is `node`'s whole resolved text, carrying the node's source span
+ * so a reader of the span knows the token stands for the entire word.
+ */
+function wholeArgumentToken(
+  node: TSNode,
+  token: string,
+  stamp: OperandStamp,
+): PathToken {
+  return {
+    token,
+    ...stamp,
+    span: { start: node.startIndex, end: node.endIndex },
+  };
 }

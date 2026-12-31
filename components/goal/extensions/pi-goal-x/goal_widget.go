@@ -544,14 +544,15 @@ func (c *goalWidgetComponent) renderNatural(width int) []string {
 	if safeWidth < 1 {
 		safeWidth = 1
 	}
+	theme := lookThemeFor(c.theme, settings.dashboard)
 	// §15.4: a finished audit shows its result card until cleared.
 	if auditResult := c.getAuditResult(); auditResult != nil {
-		return clampLinesToWidth(renderAuditResultCardView(auditResult, c.theme, width), width)
+		return clampLinesToWidth(renderAuditResultCardView(auditResult, theme, width), width)
 	}
 	goal := c.getGoal()
 	model := c.deriveModel(goal, settings)
 	c.maybeReanchor(model)
-	lines := renderGoalWidgetLines(c.getGoal(), c.theme, safeWidth, goalWidgetLinesOptions{
+	lines := renderGoalWidgetLines(c.getGoal(), theme, safeWidth, goalWidgetLinesOptions{
 		openGoalCount:        c.getOpenGoalCount(),
 		auditorProgress:      c.getAuditorProgress(),
 		disableTasks:         settings.disableTasks,
@@ -585,6 +586,7 @@ func (c *goalWidgetComponent) deriveModel(goal *jsObject, settings goalSettings)
 		ledgerEvents:      c.getLedgerEvents(),
 		tasksDisabled:     settings.disableTasks,
 		maxAutonomousRuns: settings.maxAutonomousRuns,
+		idleContinuationBackoff: settings.idleContinuationBackoff,
 	})
 }
 

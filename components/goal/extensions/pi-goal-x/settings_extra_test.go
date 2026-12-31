@@ -226,6 +226,13 @@ func TestSettingsReportAndOverrides(t *testing.T) {
 		"  auditor project resources: false (default)",
 		"  hide unfocused banner: false (default)",
 		"  show autonomous runs line: true (default)",
+		"  show context usage line: false (default)",
+		"  pause after idle turns (0 = never): 4 (default)",
+		"  goal time limit (minutes, 0 = none): 0 (default)",
+		"  audit time limit (minutes, 0 = none): 0 (default)",
+		"  audit tool call limit (0 = none): 0 (default)",
+		"  draft style: ask (default)",
+		"  slow repeated idle replies (opt-in): false (default)",
 		"  goals root (reload to change): .pi/goals (default)",
 		"  hide unfocused prompt: false (default)",
 		"  explicit execution contracts (opt-in): false (default)",
@@ -241,10 +248,10 @@ func TestSettingsReportAndOverrides(t *testing.T) {
 	}, "report")
 	settingsWrite(t, filepath.Join(dir, "p.json"), `{"maxAutonomousRuns":5}`)
 	invalidateGoalSettingsCache()
-	if r := effectiveSettingsReport(dir, senv{piGoalGlobalSettingsFileEnv: filepath.Join(dir, "g.json"), piGoalSettingsFileEnv: "p.json"}); r[15] != "  autonomous run allowance: 5 (project)" {
-		t.Errorf("allowance row: %q", r[15])
+	if r := effectiveSettingsReport(dir, senv{piGoalGlobalSettingsFileEnv: filepath.Join(dir, "g.json"), piGoalSettingsFileEnv: "p.json"}); r[22] != "  autonomous run allowance: 5 (project)" {
+		t.Errorf("allowance row: %q", r[22])
 	}
-	eq(t, effectiveSettingsReport(dir, senv{piGoalGlobalSettingsFileEnv: filepath.Join(dir, "g.json"), piGoalSettingsFileEnv: "none.json"})[15], "  autonomous run allowance: unlimited (default) (default)", "unlimited row")
+	eq(t, effectiveSettingsReport(dir, senv{piGoalGlobalSettingsFileEnv: filepath.Join(dir, "g.json"), piGoalSettingsFileEnv: "none.json"})[22], "  autonomous run allowance: unlimited (default) (default)", "unlimited row")
 
 	for _, c := range []struct{ key, name string }{
 		{"goalsRoot", "PI_GOAL_ROOT"}, {"disableTasks", "PI_GOAL_DISABLE_TASKS"}, {"disableContracts", "PI_GOAL_DISABLE_CONTRACTS"},

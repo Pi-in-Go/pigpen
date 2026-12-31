@@ -4,27 +4,49 @@ import type { PathFlavor } from "#src/path/path-flavor";
 import type { PermissionState } from "#src/types";
 import { type WildcardMatchOptions, wildcardMatch } from "./wildcard-matcher";
 
+/** Where a policy file sits: the scope it fills and its path. */
+export interface ScopedPolicyFile {
+  scope: ScopeName;
+  file: string;
+}
+
 /**
- * Provenance of a rule — which source contributed it.
+ * How a session rule was granted: by the human at this node's own prompt, by
+ * an answer another session sent back for an ask this node forwarded, by the
+ * human at this node's prompt while serving a subagent's forwarded ask, or by
+ * the human editing the rule in the rules view.
+ */
+export type SessionGrantedBy = "prompt" | "forwarded" | "serving" | "command";
+
+/**
+ * The policy source a rule came from, at the finest grain known: its layer
+ * and, for a config rule, the scope and policy file that wrote it, or, for a
+ * session rule, how it was granted.
  *
- * Config scopes: "global", "project", "agent", "project-agent".
- * Synthesized:   "builtin" (universal default / evaluate() fallback),
- *                "baseline" (conditional MCP metadata auto-allow).
- * Runtime:       "session" (session approvals).
- * Rewrite:       "yolo" (composition-stage ask→allow rewrite under yolo mode),
- *                "fail-closed" (composition-stage allow→ask floor when an
- *                invalid non-global config scope is detected).
+ * The default rule names the policy file that set the universal `"*"`, when
+ * one did; scope and file are present together or not at all.
  */
 export type RuleOrigin =
+  | { layer: "default" }
+  | ({ layer: "default" } & ScopedPolicyFile)
+  | { layer: "baseline" }
+  | ({ layer: "config" } & ScopedPolicyFile)
+  | { layer: "session"; grantedBy: SessionGrantedBy };
+
+/** The rule origin of the default rule. */
+export type DefaultRuleOrigin = Extract<RuleOrigin, { layer: "default" }>;
+
+/** Why a rule's action was rewritten: the fail-closed floor. */
+export type RuleFloor = "fail-closed";
+
+/** The name of a config scope; listed here in precedence order (lowest first). */
+export type ScopeName =
   | "global"
+  | "global-local"
   | "project"
+  | "project-local"
   | "agent"
-  | "project-agent"
-  | "builtin"
-  | "baseline"
-  | "session"
-  | "yolo"
-  | "fail-closed";
+  | "project-agent";
 
 /** A single permission rule — the atomic unit of policy. */
 export interface Rule {
@@ -37,53 +59,41 @@ export interface Rule {
   /** Custom denial reason for deny rules (optional). */
   reason?: string;
   /**
-   * Origin layer — used to derive PermissionCheckResult.source after evaluation.
-   * Not used by evaluate(); purely informational metadata.
+   * The policy source that contributed this rule. Not read by `evaluate()`;
+   * its layer decides how a check result reports the rule.
    */
-  layer?: "default" | "baseline" | "config" | "session";
-  /** Which source contributed this rule. */
   origin: RuleOrigin;
+  /** Set when a floor rewrote this rule's action; the origin is kept. */
+  floor?: RuleFloor;
 }
 
 /** An ordered list of rules. Later rules take priority (last-match-wins). */
 export type Ruleset = Rule[];
 
-/**
- * Rewrite every `ask` rule to `allow`, tagged `origin: "yolo"`.
- *
- * The composition-stage expression of yolo mode as recorded authority: when
- * enabled, an `ask` becomes a standing `allow` grant in the ruleset rather than
- * a live prompt-path concern. `deny` and existing `allow` rules pass through
- * untouched, so yolo suppresses prompts but preserves hard denies.
- *
- * Pure and non-mutating — `surface`, `pattern`, and `layer` are preserved so
- * downstream `matchedPattern` / source derivation is unaffected; only `action`
- * and `origin` change.
- */
-export function rewriteAsksToYolo(rules: Ruleset): Ruleset {
-  return rules.map((rule) =>
-    rule.action === "ask" ? { ...rule, action: "allow", origin: "yolo" } : rule,
-  );
+/** The rule that decided an access, and the candidate value it was reported under. */
+export interface RuleMatch {
+  rule: Rule;
+  value: string;
 }
 
 /**
- * Floor every `allow` rule to `ask`, tagged `origin: "fail-closed"`.
+ * Floor every `allow` rule to `ask`, marked `floor: "fail-closed"`.
  *
- * The mirror image of {@link rewriteAsksToYolo}: the composition-stage
- * expression of the fail-closed clamp applied when an invalid non-global config
- * scope is detected. A permissive `allow` inherited from a lower-precedence
+ * The composition-stage expression of the fail-closed clamp applied when an
+ * invalid non-global config scope is detected. A permissive `allow` inherited from a lower-precedence
  * scope becomes an `ask` prompt rather than a silent grant, while `deny` and
  * existing `ask` rules pass through untouched — so the clamp removes only
  * permissive inheritance and never weakens a hard deny.
  *
- * Pure and non-mutating — `surface`, `pattern`, and `layer` are preserved so
- * downstream `matchedPattern` / source derivation is unaffected; only `action`
- * and `origin` change.
+ * Pure and non-mutating — `surface`, `pattern`, and `origin` are preserved so
+ * downstream `matchedPattern` / source derivation is unaffected and the record
+ * still names the policy file the rule came from; only `action` changes, and
+ * the marker says why.
  */
 export function floorAllowsToAsk(rules: Ruleset): Ruleset {
   return rules.map((rule) =>
     rule.action === "allow"
-      ? { ...rule, action: "ask", origin: "fail-closed" }
+      ? { ...rule, action: "ask", floor: "fail-closed" }
       : rule,
   );
 }
@@ -110,7 +120,7 @@ export function evaluate(
     surface,
     pattern,
     action: defaultAction ?? "ask",
-    origin: "builtin",
+    origin: { layer: "default" },
   };
 }
 
@@ -172,19 +182,77 @@ export function isSurfaceFullyDenied(
 /**
  * The representative values {@link isSurfaceFullyDenied} probes: the catch-all,
  * plus every pattern configured on a rule whose surface reaches `surface`.
- *
- * Each pattern is home-expanded because {@link compileWildcardPattern} expands
- * the *pattern* side only; an unexpanded `~/notes/*` probe would fail to match
- * its own rule and report the surface denied.
  */
 function probeValuesForSurface(surface: string, rules: Ruleset): Set<string> {
   const values = new Set<string>(["*"]);
   for (const rule of rules) {
     if (wildcardMatch(rule.surface, surface)) {
-      values.add(expandHomePath(rule.pattern));
+      values.add(probeValueOf(rule));
     }
   }
   return values;
+}
+
+/**
+ * A rule's pattern taken as a representative value.
+ *
+ * Home-expanded because {@link compileWildcardPattern} expands the *pattern*
+ * side only; an unexpanded `~/notes/*` probe would fail to match its own rule.
+ *
+ * Constraint: see constraints.md, "A value's producer spells the home directory".
+ */
+function probeValueOf(rule: Rule): string {
+  return expandHomePath(rule.pattern);
+}
+
+/**
+ * The `deny` patterns on `surface` that a session pattern would cover, given
+ * its `spellings`, so a suggestion can say so before it is offered (ADR 0016
+ * §7).
+ *
+ * Each deny rule's pattern is probed as a value, the technique
+ * {@link isSurfaceFullyDenied} uses: it is covered when any spelling matches it
+ * and `rules` still resolve it to `deny`, so a deny a later rule shadows is not
+ * reported. Returned in rule order, each pattern once.
+ *
+ * Constraint: on a path surface a relative spelling (a grant's cwd-relative
+ * form) probes only a relative deny value. It names a path inside the cwd,
+ * where an absolute value names one anywhere, so the cwd root's spelling `*`
+ * would otherwise report every absolute deny. Absoluteness is read off the
+ * home-expanded value, so `~/.ssh/*` counts as absolute.
+ *
+ * An approximation, not a decision procedure: a deny whose pattern leads with a
+ * wildcard (`* --force *`) is not matched by a literal-led session pattern, and
+ * goes unreported. The deny outranks the session layer regardless.
+ */
+export function denyPatternsCoveredBy(
+  surface: string,
+  spellings: readonly string[],
+  rules: Ruleset,
+  flavor: PathFlavor,
+): string[] {
+  const matchOptions = pathMatchOptions(surface, flavor);
+  const covered = new Set<string>();
+  for (const rule of rules) {
+    if (rule.action !== "deny" || !wildcardMatch(rule.surface, surface)) {
+      continue;
+    }
+    const value = probeValueOf(rule);
+    const valueIsAbsolute = flavor.impl.isAbsolute(value);
+    if (
+      spellings.some(
+        (spelling) =>
+          (!PATH_SURFACES.has(surface) ||
+            !valueIsAbsolute ||
+            flavor.impl.isAbsolute(spelling)) &&
+          wildcardMatch(spelling, value, matchOptions),
+      ) &&
+      evaluate(surface, value, rules, flavor).action === "deny"
+    ) {
+      covered.add(rule.pattern);
+    }
+  }
+  return [...covered];
 }
 
 /**
@@ -231,7 +299,7 @@ export function evaluateAnyValue(
   values: string[],
   rules: Ruleset,
   flavor: PathFlavor,
-): { rule: Rule; value: string } {
+): RuleMatch {
   const fallbackValue = values[0] ?? "*";
   const rule = rules.findLast((r) =>
     values.some((value) => ruleMatches(r, surface, value, flavor)),
@@ -248,4 +316,33 @@ export function evaluateAnyValue(
     rule: evaluate(surface, fallbackValue, rules, flavor),
     value: fallbackValue,
   };
+}
+
+/**
+ * Evaluate a set of lookup values against the composed rules, then the session
+ * layer. Constraint: a `deny` the composed rules resolve to is final, and only
+ * otherwise do session rules take part, last-match-wins as before (ADR 0016
+ * §7).
+ *
+ * A session prompt fires only on an `ask`, so a session `allow` that covers a
+ * denied value is almost always a pattern wider than the human meant; this is
+ * the one place the session layer ranks below anything.
+ */
+export function evaluateWithSessionLayer(
+  surface: string,
+  values: string[],
+  composedRules: Ruleset,
+  sessionRules: Ruleset,
+  flavor: PathFlavor,
+): RuleMatch {
+  const composed = evaluateAnyValue(surface, values, composedRules, flavor);
+  if (composed.rule.action === "deny" || sessionRules.length === 0) {
+    return composed;
+  }
+  return evaluateAnyValue(
+    surface,
+    values,
+    [...composedRules, ...sessionRules],
+    flavor,
+  );
 }

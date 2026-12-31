@@ -4,62 +4,22 @@
  * goal_budget_limited ledger event, and arms one-time wrap-up steering.
  */
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { createExtensionHarness } from "./support/extension-harness.ts";
+import { mkdirSync, rmSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import goalExtension from "../extensions/goal.ts";
 import { createGoal, goalFocusDetails } from "../extensions/goal-record.ts";
 import { parseGoalFile, writeActiveGoalFile } from "../extensions/storage/goal-files.ts";
-import { goalLedgerPath } from "../extensions/goal-ledger.ts";
+import { activeGoalFiles, ledgerEvents, removeDir, tempDir } from "./support/fs.ts";
 
 function createHarness(cwd: string, sessionEntries: unknown[]) {
-	const handlers = new Map<string, Function>();
-	const commands = new Map<string, any>();
-	let activeTools = ["read", "bash", "edit", "write"];
-	const pi = {
-		registerTool: () => {},
-		registerCommand: (name: string, def: any) => { commands.set(name, def); },
-		on: (event: string, handler: Function) => { handlers.set(event, handler); },
-		appendEntry: () => {},
-		registerMessageRenderer: () => {},
-		sendMessage: () => {},
-		getActiveTools: () => [...activeTools],
-		setActiveTools: (names: string[]) => { activeTools = [...names]; },
-		hasUI: false,
-	};
-	const ctx = {
-		cwd,
-		hasUI: false,
-		sessionManager: {
-			getBranch: () => sessionEntries,
-			getCwd: () => cwd,
-			getSessionId: () => "budget-test-session",
-			getRoot: () => cwd,
-		},
-		ui: {
-			notify: () => {},
-			setStatus: () => {},
-			setWidget: () => {},
-			onTerminalInput: () => () => {},
-			select: async () => undefined,
-			confirm: async () => false,
-			custom: async () => undefined,
-		},
-		getSystemPrompt: () => "base prompt",
-		isIdle: () => true,
-		hasPendingMessages: () => false,
-		abort: () => {},
-	} as unknown as ExtensionContext;
-	goalExtension(pi as any, {});
-	return { handlers, commands, ctx, core: (pi as any)._goalCore };
+	return createExtensionHarness({ cwd, sessionEntries, sessionId: "budget-test-session", systemPrompt: "base prompt" });
 }
 
 function fixture() {
-	const cwd = mkdtempSync(path.join(tmpdir(), "goal-budget-"));
+	const cwd = tempDir("goal-budget-");
 	mkdirSync(path.join(cwd, ".pi", "goals", "archived"), { recursive: true });
 	const goal = createGoal({
 		objective: "=== Goal ===\nObjective: Budgeted goal",
@@ -72,21 +32,8 @@ function fixture() {
 	const sessionEntries = [
 		{ type: "custom", customType: "pi-goal-focus", data: goalFocusDetails(goal.id, "created") },
 	];
-	const cleanup = () => { try { rmSync(cwd, { recursive: true, force: true }); } catch {} };
+	const cleanup = () => { removeDir(cwd); };
 	return { cwd, goal: written, sessionEntries, cleanup };
-}
-
-function activeGoalFiles(cwd: string): string[] {
-	try {
-		return readdirSync(path.join(cwd, ".pi", "goals")).filter((n) => n.startsWith("active_goal_"));
-	} catch {
-		return [];
-	}
-}
-
-function ledgerEvents(cwd: string): Array<Record<string, unknown>> {
-	if (!existsSync(goalLedgerPath({ cwd }))) return [];
-	return readFileSync(goalLedgerPath({ cwd }), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>);
 }
 
 function turnEndMessage(tokens: number) {
@@ -123,8 +70,8 @@ test("budget reached marks the goal budget_limited exactly once with ledger + on
 			prompt: "",
 			systemPromptOptions: {},
 		}, ctx);
-		const result = await handlers.get("context")?.({ messages: [] }, ctx);
-		const promptText = result?.messages?.at(-1)?.content ?? "";
+		const result = await handlers.get("context_with_system")?.({ messages: [] }, ctx);
+		const promptText = (result?.messages ?? []).map((m: any) => m.content).join("\n");
 		assert.ok(promptText.includes("BUDGET LIMITED"), "budget-limited block injected");
 		assert.ok(promptText.includes("TOKEN BUDGET REACHED"), "one-time wrap-up steering injected");
 
@@ -134,8 +81,8 @@ test("budget reached marks the goal budget_limited exactly once with ledger + on
 			prompt: "",
 			systemPromptOptions: {},
 		}, ctx);
-		const second = await handlers.get("context")?.({ messages: [] }, ctx);
-		assert.ok(!(second?.messages?.at(-1)?.content ?? "").includes("TOKEN BUDGET REACHED"), "steering fires exactly once");
+		const second = await handlers.get("context_with_system")?.({ messages: [] }, ctx);
+		assert.ok(!(second?.messages ?? []).map((m: any) => m.content).join("\n").includes("TOKEN BUDGET REACHED"), "steering fires exactly once");
 
 		// A further turn_end cannot re-fire the transition (status not active).
 		await handlers.get("turn_end")?.({ message: turnEndMessage(50) }, ctx);
@@ -147,11 +94,11 @@ test("budget reached marks the goal budget_limited exactly once with ledger + on
 });
 
 test("goal without a budget never transitions", async () => {
-	const cwd = mkdtempSync(path.join(tmpdir(), "goal-nobudget-"));
+	const cwd = tempDir("goal-nobudget-");
 	mkdirSync(path.join(cwd, ".pi", "goals", "archived"), { recursive: true });
 	try {
 		const goal = createGoal({ objective: "No budget", autoContinue: true, sisyphus: false }, Date.UTC(2026, 7, 3, 10, 0, 0));
-		const written = writeActiveGoalFile({ cwd }, goal);
+		void writeActiveGoalFile({ cwd }, goal);
 		const sessionEntries = [{ type: "custom", customType: "pi-goal-focus", data: goalFocusDetails(goal.id, "created") }];
 		const { handlers, ctx } = createHarness(cwd, sessionEntries);
 		await handlers.get("session_start")?.({ reason: "start" }, ctx);
@@ -163,23 +110,23 @@ test("goal without a budget never transitions", async () => {
 		assert.equal(disk.status, "active", "no budget → no transition");
 		assert.equal(ledgerEvents(cwd).filter((e) => e.type === "goal_budget_limited").length, 0);
 	} finally {
-		try { rmSync(cwd, { recursive: true, force: true }); } catch {}
+		removeDir(cwd);
 	}
 });
 
- test("one accounting update coalesces crossed thresholds and changed budgets warn afresh", async t => {
- const f=fixture();const h=createHarness(f.cwd,f.sessionEntries);
- const notices:string[]=[];h.ctx.ui.notify=(text:string)=>{notices.push(text);};
- t.after(()=>{h.core.scheduler.shutdown();h.core.clearContinuationState();rmSync(f.cwd,{recursive:true,force:true});});
- await h.handlers.get("session_start")?.({reason:"start"},h.ctx);
- h.core.accountProgress(h.ctx,{completedTurnTokens:15}); // 80 -> 95 crosses all three
- assert.equal(ledgerEvents(f.cwd).filter(e=>e.type==="goal_budget_warning").length,1);
- assert.equal(notices.filter(n=>n.startsWith("Token budget")).length,1);
- h.core.accountProgress(h.ctx,{completedTurnTokens:1});
- assert.equal(ledgerEvents(f.cwd).filter(e=>e.type==="goal_budget_warning").length,1);
- h.core.goalService.apply(h.ctx,{mutate:(g:any)=>({...g,tokenBudget:120})});
- h.core.accountProgress(h.ctx,{completedTurnTokens:1});
- assert.equal(ledgerEvents(f.cwd).filter(e=>e.type==="goal_budget_warning").length,2);
- h.core.accountProgress(h.ctx,{completedTurnTokens:12});
- assert.equal(ledgerEvents(f.cwd).filter(e=>e.type==="goal_budget_warning").length,3);
- });
+test("one accounting update coalesces crossed thresholds and changed budgets warn afresh", async t => {
+	const f=fixture();const h=createHarness(f.cwd,f.sessionEntries);
+	const notices:string[]=[];h.ctx.ui.notify=(text:string)=>{notices.push(text);};
+	t.after(()=>{h.core.scheduler.shutdown();h.core.clearContinuationState();rmSync(f.cwd,{recursive:true,force:true});});
+	await h.handlers.get("session_start")?.({reason:"start"},h.ctx);
+	h.core.progress.charge(h.ctx,{completedTurnTokens:15}); // 80 -> 95 crosses all three
+	assert.equal(ledgerEvents(f.cwd).filter(e=>e.type==="goal_budget_warning").length,1);
+	assert.equal(notices.filter(n=>n.startsWith("Token budget")).length,1);
+	h.core.progress.charge(h.ctx,{completedTurnTokens:1});
+	assert.equal(ledgerEvents(f.cwd).filter(e=>e.type==="goal_budget_warning").length,1);
+	h.core.goalService.apply(h.ctx,{mutate:(g:any)=>({...g,tokenBudget:120})});
+	h.core.progress.charge(h.ctx,{completedTurnTokens:1});
+	assert.equal(ledgerEvents(f.cwd).filter(e=>e.type==="goal_budget_warning").length,2);
+	h.core.progress.charge(h.ctx,{completedTurnTokens:12});
+	assert.equal(ledgerEvents(f.cwd).filter(e=>e.type==="goal_budget_warning").length,3);
+});

@@ -276,6 +276,9 @@ func buildChildArgs(a *AgentConfig, modelOverride string) []string {
 	if len(a.Tools) > 0 {
 		args = append(args, "--tools", strings.Join(a.Tools, ","))
 	}
+	if len(a.ExcludeTools) > 0 {
+		args = append(args, "--exclude-tools", strings.Join(a.ExcludeTools, ","))
+	}
 	if jsTrim(a.SystemPrompt) != "" {
 		flag := "--system-prompt"
 		if a.SystemPromptMode == "append" {
@@ -435,6 +438,20 @@ func runAgent(done <-chan struct{}, cwd string, a *AgentConfig, task, model stri
 	run.armDeadline()        // the call's timeoutMs: the deadline kills this run's child when it passes
 	defer run.stopDeadline() // and a run that settles keeps no timer
 	st := run.addStep(a.Name, task, thinkingLevelFor(a, model))
+	if run.mode == "single" && !run.async {
+		description := runDescription(a, run.label)
+		emitLifecycle(run.id, "started", a.Name, description, nil)
+		defer func() {
+			status, success := "failed", false
+			switch st.state {
+			case stateComplete:
+				status, success = "completed", true
+			case statePaused, stateStopped:
+				status = "aborted"
+			}
+			emitLifecycle(run.id, status, a.Name, description, &success)
+		}()
+	}
 	depth, _ := subagentDepth(os.Getenv)
 	// The record keeps the task as the call wrote it; only the child's prompt carries the original's output-path
 	// instruction (runopts.go), as the original keeps its authoredTask apart from the effective prompt.

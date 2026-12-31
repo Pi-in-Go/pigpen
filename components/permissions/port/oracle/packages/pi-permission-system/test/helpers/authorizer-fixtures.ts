@@ -14,8 +14,10 @@ import type { AuthorizerVerdict } from "#src/authority/authorizer";
 import type { UnregisteredLinkAuditor } from "#src/authority/authorizer-chain-audit";
 import { AuthorizerRegistry } from "#src/authority/authorizer-registry";
 import type { AuthorizerSelectionConstructorDeps } from "#src/authority/authorizer-selection";
+import { AutoApproval } from "#src/authority/auto-approval";
 import { ForwardingLivenessJudge } from "#src/authority/forwarding-liveness";
 import { SUBAGENT_ENV_HINT_KEYS } from "#src/authority/permission-forwarding";
+import type { confirmRuleSave } from "#src/authority/permission-prompt-component";
 import type { PermissionPrompterApi } from "#src/authority/permission-prompter";
 import { ServingSessionRegistry } from "#src/authority/serving-registry";
 import type { SubagentDetector } from "#src/authority/subagent-detection";
@@ -135,7 +137,12 @@ export function makeAuthorizerSelectionDeps(
         state: "approved",
         decidedBy: DECIDED_BY_HUMAN,
       }),
+    // Backs out by default, so no test writes through the real saver by accident.
+    confirmRuleSave:
+      overrides.confirmRuleSave ??
+      vi.fn<typeof confirmRuleSave>().mockResolvedValue(false),
     forwardingDir: overrides.forwardingDir ?? "/tmp/forwarding",
+    agentDir: overrides.agentDir ?? "/tmp/agent",
     registry: overrides.registry,
     serving:
       overrides.serving ??
@@ -151,5 +158,6 @@ export function makeAuthorizerSelectionDeps(
       overrides.authorizerRegistry ?? new AuthorizerRegistry(),
     getAuthorizerChain: overrides.getAuthorizerChain ?? (() => []),
     chainAudit: overrides.chainAudit ?? makeChainAudit(),
+    autoApproval: overrides.autoApproval ?? new AutoApproval(),
   };
 }

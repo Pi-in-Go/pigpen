@@ -17,16 +17,9 @@ vi.mock("#src/session/active-agent", () => ({
 
 // ── Test helpers ───────────────────────────────────────────────────────────
 
-import {
-  DEFAULT_EXTENSION_CONFIG as DEFAULT_EXTENSION_CONFIG_VALUE,
-  type PermissionSystemExtensionConfig,
-} from "#src/config/extension-config";
-import {
-  PERMISSION_SYSTEM_STATUS_KEY,
-  PERMISSION_SYSTEM_YOLO_STATUS_VALUE,
-} from "#src/config/status";
-import type { SkillPromptEntry } from "#src/exposure/skill-prompt-sanitizer";
+import type { DEFAULT_EXTENSION_CONFIG as DEFAULT_EXTENSION_CONFIG_VALUE } from "#src/config/extension-config";
 import { win32PathFlavor } from "#src/path/path-flavor";
+import type { SkillLocation } from "#src/path/skill-files";
 import type { PermissionSession } from "#src/session/permission-session";
 import { SessionApproval } from "#src/session/session-approval";
 import { resolveToolPreviewLimits } from "#src/tool-input/tool-preview-formatter";
@@ -41,19 +34,8 @@ import {
 const createSession = makeRealSession;
 const makePermissionManager = makeFakePermissionManager;
 
-function makeSkillEntry(
-  name: string,
-  overrides: Partial<SkillPromptEntry> = {},
-): SkillPromptEntry {
-  return {
-    name,
-    description: `${name} skill`,
-    location: `/${name}/SKILL.md`,
-    state: "allow",
-    normalizedLocation: `/${name}/SKILL.md`,
-    normalizedBaseDir: `/${name}`,
-    ...overrides,
-  };
+function makeSkillEntry(name: string): SkillLocation {
+  return { name, filePath: `/${name}/SKILL.md` };
 }
 
 /** Every tool these tests use stays registered for the whole session. */
@@ -231,7 +213,10 @@ describe("PermissionSession", () => {
   describe("shutdown", () => {
     it("clears session rules", () => {
       const { session, sessionRules } = createSession();
-      sessionRules.recordSessionApproval(SessionApproval.single("bash", "*"));
+      sessionRules.recordSessionApproval(
+        SessionApproval.single("bash", "*"),
+        "prompt",
+      );
       expect(sessionRules.getRuleset()).toHaveLength(1);
 
       session.shutdown();
@@ -358,52 +343,21 @@ describe("PermissionSession", () => {
       expect(configStore.refresh).toHaveBeenCalledWith(ctx.cwd, false);
     });
 
-    describe("status-bar sync", () => {
-      function yoloStore() {
-        return makeConfigStore({
-          current: vi
-            .fn<() => PermissionSystemExtensionConfig>()
-            .mockReturnValue({
-              ...DEFAULT_EXTENSION_CONFIG_VALUE,
-              yoloMode: true,
-            }),
-        });
-      }
+    // The status bar shows auto-approve, which owns its own indicator; a
+    // config refresh, which runs every turn, must not take it down.
+    it("leaves the status bar alone", () => {
+      const { session } = createSession();
+      const ctx = makeCtx({ hasUI: true });
+      session.refreshConfig(ctx, true);
+      expect(ctx.ui.setStatus).not.toHaveBeenCalled();
+    });
 
-      it("syncs the status from the refreshed config when the ctx has a UI", () => {
-        const { session } = createSession({ configStore: yoloStore() });
-        const ctx = makeCtx({ hasUI: true });
-        session.refreshConfig(ctx, true);
-        expect(ctx.ui.setStatus).toHaveBeenCalledWith(
-          PERMISSION_SYSTEM_STATUS_KEY,
-          PERMISSION_SYSTEM_YOLO_STATUS_VALUE,
-        );
-      });
-
-      it("clears the status when the refreshed config leaves yolo off", () => {
-        const { session } = createSession();
-        const ctx = makeCtx({ hasUI: true });
-        session.refreshConfig(ctx, true);
-        expect(ctx.ui.setStatus).toHaveBeenCalledWith(
-          PERMISSION_SYSTEM_STATUS_KEY,
-          undefined,
-        );
-      });
-
-      it("does not sync the status when the ctx has no UI", () => {
-        const { session } = createSession({ configStore: yoloStore() });
-        const ctx = makeCtx({ hasUI: false });
-        session.refreshConfig(ctx, true);
-        expect(ctx.ui.setStatus).not.toHaveBeenCalled();
-      });
-
-      it("refreshes without a ctx and syncs nothing", () => {
-        const { session, configStore } = createSession();
-        expect(() => {
-          session.refreshConfig(undefined, false);
-        }).not.toThrow();
-        expect(configStore.refresh).toHaveBeenCalledWith(undefined, false);
-      });
+    it("refreshes without a ctx", () => {
+      const { session, configStore } = createSession();
+      expect(() => {
+        session.refreshConfig(undefined, false);
+      }).not.toThrow();
+      expect(configStore.refresh).toHaveBeenCalledWith(undefined, false);
     });
 
     it("logResolvedConfigPaths delegates to configStore.logResolvedPaths", () => {

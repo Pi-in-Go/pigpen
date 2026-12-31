@@ -29,6 +29,7 @@ type AgentConfig struct {
 	// Thinking is nil when unset, false when the frontmatter turns thinking off, or a level string.
 	Thinking       any
 	Tools          []string
+	ExcludeTools   []string
 	McpDirectTools []string
 	DefaultContext string // "fork", "fresh" or ""
 	AcceptanceRole string

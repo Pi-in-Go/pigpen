@@ -12,7 +12,8 @@ import (
 	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
-// Port of the global config scope of src/config: config.json under the agent directory, its `permission` map and `yoloMode`.
+// Port of the global config scopes of src/config: config.json and its machine-local config.local.json under the
+// agent directory, their `permission` map and runtime knobs.
 
 const extensionID = "pi-permission-system"
 
@@ -70,30 +71,148 @@ func globalConfigPath() string {
 	return filepath.Join(agentDir(), "extensions", extensionID, "config.json")
 }
 
-// Config is what the port reads from the global config file.
-type Config struct {
-	Permission *jsObject // the `permission` map, nil when absent or not an object
-	Yolo       bool
-	ShellTools []string // the tools `shellTools` routes through the bash surface
-	Issue      string   // the reason the file could not be used, "" when it could
-	Unported   []string // the options set in the file that the port accepts and does not read yet (unported.go)
+// globalLocalConfigPath is the machine-local file beside the global config.json, read after it (ADR 0016 §2).
+func globalLocalConfigPath() string {
+	return filepath.Join(filepath.Dir(globalConfigPath()), "config.local.json")
 }
 
-// loadConfig reads the global config. A missing file is an empty config; a file that cannot be read, parsed or validated is an
-// empty config with an Issue (config-loader.ts loadUnifiedConfig).
-func loadConfig() Config {
-	path := globalConfigPath()
+func legacyGlobalPolicyPath() string { return filepath.Join(agentDir(), "pi-permissions.jsonc") }
+
+func legacyProjectPolicyPath(cwd string) string {
+	return filepath.Join(cwd, ".pi", "agent", "pi-permissions.jsonc")
+}
+
+const legacyFilesGuide = "https://github.com/gotgenes/pi-packages/blob/main/packages/pi-permission-system/docs/migration/legacy-to-flat.md#legacy-file-locations"
+
+const retiredYoloMessage = "Permission config sets 'yoloMode', which is no longer read. " +
+	"Auto-approve is set per session: launch with 'pi --auto-approve' or run " +
+	"'/permission-system:auto-approve on'; remove the setting."
+
+// Config is what the port reads from the global config files.
+type Config struct {
+	Permission      *jsObject // the merged `permission` map, nil when absent or not an object
+	Scopes          []Scope   // the valid policy scopes in precedence order (global, global-local)
+	ShellTools      []string  // the tools `shellTools` routes through the bash surface
+	PromptTimeoutMs int       // how long a shown prompt waits before it denies, 0 for no timer
+	Issue           string    // the reason a file could not be used, "" when all could
+	Warnings        []string  // non-fatal notices (retired yoloMode, legacy files)
+	Unported        []string  // the options set in the files that the port accepts and does not read yet (unported.go)
+	failClosed      bool      // the machine-local global file was invalid: floor every allow to ask (#646)
+}
+
+// globalScopes is the precedence order of the global scopes, lowest first.
+type globalScope struct {
+	name string
+	path func() string
+}
+
+var globalScopes = []globalScope{
+	{"global", globalConfigPath},
+	{"global-local", globalLocalConfigPath},
+}
+
+// parseScopeFile reads and validates one config file. It returns the scope when the file is valid and holds a
+// permission map, the runtime fields, the validation issues (unprefixed) and whether the retired yoloMode key is set.
+func parseScopeFile(path string) (scope *Scope, shellTools []string, promptTimeoutMs int, unported []string, issues []string, hasYolo, exists bool) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return Config{}
+			return nil, nil, 0, nil, nil, false, false
 		}
-		return Config{Issue: "Failed to read config at '" + path + "': " + err.Error()}
+		return nil, nil, 0, nil, []string{"Failed to read config: " + err.Error()}, false, true
 	}
-	return parseConfig(data, path)
+	v, err := parseJSON([]byte(stripJSONComments(string(data))))
+	if err != nil {
+		return nil, nil, 0, nil, []string{"Failed to read config: " + err.Error()}, false, true
+	}
+	if issues := validateUnifiedConfig(v); len(issues) > 0 {
+		return nil, nil, 0, nil, issues, false, true
+	}
+	root := v.(*jsObject)
+	_, hasYolo = root.vals["yoloMode"]
+	var perm *jsObject
+	if p := root.obj("permission"); p != nil {
+		perm = schemaPermission(p)
+	}
+	if tools := root.obj("shellTools"); tools != nil {
+		shellTools = tools.order()
+	}
+	if f, ok := root.num("promptTimeoutMs"); ok {
+		promptTimeoutMs = int(f)
+	}
+	unported = unportedOptions(root)
+	if perm != nil {
+		scope = &Scope{File: path, Permission: perm}
+	}
+	return scope, shellTools, promptTimeoutMs, unported, nil, hasYolo, true
 }
 
-// parseConfig reads the contents of the config file at path: comments are stripped, and a file the schema rejects is not used.
+// loadConfig reads the global config.json and its machine-local config.local.json and merges them. Each file's
+// issues are prefixed with its path. A missing file is an empty config; a file that cannot be read, parsed or
+// validated contributes no policy and its issue is reported.
+func loadConfig() Config {
+	var c Config
+	var issues []string
+	var shellTools []string
+	seenTool := map[string]bool{}
+	var unported []string
+	seenUnported := map[string]bool{}
+	hasYolo := false
+	for _, sc := range globalScopes {
+		path := sc.path()
+		scope, tools, timeout, opts, fileIssues, yolo, exists := parseScopeFile(path)
+		if !exists && len(fileIssues) == 0 {
+			continue
+		}
+		for _, issue := range fileIssues {
+			issues = append(issues, "'"+path+"': "+issue)
+		}
+		if hasYolo == false && yolo {
+			hasYolo = true
+		}
+		for _, t := range tools {
+			if !seenTool[t] {
+				seenTool[t] = true
+				shellTools = append(shellTools, t)
+			}
+		}
+		for _, o := range opts {
+			if !seenUnported[o] {
+				seenUnported[o] = true
+				unported = append(unported, o)
+			}
+		}
+		if timeout > 0 {
+			c.PromptTimeoutMs = timeout
+		}
+		if sc.name == "global-local" && len(fileIssues) > 0 {
+			c.failClosed = true
+		}
+		if scope != nil {
+			scope.Name = sc.name
+			c.Scopes = append(c.Scopes, *scope)
+			if c.Permission == nil {
+				c.Permission = scope.Permission
+			} else {
+				c.Permission = MergeFlatPermissions(c.Permission, scope.Permission)
+			}
+		}
+	}
+	if len(shellTools) > 0 {
+		c.ShellTools = shellTools
+	}
+	c.Unported = unported
+	c.Issue = strings.Join(issues, "\n")
+	if hasYolo {
+		c.Warnings = append(c.Warnings, retiredYoloMessage)
+	}
+	if _, err := os.Stat(legacyGlobalPolicyPath()); err == nil {
+		c.Warnings = append(c.Warnings, "'"+legacyGlobalPolicyPath()+"' is no longer read; move its settings to '"+globalConfigPath()+"' — see "+legacyFilesGuide)
+	}
+	return c
+}
+
+// parseConfig reads the contents of one config file at path: comments are stripped, and a file the schema rejects is not used.
 func parseConfig(data []byte, path string) Config {
 	v, err := parseJSON([]byte(stripJSONComments(string(data))))
 	if err != nil {
@@ -104,12 +223,18 @@ func parseConfig(data []byte, path string) Config {
 	}
 	root := v.(*jsObject)
 	c := Config{}
-	c.Yolo, _ = root.vals["yoloMode"].(bool)
 	if perm := root.obj("permission"); perm != nil {
 		c.Permission = schemaPermission(perm)
+		c.Scopes = []Scope{{Name: "global", File: path, Permission: c.Permission}}
 	}
 	if tools := root.obj("shellTools"); tools != nil {
 		c.ShellTools = tools.order()
+	}
+	if f, ok := root.num("promptTimeoutMs"); ok {
+		c.PromptTimeoutMs = int(f)
+	}
+	if _, has := root.vals["yoloMode"]; has {
+		c.Warnings = append(c.Warnings, retiredYoloMessage)
 	}
 	c.Unported = unportedOptions(root)
 	return c
@@ -136,11 +261,12 @@ func detectPermissiveBashFallback(permission *jsObject) string {
 		`(e.g. "bash": { "*": "ask" }) to gate bash commands.`
 }
 
-// Policy is the composed ruleset of the global scope: the universal fallback first, then the config rules.
+// Policy is the composed ruleset of the global scopes: the universal fallback first, then the config rules.
 type Policy struct {
-	rules      Ruleset
-	yolo       bool
-	shellTools map[string]bool
+	rules           Ruleset
+	autoApprove     bool
+	promptTimeoutMs int
+	shellTools      map[string]bool
 	// bashUnchecked is the permission map's `bash_unchecked: "allow"` directive: the bash surface is unchecked —
 	// no external-directory gate over its words and no ask it raises; see NewPolicy.
 	bashUnchecked bool
@@ -150,57 +276,78 @@ type Policy struct {
 	servers      []string
 }
 
-// NewPolicy composes the ruleset the way PermissionManager does for one scope: the `*` key is the default rule only, the other
-// surfaces become config rules, and yolo mode rewrites every ask to an allow.
+// NewPolicy composes the ruleset the way composeScopes + PermissionManager do: each scope's permission is
+// expanded and normalized on its own so every rule carries the scope and file that wrote it, the universal `*`
+// is the default rule, a redefined (surface, pattern) is kept only at its later position, and relocated Pi MCP
+// tool keys follow their own scope's rules. auto-approve is session-only, never read from a file.
 func NewPolicy(c Config) *Policy {
-	permission := newObject()
-	if c.Permission != nil {
-		permission = MergeScopesWithOrigins([]Scope{{Name: "global", Permission: c.Permission}}).Permission
+	scopes := c.Scopes
+	if len(scopes) == 0 && c.Permission != nil {
+		scopes = []Scope{{Name: "global", Permission: c.Permission}}
 	}
 	universal := "ask"
-	if s, ok := isPermissionState(permission.vals["*"]); ok {
-		universal = s
-	}
-	// `bash_unchecked: "allow"` in the permission map makes the bash surface unchecked: the bash word scan's
-	// external-directory gate is skipped (every external path a bash command names is then decided by the bash
-	// rules alone) and every ask on the bash surface is granted — a rule's ask and a wrapper unit's floored allow
-	// alike — so a dialog never appears for a bash command; a deny still denies (a port directive, not a surface:
-	// any other state or an absent key leaves the gate and the asks in place, and the key never becomes a rule
-	// below).
+	universalOrigin := RuleOrigin{Layer: "default"}
+	var rules Ruleset
 	bashUnchecked := false
-	if c.Permission != nil {
-		if s, _ := c.Permission.vals["bash_unchecked"].(string); s == "allow" {
-			bashUnchecked = true
+	for _, sc := range scopes {
+		if sc.Permission == nil {
+			continue
 		}
-	}
-	without := newObject()
-	for _, k := range permission.order() {
-		if k != "*" && k != "bash_unchecked" {
-			without.set(k, permission.vals[k])
+		if s, ok := isPermissionState(sc.Permission.vals["*"]); ok {
+			universal = s
+			universalOrigin = RuleOrigin{Layer: "default", Scope: sc.Name, File: sc.File}
 		}
+		if v, has := sc.Permission.vals["bash_unchecked"].(string); has {
+			bashUnchecked = v == "allow"
+		}
+		without := newObject()
+		for _, k := range sc.Permission.order() {
+			if k != "*" && k != "bash_unchecked" {
+				without.set(k, sc.Permission.vals[k])
+			}
+		}
+		scopeRules := NormalizeFlatConfig(ExpandDirectionalSugar(without))
+		for i := range scopeRules {
+			scopeRules[i].Origin = RuleOrigin{Layer: "config", Scope: sc.Name, File: sc.File}
+		}
+		relocation := RelocateMcpToolKeyRules(scopeRules)
+		rules = append(rules, relocation.Rules...)
 	}
-	rules := Ruleset{{Surface: "*", Pattern: "*", Action: universal, Layer: "default", Origin: originOf(permission)}}
-	for _, r := range NormalizeFlatConfig(without) {
-		r.Layer, r.Origin = "config", "global"
-		rules = append(rules, r)
+	rules = withoutRedefined(rules)
+	all := make(Ruleset, 0, len(rules)+1)
+	all = append(all, Rule{Surface: "*", Pattern: "*", Action: universal, Origin: universalOrigin})
+	all = append(all, rules...)
+	if c.failClosed {
+		all = FloorAllowsToAsk(all)
 	}
-	rules = RelocateMcpToolKeyRules(rules).Rules
-	if c.Yolo {
-		rules = RewriteAsksToYolo(rules)
-	}
-	p := &Policy{rules: rules, yolo: c.Yolo, shellTools: map[string]bool{}, bashUnchecked: bashUnchecked}
+	p := &Policy{rules: all, promptTimeoutMs: c.PromptTimeoutMs, shellTools: map[string]bool{}, bashUnchecked: bashUnchecked}
 	for _, t := range c.ShellTools {
 		p.shellTools[t] = true
 	}
 	return p
 }
 
-func originOf(permission *jsObject) string {
-	if _, ok := permission.vals["*"].(string); ok {
-		return "global"
+// withoutRedefined keeps each (surface, pattern) only at its last position; a later rule matches whenever an
+// earlier identical one does, so the earlier one could never decide.
+func withoutRedefined(rules Ruleset) Ruleset {
+	seen := map[string]bool{}
+	kept := make(Ruleset, 0, len(rules))
+	for i := len(rules) - 1; i >= 0; i-- {
+		key := rules[i].Surface + "\x00" + rules[i].Pattern
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		kept = append(kept, rules[i])
 	}
-	return "builtin"
+	for i, j := 0, len(kept)-1; i < j; i, j = i+1, j-1 {
+		kept[i], kept[j] = kept[j], kept[i]
+	}
+	return kept
 }
+
+// SetAutoApprove turns this session's auto-approve on or off; it is never read from a file.
+func (p *Policy) SetAutoApprove(on bool) *Policy { p.autoApprove = on; return p }
 
 // ---- the tool_call gate ----
 
@@ -219,10 +366,42 @@ var simpleCommandChars = func() string {
 // isSimpleCommand reports a command the port can treat as one unit: words of plain characters separated by spaces, no quoting,
 // expansion, redirection or chaining, and not starting with a variable assignment. Wrappers are classified per unit (bash.go).
 func isSimpleCommand(cmd string) bool {
-	if cmd == "" || strings.HasPrefix(cmd, " ") || strings.HasSuffix(cmd, " ") {
+	if cmd == "" || strings.HasPrefix(cmd, " ") || strings.HasSuffix(cmd, " ") || strings.ContainsAny(cmd, "\t\n\r") {
 		return false
 	}
-	for _, r := range cmd {
+	words := strings.Fields(cmd)
+	if len(words) == 0 {
+		return false
+	}
+	for _, w := range words {
+		if !isSimpleWord(w) {
+			return false
+		}
+	}
+	return !strings.Contains(words[0], "=")
+}
+
+// isSimpleWord accepts a word of plain characters, or a home-prefix word (~/path, $HOME/path, ${HOME}/path)
+// whose rest is plain: the word shapes the bash spellings can resolve without a shell parse.
+func isSimpleWord(w string) bool {
+	if rest := strings.TrimPrefix(w, "$HOME"); rest != w {
+		if rest == "" || strings.HasPrefix(rest, "/") {
+			return isPlainRun(rest)
+		}
+	}
+	if rest := strings.TrimPrefix(w, "${HOME}"); rest != w {
+		if rest == "" || strings.HasPrefix(rest, "/") {
+			return isPlainRun(rest)
+		}
+	}
+	if strings.HasPrefix(w, "~") {
+		return isPlainRun(w[1:])
+	}
+	return isPlainRun(w)
+}
+
+func isPlainRun(s string) bool {
+	for _, r := range s {
 		switch {
 		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
 		case strings.ContainsRune(simpleCommandChars, r):
@@ -230,8 +409,7 @@ func isSimpleCommand(cmd string) bool {
 			return false
 		}
 	}
-	first := strings.SplitN(cmd, " ", 2)[0]
-	return !strings.Contains(first, "=")
+	return true
 }
 
 // Verdict is the outcome for one tool call: allow is the zero value, a deny carries its reason, and an ask carries
@@ -246,7 +424,7 @@ func tagged(sentence string) string { return "[" + extensionID + "] " + sentence
 
 func (p *Policy) valuePatterns(surface string) bool {
 	for _, r := range p.rules {
-		if r.Layer == "config" && r.Pattern != "*" && WildcardMatch(r.Surface, surface, nil) {
+		if r.Origin.Layer == "config" && r.Pattern != "*" && WildcardMatch(r.Surface, surface, nil) {
 			return true
 		}
 	}
@@ -258,7 +436,7 @@ func (p *Policy) constant(surface string) Rule {
 }
 
 func (p *Policy) constantIn(surface string, session Ruleset) Rule {
-	return Evaluate(surface, "*", p.sessionWith(session), PosixPathFlavor, "")
+	return evaluateWithSessionLayer(surface, []string{"*"}, p.rules, session, PosixPathFlavor).Rule
 }
 
 // unsupported refuses a call the port cannot decide yet (refusal.go). The call is blocked, never allowed.
@@ -305,31 +483,38 @@ func (p *Policy) Decide(tool string, input map[string]any) Verdict {
 	return p.DecideIn(tool, input, nil, "", true)
 }
 
-// DecideIn gates one tool call: session approvals are appended after the config's rules (last match wins, as the
-// original composes them at check time), and cwd is the working directory the path and external_directory gates
-// judge paths against ("" leaves the boundary unevaluated). trusted is whether cwd's project is trusted
+// DecideIn gates one tool call: session approvals are appended after the config's rules (unless a config deny
+// decides, which a session rule never overrides), and cwd is the working directory the path and external_directory
+// gates judge paths against ("" leaves the boundary unevaluated). trusted is whether cwd's project is trusted
 // (ctx.IsProjectTrusted): only a trusted project's mcp.json joins the configured server names (mcp.go).
 func (p *Policy) DecideIn(tool string, input map[string]any, session Ruleset, cwd string, trusted bool) Verdict {
 	name := jsTrim(tool)
+	var v Verdict
 	switch {
 	case name == "bash":
 		cmd, _ := input["command"].(string)
-		return p.decideBash(cmd, session, cwd)
+		v = p.decideBash(cmd, session, cwd)
 	case p.shellTools[name]:
-		return unsupported("the 'shellTools' option (the '" + name + "' tool routed through the bash surface)")
+		v = unsupported("the 'shellTools' option (the '" + name + "' tool routed through the bash surface)")
 	case name == "mcp":
-		return p.decideMcp(name, createMcpPermissionTargets(input, p.mcpServerNames(cwd, trusted)), session)
+		v = p.decideMcp(name, createMcpPermissionTargets(input, p.mcpServerNames(cwd, trusted)), session)
 	case isPiMcpToolName(name):
-		return p.decideMcp(name, createPiMcpToolTargets(name, p.mcpServerNames(cwd, trusted)), session)
+		v = p.decideMcp(name, createPiMcpToolTargets(name, p.mcpServerNames(cwd, trusted)), session)
 	case name == "skill":
-		return unsupported("permissions for the '" + name + "' tool (the skill surface)")
+		v = unsupported("permissions for the '" + name + "' tool (the skill surface)")
 	case pathBearingTools[name]:
 		if p.valuePatterns(name) {
-			return unsupported("path rules with value patterns for the '" + name + "' tool (path matching)")
+			v = unsupported("path rules with value patterns for the '" + name + "' tool (path matching)")
+		} else {
+			v = p.decidePathTool(name, input, session, cwd)
 		}
-		return p.decidePathTool(name, input, session, cwd)
+	default:
+		v = p.decidePathTool(name, input, session, cwd)
 	}
-	return p.decidePathTool(name, input, session, cwd)
+	if v.Ask != nil && p.autoApprove && !v.Ask.HumanOnly {
+		return Verdict{}
+	}
+	return v
 }
 
 // decidePathTool is a tool call's decision: the tool surface's catch-all, then the cross-cutting path and

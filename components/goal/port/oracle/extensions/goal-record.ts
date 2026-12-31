@@ -9,22 +9,22 @@ export type GoalFocusReason = "created" | "selected" | "unfocused" | "resumed" |
 export type TaskStatus = "pending" | "complete" | "skipped";
 
 export interface GoalTask {
-  id: string;
-  title: string;
-  status: TaskStatus;
-  completedAt?: string;
-  skippedAt?: string;
-  evidence?: string;
-  skipReason?: string;
-  verificationContract?: string;
-  lightweightSubtasks?: boolean;
-  subtasks?: GoalTask[];
+	id: string;
+	title: string;
+	status: TaskStatus;
+	completedAt?: string;
+	skippedAt?: string;
+	evidence?: string;
+	skipReason?: string;
+	verificationContract?: string;
+	lightweightSubtasks?: boolean;
+	subtasks?: GoalTask[];
 }
 
 export interface GoalTaskList {
-  tasks: GoalTask[];
-  blockCompletion: boolean;
-  proposedAt: string;
+	tasks: GoalTask[];
+	blockCompletion: boolean;
+	proposedAt: string;
 }
 
 export interface GoalUsage {
@@ -70,9 +70,13 @@ export interface GoalRecord {
 	verificationContract?: string;
 }
 
+/** What a tool result keeps of a goal: enough to show its status line. Tasks, scheduler and evidence stay in the goal file. */
+export type GoalSummary = Pick<GoalRecord, "id" | "objective" | "status" | "autoContinue" | "sisyphus" | "usage" | "stopReason" | "revision" | "tokenBudget" | "currentTaskId">;
+
 export interface GoalStateEntry {
 	version: 3;
-	goal: GoalRecord | null;
+	/** Older sessions hold the whole record here. */
+	goal: GoalSummary | GoalRecord | null;
 	/** E7: expandable tool-result detail line (e.g. full pause reason). */
 	resultDetail?: string;
 }
@@ -90,7 +94,7 @@ export interface GoalFocusEntry {
  * or policy text — the authoritative state is injected once per turn by
  * before_agent_start from goal storage.
  */
-export interface GoalCheckpointDetailsV2 {
+interface GoalCheckpointDetailsV2 {
 	version: 2;
 	kind: "checkpoint";
 	goalId: string;
@@ -101,7 +105,7 @@ export interface GoalCheckpointDetailsV2 {
 }
 
 /** Pre-v2 event details (full objective persisted). Read-only legacy shape. */
-export interface LegacyGoalEventDetails {
+interface LegacyGoalEventDetails {
 	kind: GoalEventKind;
 	goalId: string;
 	status?: GoalStatus;
@@ -113,22 +117,12 @@ export interface LegacyGoalEventDetails {
 	focus?: GoalMode;
 }
 
-/** Historical "stale" rewrite of a checkpoint that no longer matches the goal. */
-export interface GoalStaleDetails {
-	kind: "stale";
-	goalId: string;
-	currentGoalId?: string | null;
-	currentStatus?: GoalStatus | null;
-}
-
 /** Everything that can appear in a persisted pi-goal-event entry's details. */
 export interface GoalCheckpointDetailsV3 extends Omit<GoalCheckpointDetailsV2, "version"> {
 	version: 3;
 	generation: string;
 	dispatchId: string;
 }
-
-export type GoalEventEntryDetails = GoalCheckpointDetailsV3 | GoalCheckpointDetailsV2 | LegacyGoalEventDetails | GoalStaleDetails;
 
 /**
  * Legacy normalized renderer shape. Kept as the stable contract for
@@ -145,7 +139,7 @@ export interface GoalCreationConfig {
 	skipAuditor?: boolean;
 }
 
-export interface AssistantUsage {
+interface AssistantUsage {
 	input?: number;
 	output?: number;
 }
@@ -164,7 +158,7 @@ export function safeIdPart(value: string): string {
 	return value.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 80) || "goal";
 }
 
-export function newGoalId(): string {
+function newGoalId(): string {
 	return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
@@ -176,7 +170,7 @@ export function asRecord(value: unknown): Record<string, unknown> | null {
 	return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 }
 
-export function emptyUsage(): GoalUsage {
+function emptyUsage(): GoalUsage {
 	return { tokensUsed: 0, activeSeconds: 0 };
 }
 
@@ -184,6 +178,18 @@ function cloneGoalTask(task: GoalTask): GoalTask {
 	return {
 		...task,
 		subtasks: task.subtasks ? task.subtasks.map(cloneGoalTask) : undefined,
+	};
+}
+
+const SUMMARY_OBJECTIVE_CHARS = 200;
+
+export function summarizeGoal(goal: GoalRecord): GoalSummary {
+	const { id, objective, status, autoContinue, sisyphus, stopReason, revision, tokenBudget, currentTaskId } = goal;
+	return {
+		id, objective: objective.length > SUMMARY_OBJECTIVE_CHARS ? `${objective.slice(0, SUMMARY_OBJECTIVE_CHARS)}…` : objective,
+		status, autoContinue, sisyphus, usage: { ...goal.usage },
+		...(stopReason ? { stopReason } : {}), ...(revision !== undefined ? { revision } : {}),
+		...(tokenBudget !== undefined ? { tokenBudget } : {}), ...(currentTaskId ? { currentTaskId } : {}),
 	};
 }
 
@@ -235,7 +241,7 @@ export function createGoal(config: GoalCreationConfig, now = Date.now()): GoalRe
 	};
 }
 
-export function normalizeUsage(value: unknown): GoalUsage {
+function normalizeUsage(value: unknown): GoalUsage {
 	const raw = asRecord(value);
 	if (!raw) return emptyUsage();
 	const tokensUsed = typeof raw.tokensUsed === "number" && Number.isFinite(raw.tokensUsed) ? Math.max(0, Math.floor(raw.tokensUsed)) : 0;
@@ -287,13 +293,6 @@ export function normalizeTaskList(value: unknown): GoalTaskList | undefined {
 }
 
 /**
- * Shared positive-safe-integer normalization for persisted numeric values such
- * as tokenBudget. Non-finite, fractional, zero, negative, and unsafe numbers
- * normalize to absent rather than silently changing meaning. Live tool input
- * is validated separately (rejected with a user-facing message); this handles
- * persisted legacy values.
- */
-/**
  * Live-input validation for token_budget (shared by slash-command parsing, tool
  * execution, and record creation). Tool callers are untrusted, so the schema
  * Type.Integer bound is double-checked at runtime with Number.isSafeInteger.
@@ -311,7 +310,13 @@ export function validateTokenBudgetInput(value: unknown): { ok: true; value: num
 	return { ok: true, value };
 }
 
-export function normalizePositiveSafeInteger(value: unknown): number | undefined {
+/**
+ * Positive-safe-integer normalization for persisted values such as tokenBudget.
+ * Non-finite, fractional, zero, negative and unsafe numbers normalize to absent
+ * rather than silently changing meaning. Live tool input is validated
+ * separately (validateTokenBudgetInput); this handles persisted legacy values.
+ */
+function normalizePositiveSafeInteger(value: unknown): number | undefined {
 	return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 ? value : undefined;
 }
 

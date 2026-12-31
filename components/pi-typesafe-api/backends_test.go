@@ -199,7 +199,7 @@ func TestBackends(t *testing.T) {
 			assertRefuses(t, backend, "backend must be a registry name or a backend object.", refusalOptions{})
 		}
 		// An unknown name keeps the registry's own error. It lists the own-model backend this port adds.
-		assertRefuses(t, "unknown-backend", `Unknown judgment backend "unknown-backend". Valid backends: typesafe, openrouter, commandcode, ownmodel.`, refusalOptions{})
+		assertRefuses(t, "unknown-backend", `Unknown judgment backend "unknown-backend". Valid backends: typesafe, openrouter, commandcode, liquid, subq, nace, warden-s1, ownmodel.`, refusalOptions{})
 	})
 	tw(t, "backends", "authState refuses an invalid backend instead of reporting a status", func(t *testing.T) {
 		isolate(t)
@@ -216,7 +216,7 @@ func TestBackends(t *testing.T) {
 		endpoint.Path = ""
 		var calls atomic.Int32
 		_, err := New(Options{Backend: endpoint, HTTPClient: doerFunc(func(*http.Request) (*http.Response, error) { calls.Add(1); return rawResponse(200, "{}"), nil })})
-		if !hasCode(err, CodeConfiguration) || err.Error() != "No API key. Set GATEWAY_JEV_KEY in the environment." || calls.Load() != 0 {
+		if !hasCode(err, CodeConfiguration) || err.Error() != "No API key. Run /typesafe login in PiG, or set GATEWAY_JEV_KEY in the environment." || calls.Load() != 0 {
 			t.Fatalf("err = %v", err)
 		}
 		if s, _ := KeySituationFor(gatewayEndpoint()); s.Kind != KeyMissing {
@@ -231,7 +231,7 @@ func TestBackends(t *testing.T) {
 		t.Setenv("TYPESAFE_API_KEY", tsKey)
 		_, _ = StoreAPIKey(storedKey)
 		_, err := New(Options{Backend: "commandcode", HTTPClient: doerFunc(func(*http.Request) (*http.Response, error) { t.Error("no request may be sent"); return nil, nil })})
-		if !hasCode(err, CodeConfiguration) || err.Error() != "No API key. Set COMMANDCODE_API_KEY in the environment." {
+		if !hasCode(err, CodeConfiguration) || err.Error() != "No API key. Run /typesafe login commandcode in PiG, or set COMMANDCODE_API_KEY in the environment." {
 			t.Fatalf("err = %v", err)
 		}
 		if s, _ := KeySituationFor("commandcode"); s.Kind != KeyMissing || mustAuth(t, "commandcode").Usable {
@@ -298,7 +298,7 @@ func TestBackends(t *testing.T) {
 	tw(t, "backends", "an endpoint with modelsVerifyKey true records verification", func(t *testing.T) {
 		isolate(t)
 		t.Setenv("GATEWAY_JEV_KEY", gwKey)
-		endpoint := BackendEndpoint{BackendConfig: BackendConfig{Label: "Gateway", Host: "https://gw.example.com", KeyEnv: "GATEWAY_JEV_KEY", ModelsVerifyKey: boolPtr(true)}, DefaultModel: "jev-latest"}
+		endpoint := BackendEndpoint{BackendConfig: BackendConfig{Label: "Gateway", Host: "https://gw.example.com", KeyEnv: "GATEWAY_JEV_KEY", ModelsVerifyKey: new(true)}, DefaultModel: "jev-latest"}
 		client, _ := New(Options{Backend: endpoint, HTTPClient: doerFunc(func(*http.Request) (*http.Response, error) {
 			return jsonResponse(200, map[string]any{"models": []any{map[string]any{"name": "jev-latest"}}}, nil), nil
 		})})
@@ -350,10 +350,10 @@ func TestBackends(t *testing.T) {
 		}
 	})
 	tw(t, "backends", "401 advice names each backend's own key variable", func(t *testing.T) {
-		if got := SafeError(apiError(401), "commandcode").Message; got != "TypeSafe returned HTTP 401. Check COMMANDCODE_API_KEY. No automatic retry was made." {
+		if got := SafeError(apiError(401), "commandcode").Message; got != "Command Code returned HTTP 401. Check COMMANDCODE_API_KEY. No automatic retry was made." {
 			t.Errorf("commandcode: %s", got)
 		}
-		if got := SafeError(apiError(401), gatewayEndpoint()).Message; got != "TypeSafe returned HTTP 401. Check GATEWAY_JEV_KEY. No automatic retry was made." {
+		if got := SafeError(apiError(401), gatewayEndpoint()).Message; got != "Gateway returned HTTP 401. Check GATEWAY_JEV_KEY. No automatic retry was made." {
 			t.Errorf("gateway: %s", got)
 		}
 	})

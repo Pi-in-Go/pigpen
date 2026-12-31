@@ -2,6 +2,7 @@ package pi_permission_system
 
 import (
 	"math"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode/utf16"
@@ -10,6 +11,9 @@ import (
 // Port of the config file's reading in src/config/config-loader.ts (stripJsonComments, validateUnifiedConfig) and of the zod
 // schema in src/config/config-schema.ts (unifiedConfigSchema): a file that breaks the schema anywhere is not used at all, and
 // each violation is reported with the original's message (formatConfigIssues).
+
+// maxConfigArrayItems is the most entries any config array accepts (config-schema.ts MAX_CONFIG_ARRAY_ITEMS).
+const maxConfigArrayItems = 1000
 
 // stripJSONComments removes // and /* */ comments outside string literals ('...' and "..." with backslash escapes). A line
 // comment keeps its newline; an unterminated comment runs to the end.
@@ -127,15 +131,30 @@ func (s *schemaIssues) positiveInt(path []string, v any) {
 	}
 }
 
+// array checks an array and its size bound; zod checks .max() before it walks the elements, so an
+// oversized array costs one issue rather than one per entry (CVE-2023-54404).
 func (s *schemaIssues) array(path []string, v any, each func(path []string, e any)) {
 	a, ok := v.([]any)
 	if !ok {
 		s.at(path, expected("array", v))
 		return
 	}
+	if len(a) > maxConfigArrayItems {
+		s.at(path, "Too big: expected array to have <="+strconv.Itoa(maxConfigArrayItems)+" items")
+		return
+	}
 	for i, e := range a {
 		each(sub(path, strconv.Itoa(i)), e)
 	}
+}
+
+// boundedArray validates an array known to be within its size bound; oversized arrays report one issue.
+func (s *schemaIssues) boundedArray(path []string, a []any) bool {
+	if len(a) > maxConfigArrayItems {
+		s.at(path, "Too big: expected array to have <="+strconv.Itoa(maxConfigArrayItems)+" items")
+		return false
+	}
+	return true
 }
 
 // strictObject checks the known fields in their schema order, then reports the keys the schema does not name.
@@ -163,11 +182,12 @@ func (s *schemaIssues) strictObject(path []string, v any, fields []string, check
 	s.unrecognized(extra)
 }
 
-var topLevelFields = []string{"$schema", "debugLog", "permissionReviewLog", "yoloMode", "doublePressToConfirm", "permissionDialogKeys",
-	"promptNotifications", "forwardingTimeoutMs", "promptMaxRows", "promptFieldMaxWidth", "reviewLogFieldMaxWidth",
-	"toolInputPreviewMaxLength", "toolTextSummaryMaxLength", "piInfrastructureReadPaths", "authorizerChain", "permission", "shellTools"}
+var topLevelFields = []string{"$schema", "debugLog", "permissionReviewLog", "yoloMode", "doublePressToConfirm", "projectSaveSummary",
+	"permissionDialogKeys", "promptNotifications", "forwardingTimeoutMs", "promptTimeoutMs", "promptMaxRows", "promptFieldMaxWidth",
+	"reviewLogFieldMaxWidth", "toolInputPreviewMaxLength", "toolTextSummaryMaxLength", "piInfrastructureReadPaths",
+	"authorizerChain", "permission", "shellTools", "commandEffects"}
 
-var dialogKeyFields = []string{"approve", "approveSession", "approveSessionBoth", "deny", "denyWithReason"}
+var dialogKeyFields = []string{"approve", "approveSession", "approveSessionBoth", "deny", "denyWithReason", "editPattern", "saveRule"}
 
 var notificationChannels = map[string]bool{"bell": true, "osc9": true, "osc777": true}
 
@@ -185,7 +205,7 @@ func validateUnifiedConfig(v any) []string {
 		switch field {
 		case "$schema":
 			s.str(path, x, 0)
-		case "debugLog", "permissionReviewLog", "yoloMode", "doublePressToConfirm":
+		case "debugLog", "permissionReviewLog", "yoloMode", "doublePressToConfirm", "projectSaveSummary":
 			s.boolean(path, x)
 		case "permissionDialogKeys":
 			s.strictObject(path, x, dialogKeyFields, func(_ string, p []string, y any) { s.str(p, y, 0) }, nil)
@@ -195,12 +215,16 @@ func validateUnifiedConfig(v any) []string {
 					s.at(p, `Invalid option: expected one of "bell"|"osc9"|"osc777"`)
 				}
 			})
-		case "piInfrastructureReadPaths", "authorizerChain":
+		case "piInfrastructureReadPaths":
+			s.array(path, x, func(p []string, e any) { s.str(p, e, 1) })
+		case "authorizerChain":
 			s.array(path, x, func(p []string, e any) { s.str(p, e, 1) })
 		case "permission":
 			s.permission(path, x)
 		case "shellTools":
 			s.shellTools(path, x)
+		case "commandEffects":
+			s.commandEffects(path, x)
 		default:
 			s.positiveInt(path, x)
 		}
@@ -224,9 +248,96 @@ func (s *schemaIssues) shellTools(path []string, v any) {
 	}
 }
 
+var (
+	commandKeyPattern         = regexp.MustCompile(`^[^/\\\s]+$`)
+	subcommandKeyPattern      = regexp.MustCompile(`^[^-\s]\S*$`)
+	optionStemPattern         = regexp.MustCompile(`^-{1,2}[^-=\s][^=\s]*$`)
+	commandEffectsEntryFields = []string{"effects", "unlessOption", "subcommands"}
+)
+
+func (s *schemaIssues) commandEffects(path []string, v any) {
+	o, ok := v.(*jsObject)
+	if !ok {
+		s.at(path, expected("record", v))
+		return
+	}
+	for _, k := range o.order() {
+		if !commandKeyPattern.MatchString(k) {
+			s.at(sub(path, k), "Invalid input")
+			continue
+		}
+		s.commandEffectsEntry(sub(path, k), o.vals[k], false)
+	}
+}
+
+// commandEffectsEntry validates a commandEffects entry, or (when shorthand is true) its effects union.
+func (s *schemaIssues) commandEffectsEntry(path []string, v any, shorthand bool) {
+	if shorthand {
+		s.declaredEffects(path, v)
+		return
+	}
+	o, ok := v.(*jsObject)
+	if !ok {
+		s.declaredEffects(path, v)
+		return
+	}
+	s.strictObject(path, o, commandEffectsEntryFields, func(field string, p []string, x any) {
+		switch field {
+		case "effects":
+			s.declaredEffects(p, x)
+		case "unlessOption":
+			s.array(p, x, func(pp []string, e any) {
+				if t, isStr := e.(string); !isStr || !optionStemPattern.MatchString(t) {
+					s.at(pp, "An option stem starts with '-' or '--' and contains no whitespace or '='.")
+				}
+			})
+		case "subcommands":
+			subs, isObj := x.(*jsObject)
+			if !isObj {
+				s.at(p, expected("record", x))
+				return
+			}
+			for _, k := range subs.order() {
+				if !subcommandKeyPattern.MatchString(k) {
+					s.at(sub(p, k), "Invalid input")
+					continue
+				}
+				sv := subs.vals[k]
+				if _, isEntry := sv.(*jsObject); isEntry {
+					s.commandEffectsEntry(sub(p, k), sv, false)
+				} else {
+					s.commandEffectsEntry(sub(p, k), sv, true)
+				}
+			}
+		}
+	}, nil)
+}
+
+// declaredEffects validates the effect union: "read", "write", or an array of them.
+func (s *schemaIssues) declaredEffects(path []string, v any) {
+	switch x := v.(type) {
+	case string:
+		if x != "read" && x != "write" {
+			s.at(path, "Invalid input")
+		}
+	case []any:
+		if !s.boundedArray(path, x) {
+			return
+		}
+		for i, e := range x {
+			if t, ok := e.(string); !ok || (t != "read" && t != "write") {
+				s.at(sub(path, strconv.Itoa(i)), "Invalid input")
+			}
+		}
+	default:
+		s.at(path, "Invalid input")
+	}
+}
+
 // permission checks the flat permission map. A surface value is a state or a pattern map; zod reports a union that fails as
 // "Invalid input" at the surface, except when the only fault in a pattern map is a deny reason longer than 500 UTF-16 units,
-// which it reports at the reason. The surface-key checks run only when no surface failed outright.
+// which it reports at the reason. The universal "*" key accepts only a single action, never a pattern map. The surface-key
+// checks run only when no surface failed outright.
 func (s *schemaIssues) permission(path []string, v any) {
 	o, ok := v.(*jsObject)
 	if !ok {
@@ -248,6 +359,16 @@ func (s *schemaIssues) permission(path []string, v any) {
 	}
 	aborted := false
 	for _, k := range order {
+		if k == "*" {
+			if st, isStr := o.vals[k].(string); !isStr {
+				s.at(sub(path, k), "Invalid input")
+				aborted = true
+			} else if _, ok := isPermissionState(st); !ok {
+				s.at(sub(path, k), "Invalid input")
+				aborted = true
+			}
+			continue
+		}
 		long, ok := surfaceValueFaults(o.vals[k])
 		if !ok {
 			s.at(sub(path, k), "Invalid input")

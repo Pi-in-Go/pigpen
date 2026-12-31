@@ -1,16 +1,20 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { ParentAuthorizer } from "#src/authority/approval-escalator";
 import { selectAuthorizer } from "#src/authority/authorizer";
 import { DenyingAuthorizer } from "#src/authority/denying-authorizer";
 import type { TargetServingLookup } from "#src/authority/forwarding-liveness";
 import { LocalUserAuthorizer } from "#src/authority/local-user-authorizer";
+import type { confirmRuleSave } from "#src/authority/permission-prompt-component";
 import {
   makeAuthorizerSelectionDeps as makeDeps,
   makeDetection,
   neutralizeSubagentEnvHints,
 } from "#test/helpers/authorizer-fixtures";
+import { DECIDED_BY_HUMAN } from "#test/helpers/decision-fixtures";
 import { makeSubagentRegistry } from "#test/helpers/forwarding-fixtures";
+import { makePromptDetails } from "#test/helpers/prompt-details-fixtures";
+import { createTmpFixture } from "#test/helpers/tmp-fixture";
 
 neutralizeSubagentEnvHints();
 
@@ -25,6 +29,7 @@ function makeCtx(hasUI: boolean): ExtensionContext {
       getSessionId: vi.fn().mockReturnValue("session-1"),
       getSessionDir: vi.fn().mockReturnValue("/sessions/session-1"),
       getEntries: vi.fn().mockReturnValue([]),
+      getSessionName: vi.fn((): string | undefined => undefined),
     },
   } as unknown as ExtensionContext;
 }
@@ -72,6 +77,72 @@ describe("selectAuthorizer", () => {
         makeDeps({ detection: makeDetection(false) }),
       );
       expect(authority.terminal).toBeInstanceOf(DenyingAuthorizer);
+    });
+  });
+
+  describe("where the human's prompt may save a rule", () => {
+    it.each([
+      [true, ["project", "global"]],
+      [false, ["global"]],
+    ])(
+      "follows the session's project trust (trusted: %s)",
+      async (trusted, saveScopes) => {
+        const deps = makeDeps();
+        const ctx = {
+          ...(makeCtx(true) as object),
+          cwd: "/w/repo",
+          isProjectTrusted: () => trusted,
+        } as unknown as ExtensionContext;
+
+        await selectAuthorizer(ctx, deps).terminal.authorize(
+          makePromptDetails({
+            sessionApproval: {
+              grants: [{ surface: "bash", pattern: "git push *" }],
+            },
+          }),
+        );
+
+        expect(
+          vi.mocked(deps.requestPermissionDecision).mock.calls[0]?.[3]
+            ?.saveScopes,
+        ).toEqual(saveScopes);
+      },
+    );
+
+    it("confirms a save through the injected summary", async () => {
+      const fixture = createTmpFixture();
+      onTestFinished(() => {
+        fixture.cleanup();
+      });
+      const deps = makeDeps({
+        agentDir: fixture.dir("authorizer-agent-"),
+        confirmRuleSave: vi
+          .fn<typeof confirmRuleSave>()
+          .mockResolvedValue(false),
+      });
+      vi.mocked(deps.requestPermissionDecision).mockResolvedValueOnce({
+        save: {
+          action: "allow",
+          scope: "global",
+          grants: [{ surface: "bash", pattern: "git push *" }],
+        },
+        decidedBy: DECIDED_BY_HUMAN,
+      });
+      const ctx = {
+        ...(makeCtx(true) as object),
+        cwd: "/w/repo",
+        isProjectTrusted: () => false,
+      } as unknown as ExtensionContext;
+
+      await selectAuthorizer(ctx, deps).terminal.authorize(
+        makePromptDetails({
+          sessionApproval: {
+            grants: [{ surface: "bash", pattern: "git push *" }],
+          },
+        }),
+      );
+
+      expect(deps.confirmRuleSave).toHaveBeenCalledTimes(1);
     });
   });
 

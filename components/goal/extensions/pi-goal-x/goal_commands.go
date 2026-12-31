@@ -41,11 +41,11 @@ var commandDefs = []struct {
 	{"goal-recovery", "Read-only storage/recovery report (malformed goal files, malformed ledger lines, stale locks, orphaned snapshot data). Append \"repair\" to remove stale locks and refresh the pool snapshot after confirmation (with backup).", func(c *core, args string) error { return c.runGoalRecovery(jsTrim(args)) }},
 	{"goal-focus", "Choose which open goal this session focuses on.", func(c *core, _ string) error { c.focusGoalCommand(); return nil }},
 	{"goal-unfocus", "Stop focusing the current goal (session only; goal stays open).", func(c *core, _ string) error { c.unfocus(); return nil }},
-	{"goal-settings", "Open pi-goal settings (auditor provider/model/thinking level).", func(c *core, _ string) error { c.handleSettingsMenu(); return nil }},
+	{"goal-settings", "Open pi-goal settings (auditor provider/model/thinking level).", func(c *core, args string) error { c.handleGoalSettings(args); return nil }},
 	{"goal-tweak", "Revise the current goal or its token budget with confirmation.", func(c *core, args string) error { c.runGoalTweak(args); return nil }},
 	{"goal-clear", "Archive the current goal after confirmation (user-owned abandonment).", func(c *core, _ string) error { c.clear(); return nil }},
 	{"goal-pause", "Pause the currently running goal. Esc also pauses while running.", func(c *core, _ string) error { c.pause(); return nil }},
-	{"goal-resume", "Continue now and renew the configured autonomous-run allowance.", func(c *core, _ string) error { c.handleGoalResume(); return nil }},
+	{"goal-resume", "Continue now and renew the configured autonomous-run allowance.", func(c *core, args string) error { c.handleGoalResume(args); return nil }},
 }
 
 // ---- goal-refresh ----
@@ -238,7 +238,15 @@ func (c *core) showGoalStatus(rawArgs string) error {
 	}
 	if verbose {
 		// §13.2: effective settings with provenance appear only in verbose mode; the standard mode stays free of settings noise (§13.1).
-		opts.settingsReport = append(effectiveSettingsReport(c.h.Cwd()), "effective goal pool: "+c.st.root())
+		report := effectiveSettingsReport(c.h.Cwd())
+		if line := c.cacheStats.line(); line != "" {
+			report = append(report, line)
+		}
+		if note := c.requestTrace.note(); note != "" {
+			report = append(report, note)
+		}
+		report = append(report, c.extensibilityStatusLines()...)
+		opts.settingsReport = append(report, "effective goal pool: "+c.st.root())
 	}
 	c.h.Notify(buildGoalStatusText(opts), "info")
 	c.updateUI()
@@ -395,6 +403,7 @@ func (c *core) direct(rawObjective string, sisyphus bool) error {
 	c.clearContinuationState(true)
 	c.clearActiveAccounting()
 	c.replaceGoal(goalCreationConfig{objective: objective, autoContinue: true, sisyphus: sisyphus}, true, contract, -1)
+	trustVerifyCommand(c.h.Cwd(), contract, func(msg string) { c.h.Notify(msg, "info") })
 	return nil
 }
 
@@ -431,7 +440,19 @@ func (c *core) pause() {
 	c.pauseActiveGoal()
 }
 
-func (c *core) handleGoalResume() {
+func (c *core) handleGoalResume(rawArgs ...string) {
+	// Send any text first, so no early return below can drop it.
+	text := ""
+	if len(rawArgs) > 0 {
+		text = jsTrim(rawArgs[0])
+	}
+	if text != "" {
+		deliverAs := "steer"
+		if c.h.IsIdle() {
+			deliverAs = "followUp"
+		}
+		_ = c.h.SendUserMessage(text, deliverAs)
+	}
 	c.reconcileFocusedGoalFromDisk(false)
 	if c.state() == nil && otherOpenGoalCount(c.goals, nil) > 0 {
 		if c.chooseOpenGoalAwaited("Resume or focus open goal") == nil {
@@ -443,6 +464,8 @@ func (c *core) handleGoalResume() {
 		c.h.Notify("No goal is focused.", "warning")
 		return
 	}
+	// A left-over draft (rehydrated on session start) would hold the continuation back.
+	c.clearGoalDrafting()
 	if !c.scheduler.resume() {
 		return
 	}

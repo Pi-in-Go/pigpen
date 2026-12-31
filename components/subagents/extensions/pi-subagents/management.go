@@ -159,15 +159,67 @@ func diagnosticsForScope(diags []Diagnostic, scope AgentScope) []Diagnostic {
 	return out
 }
 
+const maxListedAgents = 30
+
+func projectScopeTrustMessage(cwd string) string {
+	return `agentScope: "project" requires project trust. This session declined trust for ` + cwd + `, so project agents and project subagent settings are ignored. Re-run with agentScope: "user" or approve the project folder.`
+}
+
+// suggestAgentName is the closest agent name, local name or alias when name looks like a typo of one.
+func suggestAgentName(name string, agents []AgentConfig) string {
+	var candidates []string
+	seen := map[string]bool{}
+	for _, a := range agents {
+		for _, candidate := range append([]string{a.Name, a.LocalName}, a.Aliases...) {
+			if candidate != "" && !seen[candidate] {
+				seen[candidate] = true
+				candidates = append(candidates, candidate)
+			}
+		}
+	}
+	return closestMatch(strings.TrimSpace(name), candidates)
+}
+
 // listAgents is the `list` action; `capabilities: true` gives the original's capability rows (text only, no details snapshot).
+// v0.91 shows at most 30 agents and narrows a catalog with `search` (case-insensitive on name, alias or description).
 func listAgents(cwd string, params map[string]any) manageResult {
+	return listAgentsTrusted(cwd, params, true)
+}
+
+func listAgentsTrusted(cwd string, params map[string]any, projectTrusted bool) manageResult {
 	scope, _ := normalizeListScope(params["agentScope"])
 	if scope == "" {
 		scope = ScopeBoth // the original lists everything for a scope it does not know
 	}
-	d := DiscoverAgentsAll(cwd)
+	if !projectTrusted && scope == ScopeProject {
+		return manageResult{projectScopeTrustMessage(cwd), true}
+	}
+	d := DiscoverAgentsAllTrusted(cwd, projectTrusted)
 	agents := MergeAgentsForScope(scope, d.User, d.Project, d.Builtin, d.Package)
 	sort.SliceStable(agents, func(i, j int) bool { return localeLess(agents[i].Name, agents[j].Name) })
+	if raw, ok := params["search"].(string); ok && strings.TrimSpace(raw) != "" {
+		search := strings.ToLower(strings.TrimSpace(raw))
+		matched := agents[:0]
+		for _, a := range agents {
+			if strings.Contains(strings.ToLower(a.Name), search) ||
+				strings.Contains(strings.ToLower(a.Description), search) {
+				matched = append(matched, a)
+				continue
+			}
+			for _, alias := range a.Aliases {
+				if strings.Contains(strings.ToLower(alias), search) {
+					matched = append(matched, a)
+					break
+				}
+			}
+		}
+		agents = matched
+	}
+	omitted := 0
+	if len(agents) > maxListedAgents {
+		omitted = len(agents) - maxListedAgents
+		agents = agents[:maxListedAgents]
+	}
 	line, lines := listLine, []string{"Executable agents:"}
 	if params["capabilities"] == true {
 		line, lines = capabilitiesLine, []string{"Executable agents (capabilities):"}
@@ -196,6 +248,9 @@ func listAgents(cwd string, params map[string]any) manageResult {
 		lines = append(lines, sec.label)
 		lines = append(lines, section...)
 	}
+	if omitted > 0 {
+		lines = append(lines, "", fmt.Sprintf("+%d more; narrow with %s", omitted, formatToolCall("subagent_agents", toolArg{"search", "<term>"})))
+	}
 	lines = append(lines, diagnosticLines(d.Diagnostics)...)
 	return manageResult{text: strings.Join(lines, "\n")}
 }
@@ -218,6 +273,9 @@ func formatDetail(a AgentConfig) string {
 	}
 	if len(tools) > 0 {
 		lines = append(lines, "Tools: "+strings.Join(tools, ", "))
+	}
+	if len(a.ExcludeTools) > 0 {
+		lines = append(lines, "Excluded tools: "+strings.Join(a.ExcludeTools, ", "))
 	}
 	if len(a.Skills) > 0 {
 		lines = append(lines, "Skills: "+strings.Join(a.Skills, ", "))
@@ -330,6 +388,10 @@ func blockingDiagnostic(name string, agents []AgentConfig, diags []Diagnostic) *
 
 // getAgent is the `get` action.
 func getAgent(cwd string, params map[string]any) manageResult {
+	return getAgentTrusted(cwd, params, true)
+}
+
+func getAgentTrusted(cwd string, params map[string]any, projectTrusted bool) manageResult {
 	name, _ := params["agent"].(string)
 	if name == "" {
 		return manageResult{"Specify 'agent' for get.", true}
@@ -338,7 +400,10 @@ func getAgent(cwd string, params map[string]any) manageResult {
 	if !ok {
 		return manageResult{"agentScope must be 'user', 'project', or 'both' for get.", true}
 	}
-	d := DiscoverAgentsAll(cwd)
+	if !projectTrusted && scope == ScopeProject {
+		return manageResult{projectScopeTrustMessage(cwd), true}
+	}
+	d := DiscoverAgentsAllTrusted(cwd, projectTrusted)
 	matches := findAgents(name, scope, d)
 	diags := diagnosticsForScope(d.Diagnostics, scope)
 	raw := jsTrim(name)
@@ -354,13 +419,18 @@ func getAgent(cwd string, params map[string]any) manageResult {
 		return manageResult{fmt.Sprintf("Ambiguous agent alias or name '%s': %s", name, strings.Join(names, ", ")), true}
 	}
 	if len(matches) == 0 {
-		avail := strings.Join(sortedNames(allAgents(d)), ", ")
+		available := allAgents(d)
+		avail := strings.Join(sortedNames(available), ", ")
 		if avail == "" {
 			avail = "none"
 		}
+		suggestion := suggestAgentName(raw, available)
+		if suggestion != "" {
+			return manageResult{fmt.Sprintf("Agent '%s' not found. Did you mean '%s'? Available: %s.", name, suggestion, avail), true}
+		}
 		return manageResult{fmt.Sprintf("Agent '%s' not found. Available: %s.", name, avail), true}
 	}
-	defaults, err := subagentSettingsFor(cwd, scope)
+	defaults, err := subagentSettingsForTrusted(cwd, scope, projectTrusted)
 	if err != nil {
 		return manageResult{err.Error(), true}
 	}

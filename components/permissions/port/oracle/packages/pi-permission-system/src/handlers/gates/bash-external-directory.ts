@@ -2,11 +2,23 @@ import type { BashProgram } from "#src/access-intent/bash/program";
 import type { PathNormalizer } from "#src/path/path-normalizer";
 import type { ScopedPermissionResolver } from "#src/policy/permission-resolver";
 import { buildBashExternalDirectoryAskPayload } from "#src/presentation/path-ask-payload";
-import { SessionApproval } from "#src/session/session-approval";
 import type { GateResult } from "./descriptor";
-import { selectUncoveredExternalPaths } from "./external-directory-policy";
+import {
+  selectUncoveredExternalPaths,
+  type UncoveredExternalPath,
+} from "./external-directory-policy";
 import { accessFactsFromPath } from "./helpers";
+import {
+  coveredDeniesFact,
+  PathSessionSuggester,
+} from "./path-session-suggester";
 import type { ToolCallContext } from "./types";
+
+/** What else the bash external-directory gate is handed, when the pipeline has it. */
+interface BashExternalDirectoryGateOptions {
+  /** The session's path-grant suggester; absent, one over `normalizer` alone. */
+  suggester?: PathSessionSuggester;
+}
 
 /**
  * Build a pure descriptor for the bash external-directory permission gate.
@@ -21,11 +33,11 @@ import type { ToolCallContext } from "./types";
  * Returns a `GateDescriptor` with multi-pattern sessionApproval for uncovered paths.
  *
  * Each path is resolved on the narrowest `external_directory`-family surface
- * its own attributed effect names, and the session approval records one grant
- * per uncovered path at that same surface (#810) — so an ask mixing a proven
- * read with a proven write grants each path only its own direction, never both
- * on both. Two paths sharing a directory derive the same glob and so grant
- * both directions there, which is what the prompt showed.
+ * its own attributed effect names. Constraint: the session approval records one
+ * grant per uncovered path at that same surface (#810) — so an ask mixing a
+ * proven read with a proven write grants each path only its own direction,
+ * never both on both. Two paths sharing a directory derive the same glob and so
+ * grant both directions there, which is what the prompt showed.
  *
  * The shell command (native `bash` or an aliased shell tool) is read from the
  * injected `BashProgram`, which owns the source text it was parsed from, so
@@ -36,6 +48,9 @@ export function describeBashExternalDirectoryGate(
   bashProgram: BashProgram | null,
   resolver: ScopedPermissionResolver,
   normalizer: PathNormalizer,
+  {
+    suggester = new PathSessionSuggester(normalizer),
+  }: BashExternalDirectoryGateOptions = {},
 ): GateResult {
   if (!bashProgram) return null;
   const command = bashProgram.commandText();
@@ -60,14 +75,17 @@ export function describeBashExternalDirectoryGate(
   const uncoveredPaths = uncoveredEntries.map(({ path }) => path.value());
 
   if (uncoveredPaths.length === 0) {
-    // No session grant decided any path: policy alone allowed the command.
+    // Constraint: no review entry unless a session grant decided at least one
+    // path. Here policy alone allowed the command, and a policy allow writes no
+    // entry in any gate.
     if (sessionCovered.length === 0) return null;
     return {
       action: "allow",
       // A whole-command bypass covers every session-granted path at once, and
       // each may have matched a different session pattern -- so the surface is
-      // one value and the pattern is not. The entry's `externalPaths` lists the
-      // paths a grant covered, never the ones policy allowed.
+      // one value and the pattern is not. Constraint: the entry's
+      // `externalPaths` lists the paths a grant covered, never the ones policy
+      // allowed.
       decidedBy: {
         kind: "session_approval",
         surface: "external_directory",
@@ -103,9 +121,17 @@ export function describeBashExternalDirectoryGate(
   }));
 
   const surface = worstEntry.surface;
+  const { approval, coveredDenies } = suggester.suggest(uncoveredEntries);
+  // Constraint: a token the parse could not read as bash will (`/@(etc)` read
+  // as `/@`, a backslash-newline splitting a word) licenses nothing, since a
+  // license relieves an ask.
+  const licensed =
+    bashProgram.readsVerbatim() &&
+    namesNothingOnDisk(uncoveredEntries, normalizer);
   const payload = buildBashExternalDirectoryAskPayload({
     command,
     externalPaths: disclosures,
+    decidingPath: { path: worstEntry.path.value(), effect: worstEntry.effect },
     cwd: tcc.cwd,
     agentName: tcc.agentName,
     toolName: tcc.toolName,
@@ -117,20 +143,18 @@ export function describeBashExternalDirectoryGate(
     surface,
     input: {},
     payload,
-    sessionApproval: SessionApproval.forGrants(
-      uncoveredEntries.flatMap((entry) =>
-        normalizer
-          .approvalPatternsFor(entry.path)
-          .map((pattern) => ({ surface: entry.surface, pattern })),
-      ),
-    ),
+    sessionApproval: approval,
     promptDetails: {
       source: "tool_call",
       agentName: tcc.agentName,
       toolCallId: tcc.toolCallId,
       toolName: tcc.toolName,
       command,
-      accessIntent: accessFactsFromPath(surface, worstEntry.path),
+      accessIntent: {
+        ...accessFactsFromPath(surface, worstEntry.path),
+        ...(licensed ? { delegationLicense: "nothing-on-disk" as const } : {}),
+      },
+      ...coveredDeniesFact(coveredDenies),
     },
     logContext: {
       source: "tool_call",
@@ -139,10 +163,6 @@ export function describeBashExternalDirectoryGate(
       agentName: tcc.agentName,
       command,
       externalPaths: uncoveredPaths,
-      // The blame line ADR 0013 §7 asks for: `request.surface` already records
-      // the direction, and these two record what established it.
-      effect: worstEntry.effect.effect,
-      effectSource: worstEntry.effect.source,
     },
     decision: {
       surface,
@@ -150,4 +170,24 @@ export function describeBashExternalDirectoryGate(
     },
     preCheck,
   };
+}
+
+/**
+ * Whether every uncovered path earns the nothing-on-disk delegation license
+ * (ADR 0007, amendment 8). Constraint: a path earns it only when it is located
+ * (spelled verbatim as the absolute path it names), is not a proven write, and
+ * names nothing on disk below the filesystem root. Constraint: one path that
+ * fails withholds it from the whole ask, since a link's verdict covers the
+ * whole command.
+ */
+function namesNothingOnDisk(
+  entries: readonly UncoveredExternalPath[],
+  normalizer: PathNormalizer,
+): boolean {
+  return entries.every(
+    ({ path, effect, unlocated }) =>
+      unlocated === undefined &&
+      effect.effect !== "write" &&
+      normalizer.namesNothingBelowRoot(path),
+  );
 }

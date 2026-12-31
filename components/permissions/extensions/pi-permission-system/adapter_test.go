@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	pps "github.com/MichaelKinsy/pigpen/pi-permission-system"
 )
@@ -35,6 +36,10 @@ type adapterRig struct {
 	selectAnswer any
 	// inputs holds what each ui.input dialog answered with, in call order.
 	inputs []any
+	// flags holds the values getFlag answers with; unset names are absent (Pi's undefined).
+	flags map[string]any
+	// selectDelay delays ui.select's answer, so a prompt timeout can expire while it waits.
+	selectDelay time.Duration
 }
 
 func rigWith(t *testing.T, config string, active ...string) *adapterRig {
@@ -65,7 +70,17 @@ func rigWith(t *testing.T, config string, active ...string) *adapterRig {
 				r.set = append(r.set, x.(string))
 			}
 			r.active = r.set
+		case "getFlag":
+			if name, _ := args["name"].(string); r.flags != nil {
+				if v, ok := r.flags[name]; ok {
+					return map[string]any{"value": v}, ""
+				}
+			}
+			return map[string]any{}, ""
 		case "ui.select":
+			if r.selectDelay > 0 {
+				time.Sleep(r.selectDelay)
+			}
 			if r.selectAnswer == nil {
 				return map[string]any{}, "" // dismissed
 			}
@@ -132,17 +147,18 @@ func TestAdapterSessionStart(t *testing.T) {
 	st := r.uiCalls("ui.setStatus")
 	eq(t, len(st), 1, "one status")
 	eq(t, st[0]["key"], "pi-permission-system", "key")
-	eq(t, st[0]["text"], "yolo", "yolo status")
+	eq(t, st[0]["text"], "", "yoloMode no longer shows a status")
 	n := r.uiCalls("ui.notify")
-	eq(t, len(n), 1, "the permissive-bash warning")
+	eq(t, len(n), 2, "the retired-yoloMode warning and the permissive-bash warning")
 	eq(t, n[0]["level"], "warning", "level")
-	eq(t, strings.HasPrefix(n[0]["message"].(string), "Permission config sets a permissive top-level '*'"), true, "text")
+	eq(t, n[0]["message"], "Permission config sets 'yoloMode', which is no longer read. Auto-approve is set per session: launch with 'pi --auto-approve' or run '/permission-system:auto-approve on'; remove the setting.", "retired yoloMode warning")
+	eq(t, strings.HasPrefix(n[1]["message"].(string), "Permission config sets a permissive top-level '*'"), true, "text")
 
 	bad := rigWith(t, `{"permission":`, "read")
 	bad.h.Fire("session_start", map[string]any{})
 	n = bad.uiCalls("ui.notify")
 	eq(t, len(n), 1, "the config issue")
-	eq(t, strings.HasPrefix(n[0]["message"].(string), "Failed to read config at '"), true, "text")
+	eq(t, strings.HasPrefix(n[0]["message"].(string), "'"+configPath()+"': Failed to read config"), true, "text")
 	eq(t, bad.uiCalls("ui.setStatus")[0]["text"], "", "status cleared")
 
 	clean := rigWith(t, `{"permission":{"bash":"ask"}}`, "read")

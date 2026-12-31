@@ -54,7 +54,19 @@ type sessionTranscript struct {
 	turns       int  // the assistant messages it saw (the original's usage.turns)
 	tokens      int64
 	tokensKnown bool   // any message reported usage
+	window      int64  // the current context window: input + cacheRead of the last assistant message
+	windowPeak  int64  // the largest window any assistant message reported
+	windowKnown bool   // an assistant message reported input or cacheRead
 	model       string // the last assistant message's model
+}
+
+// tokenUsage is a child's token accounting (the original's TokenUsage): total spent and the current context window.
+type tokenUsage struct {
+	Total       int64
+	Window      int64
+	WindowPeak  int64
+	Known       bool
+	WindowKnown bool
 }
 
 // readSessionTranscript reads a child's session JSONL tail: the last transcriptMaxBytes bytes, the last
@@ -129,7 +141,11 @@ func parseSessionEntries(lines []string) sessionTranscript {
 			Text    string `json:"text"`
 			Model   string `json:"model"`
 			Usage   *struct {
-				TotalTokens int64 `json:"totalTokens"`
+				Input       *int64 `json:"input"`
+				Output      *int64 `json:"output"`
+				CacheRead   *int64 `json:"cacheRead"`
+				CacheWrite  *int64 `json:"cacheWrite"`
+				TotalTokens *int64 `json:"totalTokens"`
 			} `json:"usage"`
 			StopReason   string `json:"stopReason"`
 			ErrorMessage string `json:"errorMessage"`
@@ -157,9 +173,35 @@ func parseSessionEntries(lines []string) sessionTranscript {
 			if msg.Model != "" {
 				t.model = msg.Model
 			}
-			if msg.Usage != nil && msg.Usage.TotalTokens > 0 {
-				t.tokensKnown = true
-				t.tokens += msg.Usage.TotalTokens
+			if u := msg.Usage; u != nil {
+				var input, output, cacheRead, totalTokens int64
+				if u.Input != nil {
+					input = *u.Input
+				}
+				if u.Output != nil {
+					output = *u.Output
+				}
+				if u.CacheRead != nil {
+					cacheRead = *u.CacheRead
+				}
+				if u.TotalTokens != nil {
+					totalTokens = *u.TotalTokens
+				}
+				if u.Input != nil || u.Output != nil || u.CacheRead != nil || u.CacheWrite != nil {
+					t.tokensKnown = true
+					t.tokens += input + output
+				} else if totalTokens > 0 {
+					t.tokensKnown = true
+					t.tokens += totalTokens
+				}
+				if u.Input != nil || u.CacheRead != nil {
+					window := input + cacheRead
+					t.window = window
+					t.windowKnown = true
+					if window > t.windowPeak {
+						t.windowPeak = window
+					}
+				}
 			}
 			text := clipTranscriptMessage(messageText(msg.Content, msg.Text))
 			if text != "" {

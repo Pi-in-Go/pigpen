@@ -108,7 +108,9 @@
   "invalid keys fail verification with a safe message",
   "keySituation is total and names every kind",
   "keySituation for another backend reads only that backend's variable, never the TypeSafe store",
-  "keySourceLabel names each source"
+  "keySourceLabel names each source",
+  "each backend keeps its own stored key, and an endpoint is keyed by its keyEnv",
+  "a pre-0.12 store with a lone apiKey reads as the TypeSafe key"
  ],
  "extension": [
   "Pi loads a tool, a slash command, and a result renderer without network calls",
@@ -124,7 +126,7 @@
   "test command requires confirmation and does not enable agent calls",
   "login verifies, stores with owner-only permissions, and never echoes the key",
   "new sessions reset opt-in; headless opt-in is explicit",
-  "an enabled session with no key announces that judgments are skipped",
+  "an enabled session with no key announces that judgments will fail",
   "a rejected key is called out once per session and shows up in status",
   "the registered tool admits the same near-miss aliases as the library"
  ],
@@ -137,7 +139,7 @@
   "loginWithPrompt cancels cleanly, rejects bad keys, and stores a verified key with owner-only permissions",
   "loginWithPrompt refuses when the environment key would shadow the store, or without a UI",
   "ensureApiKey reports an existing key without prompting, otherwise logs in",
-  "ensureApiKey for another backend uses its environment variable and never opens the TypeSafe login"
+  "another backend keeps its own key: its environment variable wins, otherwise its own login stores it"
  ],
  "schema": [
   "admission accepts the near-miss aliases the agent tool has always accepted",
@@ -146,7 +148,8 @@
   "admission enforces the byte budget on the serialized request",
   "the default byte budget is 64 KiB",
   "admission still rejects non-JSON state",
-  "every field the agent authors carries a description, so a bare union is not its only guidance"
+  "every field the agent authors carries a description, so a bare union is not its only guidance",
+  "a box question is refused by name, and a null state is refused, before the schema reports a bare union"
  ],
  "usage": [
   "a ledger counts requests, tokens, and failures, and prices input tokens only",

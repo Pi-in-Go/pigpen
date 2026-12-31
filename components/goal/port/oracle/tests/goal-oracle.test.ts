@@ -10,18 +10,23 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 
 import {
 	buildBlockerFingerprint,
-	buildBlockerOraclePrompt,
-	oracleStateForFingerprint,
 	resolveOracleModel,
 	runBlockerOracle,
 	type OracleAdvice,
 } from "../extensions/goal-oracle.ts";
 import { createGoal } from "../extensions/goal-record.ts";
+import { buildLedgerIndex } from "../extensions/goal-ledger-index.ts";
+import type { GoalLedgerEvent } from "../extensions/goal-ledger.ts";
+import { tempDir } from "./support/fs.ts";
+
+/** Oracle consult state exactly as the shipped ledger index projects it. */
+function oracleStateForFingerprint(events: readonly GoalLedgerEvent[], goalId: string, fingerprint: string) {
+	return buildLedgerIndex(events).get(goalId)?.oracle.get(fingerprint) ?? { failedAttempts: 0, followupAttempted: false };
+}
 
 function goal(): ReturnType<typeof createGoal> {
 	return createGoal({ objective: "Ship the risky migration.", autoContinue: true, sisyphus: false }, Date.UTC(2026, 7, 23, 9, 0, 0));
@@ -98,9 +103,52 @@ describe("isolated oracle session", () => {
 		assert.ok(captured.settingsManager);
 		assert.match(captured.resourceLoader.getSystemPrompt(), /blocker adviser/);
 		assert.deepEqual(captured.resourceLoader.getExtensions().extensions, []);
-		assert.deepEqual(result, { ok: false, errorCode: "aborted", message: "Oracle consultation aborted." });
+		assert.deepEqual(result, { ok: false, errorCode: "aborted", message: "Oracle consultation aborted.", tokens: 0 });
 		assert.equal(aborted, 1);
 		assert.equal(disposed, 1);
+	});
+
+	it("builds a loader from the real settings and starts extensions only with project resources (#196)", async () => {
+		for (const projectResources of [false, true]) {
+			let captured: any;
+			let bound = 0;
+			await runBlockerOracle({
+				ctx: { cwd: "/tmp/goal-oracle", modelRegistry: { runtime: {}, find: () => ({ provider: "fixture", id: "fixture" }) } } as any,
+				goal: goal(), reason: "stuck", attemptedActions: [], recentEvidence: "",
+				settings: { enabled: true, provider: "fixture", model: "fixture", projectResources, maxFailedAttemptsPerBlocker: 2 },
+				createSession: async (options: any) => {
+					captured = options;
+					return { session: { prompt: async () => {}, abort: () => {}, bindExtensions: async () => { bound++; } } };
+				},
+			});
+			assert.match(captured.resourceLoader.getSystemPrompt(), /blocker adviser/);
+			assert.equal(bound, projectResources ? 1 : 0);
+			assert.equal(captured.resourceLoader.options?.settingsManager.fromDisk, projectResources ? true : undefined);
+		}
+	});
+
+	it("counts the child's tokens and shuts its extensions down before disposing it (#203, #205)", async () => {
+		const order: string[] = [];
+		let listener: ((event: unknown) => void) | undefined;
+		const run = await runBlockerOracle({
+			ctx: { cwd: "/tmp/goal-oracle", modelRegistry: { runtime: {}, find: () => ({ provider: "fixture", id: "fixture" }) } } as any,
+			goal: goal(), reason: "stuck", attemptedActions: [], recentEvidence: "",
+			settings: { enabled: true, provider: "fixture", model: "fixture", projectResources: true, maxFailedAttemptsPerBlocker: 2 },
+			createSession: async () => ({ session: {
+				prompt: async () => {
+					listener?.({ type: "message_end", message: { role: "assistant", usage: { input: 40, output: 2 } } });
+					listener?.({ type: "message_end", message: { role: "user", usage: { input: 999 } } });
+				},
+				abort: () => {},
+				subscribe: (next: (event: unknown) => void) => { listener = next; return () => {}; },
+				bindExtensions: async () => { order.push("bind"); },
+				extensionRunner: { hasHandlers: () => true, emit: async (event: { type: string }) => { order.push(event.type); } },
+				dispose: () => { order.push("dispose"); },
+			} }) as any,
+		});
+		assert.equal(run.ok, false);
+		assert.equal(run.tokens, 42);
+		assert.deepEqual(order, ["bind", "session_shutdown", "dispose"]);
 	});
 
 	it("exposes ONLY read-only tools plus the submit tool; no bash/write/edit", async () => {
@@ -170,7 +218,7 @@ describe("consult-state reconstruction", () => {
 
 describe("journey: actionable-advice keeps the goal active, then allows block after follow-up work", () => {
 	it("demonstrates the full actionable journey", async () => {
-		const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "goal-oracle-j1-")));
+		const dir = fs.realpathSync(tempDir("goal-oracle-j1-"));
 		try {
 			const g = createGoal({ objective: "Journey: actionable advice.", autoContinue: true, sisyphus: false }, Date.UTC(2026, 7, 23, 9, 0, 0));
 			g.id = "journey-actionable";
@@ -224,7 +272,7 @@ describe("journey: actionable-advice keeps the goal active, then allows block af
 
 describe("journey: needs-human blocks immediately", () => {
 	it("demonstrates the needs-human journey", () => {
-		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "goal-oracle-j2-"));
+		const dir = tempDir("goal-oracle-j2-");
 		try {
 			const g = createGoal({ objective: "Journey: needs human.", autoContinue: true, sisyphus: false }, Date.UTC(2026, 7, 23, 9, 30, 0));
 			g.id = "journey-human";

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { posixPathFlavor } from "#src/path/path-flavor";
-import type { RuleOrigin } from "#src/policy/rule";
+import type { Rule } from "#src/policy/rule";
 import { evaluate } from "#src/policy/rule";
 import {
   composeRuleset,
@@ -8,18 +8,25 @@ import {
   synthesizeDefaults,
 } from "#src/policy/synthesize";
 
+/**
+ * The provenance of a config-layer input rule whose test asserts only what the
+ * synthesizers and the composer do with its surface, pattern, and action.
+ */
+const ANY_CONFIG_ORIGIN = {
+  origin: { layer: "config", scope: "global", file: "/global.json" },
+} as const satisfies Pick<Rule, "origin">;
+
 // ── synthesizeDefaults ─────────────────────────────────────────────────────
 
 describe("synthesizeDefaults", () => {
-  test("emits a single universal catch-all rule with layer 'default' and origin 'builtin'", () => {
+  test("emits a single universal catch-all rule in the default layer, set by no file", () => {
     const rules = synthesizeDefaults("ask");
     expect(rules).toHaveLength(1);
     expect(rules[0]).toEqual({
       surface: "*",
       pattern: "*",
       action: "ask",
-      layer: "default",
-      origin: "builtin",
+      origin: { layer: "default" },
     });
   });
 
@@ -43,42 +50,38 @@ describe("synthesizeDefaults", () => {
     );
   });
 
-  test("universal rule has layer 'default'", () => {
+  test("universal rule is in the default layer", () => {
     const rules = synthesizeDefaults("allow");
-    expect(evaluate("read", "*", rules, posixPathFlavor).layer).toBe("default");
+    expect(evaluate("read", "*", rules, posixPathFlavor).origin.layer).toBe(
+      "default",
+    );
   });
 
-  test("defaults to origin 'builtin' when no origin supplied", () => {
-    const rules = synthesizeDefaults("ask");
-    expect(rules[0].origin).toBe("builtin");
-  });
-
-  test("universal rule carries config scope origin when supplied", () => {
-    const origin: RuleOrigin = "global";
-    const rules = synthesizeDefaults("ask", origin);
-    expect(rules[0].origin).toBe("global");
+  test("universal rule names the policy file that set the universal key", () => {
+    const rules = synthesizeDefaults("ask", {
+      layer: "default",
+      scope: "global",
+      file: "/global.json",
+    });
+    expect(rules[0].origin).toEqual({
+      layer: "default",
+      scope: "global",
+      file: "/global.json",
+    });
   });
 
   test("origin is preserved through evaluate()", () => {
-    const rules = synthesizeDefaults("allow", "project");
+    const rules = synthesizeDefaults("allow", {
+      layer: "default",
+      scope: "project",
+      file: "/project.json",
+    });
     const result = evaluate("read", "*", rules, posixPathFlavor);
-    expect(result.origin).toBe("project");
-  });
-
-  test("all RuleOrigin values are accepted", () => {
-    const origins: RuleOrigin[] = [
-      "global",
-      "project",
-      "agent",
-      "project-agent",
-      "builtin",
-      "baseline",
-      "session",
-    ];
-    for (const origin of origins) {
-      const rules = synthesizeDefaults("ask", origin);
-      expect(rules[0].origin).toBe(origin);
-    }
+    expect(result.origin).toEqual({
+      layer: "default",
+      scope: "project",
+      file: "/project.json",
+    });
   });
 });
 
@@ -91,8 +94,7 @@ describe("synthesizeBaseline", () => {
         surface: "mcp",
         pattern: "*",
         action: "deny" as const,
-        layer: "config" as const,
-        origin: "global" as const,
+        ...ANY_CONFIG_ORIGIN,
       },
     ];
     expect(synthesizeBaseline(configRules)).toEqual([]);
@@ -108,30 +110,27 @@ describe("synthesizeBaseline", () => {
         surface: "mcp",
         pattern: "exa:*",
         action: "allow" as const,
-        layer: "config" as const,
-        origin: "global" as const,
+        ...ANY_CONFIG_ORIGIN,
       },
     ];
     const rules = synthesizeBaseline(configRules);
     expect(rules).toHaveLength(5);
   });
 
-  test("baseline rules all have layer 'baseline', action 'allow', and origin 'baseline'", () => {
+  test("baseline rules are all allows in the baseline layer", () => {
     const configRules = [
       {
         surface: "mcp",
         pattern: "exa:*",
         action: "allow" as const,
-        layer: "config" as const,
-        origin: "global" as const,
+        ...ANY_CONFIG_ORIGIN,
       },
     ];
     const rules = synthesizeBaseline(configRules);
     for (const rule of rules) {
-      expect(rule.layer).toBe("baseline");
       expect(rule.action).toBe("allow");
       expect(rule.surface).toBe("mcp");
-      expect(rule.origin).toBe("baseline");
+      expect(rule.origin).toEqual({ layer: "baseline" });
     }
   });
 
@@ -141,8 +140,7 @@ describe("synthesizeBaseline", () => {
         surface: "mcp",
         pattern: "exa:*",
         action: "allow" as const,
-        layer: "config" as const,
-        origin: "global" as const,
+        ...ANY_CONFIG_ORIGIN,
       },
     ];
     const rules = synthesizeBaseline(configRules);
@@ -160,8 +158,7 @@ describe("synthesizeBaseline", () => {
         surface: "bash",
         pattern: "git *",
         action: "allow" as const,
-        layer: "config" as const,
-        origin: "global" as const,
+        ...ANY_CONFIG_ORIGIN,
       },
     ];
     expect(synthesizeBaseline(configRules)).toEqual([]);
@@ -173,15 +170,13 @@ describe("synthesizeBaseline", () => {
         surface: "mcp",
         pattern: "exa:*",
         action: "allow" as const,
-        layer: "config" as const,
-        origin: "global" as const,
+        ...ANY_CONFIG_ORIGIN,
       },
     ];
     const rules = synthesizeBaseline(configRules);
     const result = evaluate("mcp", "mcp_status", rules, posixPathFlavor);
     expect(result.action).toBe("allow");
-    expect(result.layer).toBe("baseline");
-    expect(result.origin).toBe("baseline");
+    expect(result.origin).toEqual({ layer: "baseline" });
   });
 });
 
@@ -195,8 +190,7 @@ describe("composeRuleset", () => {
         surface: "mcp",
         pattern: "exa:*",
         action: "allow",
-        layer: "config",
-        origin: "global" as const,
+        ...ANY_CONFIG_ORIGIN,
       },
     ]);
     const config = [
@@ -204,7 +198,7 @@ describe("composeRuleset", () => {
         surface: "bash",
         pattern: "rm -rf *",
         action: "deny" as const,
-        origin: "global" as const,
+        ...ANY_CONFIG_ORIGIN,
       },
     ];
     const composed = composeRuleset(defaults, baseline, config);
@@ -220,14 +214,13 @@ describe("composeRuleset", () => {
         surface: "bash",
         pattern: "*",
         action: "deny" as const,
-        layer: "config" as const,
-        origin: "global" as const,
+        ...ANY_CONFIG_ORIGIN,
       },
     ];
     const composed = composeRuleset(defaults, [], config);
     const result = evaluate("bash", "echo hello", composed, posixPathFlavor);
     expect(result.action).toBe("deny");
-    expect(result.layer).toBe("config");
+    expect(result.origin.layer).toBe("config");
   });
 
   test("config beats default for matching patterns", () => {
@@ -237,14 +230,13 @@ describe("composeRuleset", () => {
         surface: "read",
         pattern: "*",
         action: "allow" as const,
-        layer: "config" as const,
-        origin: "global" as const,
+        ...ANY_CONFIG_ORIGIN,
       },
     ];
     const composed = composeRuleset(defaults, [], config);
     const result = evaluate("read", "*", composed, posixPathFlavor);
     expect(result.action).toBe("allow");
-    expect(result.layer).toBe("config");
+    expect(result.origin.layer).toBe("config");
   });
 
   test("baseline beats default but config beats baseline", () => {
@@ -254,8 +246,7 @@ describe("composeRuleset", () => {
         surface: "mcp",
         pattern: "mcp_status",
         action: "allow" as const,
-        layer: "baseline" as const,
-        origin: "baseline" as const,
+        origin: { layer: "baseline" as const },
       },
     ];
     const config = [
@@ -263,14 +254,13 @@ describe("composeRuleset", () => {
         surface: "mcp",
         pattern: "mcp_status",
         action: "deny" as const,
-        layer: "config" as const,
-        origin: "global" as const,
+        ...ANY_CONFIG_ORIGIN,
       },
     ];
     const composed = composeRuleset(defaults, baseline, config);
     const result = evaluate("mcp", "mcp_status", composed, posixPathFlavor);
     expect(result.action).toBe("deny");
-    expect(result.layer).toBe("config");
+    expect(result.origin.layer).toBe("config");
   });
 
   test("config beats baseline for specific patterns", () => {
@@ -280,8 +270,7 @@ describe("composeRuleset", () => {
         surface: "mcp",
         pattern: "mcp_status",
         action: "allow" as const,
-        layer: "baseline" as const,
-        origin: "baseline" as const,
+        origin: { layer: "baseline" as const },
       },
     ];
     const config = [
@@ -289,14 +278,13 @@ describe("composeRuleset", () => {
         surface: "mcp",
         pattern: "exa_web_search",
         action: "allow" as const,
-        layer: "config" as const,
-        origin: "global" as const,
+        ...ANY_CONFIG_ORIGIN,
       },
     ];
     const composed = composeRuleset(defaults, baseline, config);
     const result = evaluate("mcp", "exa_web_search", composed, posixPathFlavor);
     expect(result.action).toBe("allow");
-    expect(result.layer).toBe("config");
+    expect(result.origin.layer).toBe("config");
   });
 
   test("handles empty layers gracefully", () => {

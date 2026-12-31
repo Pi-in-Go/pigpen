@@ -29,12 +29,16 @@ type KeyPrompt struct {
 	hint    string
 }
 
-// NewKeyPrompt returns the prompt for a TypeSafe key.
-func NewKeyPrompt() *KeyPrompt {
+// NewKeyPrompt returns the prompt for a backend's API key; the label defaults to "TypeSafe".
+func NewKeyPrompt(label ...string) *KeyPrompt {
+	name := "TypeSafe"
+	if len(label) > 0 && strings.TrimSpace(label[0]) != "" {
+		name = strings.TrimSpace(label[0])
+	}
 	return &KeyPrompt{
 		Focused: true,
-		title:   "TypeSafe API key",
-		hint:    "Paste the key from console.typesafe.ai › API Keys. Input is hidden. Enter saves, Esc cancels.",
+		title:   name + " API key",
+		hint:    "Paste the key. Input is hidden. Enter saves, Esc cancels.",
 	}
 }
 
@@ -101,17 +105,21 @@ func wrap(text string, width int) []string {
 	return lines
 }
 
-// PromptForAPIKey asks for a key with hidden input; where custom components are unavailable or fail to open it falls back to
-// PiG's plain input dialog (visible while typing). ok is false when the user cancels.
-func PromptForAPIKey(ctx sdk.Context) (key string, ok bool, err error) {
-	result, err := ctx.Custom(NewKeyPrompt(), sdk.RemoteOverlayOptions{Title: "TypeSafe API key"})
+// PromptForAPIKey asks for a backend's key with hidden input; where custom components are unavailable or fail to
+// open it falls back to PiG's plain input dialog (visible while typing). ok is false when the user cancels.
+func PromptForAPIKey(ctx sdk.Context, label ...string) (key string, ok bool, err error) {
+	name := "TypeSafe"
+	if len(label) > 0 && strings.TrimSpace(label[0]) != "" {
+		name = strings.TrimSpace(label[0])
+	}
+	result, err := ctx.Custom(NewKeyPrompt(name), sdk.RemoteOverlayOptions{Title: name + " API key"})
 	if err == nil {
 		value, isString := result.(string)
 		return value, isString, nil
 	}
 	// Any failure to open the component (the host has no custom components, as in RPC mode) falls back to the
 	// plain dialog; a failure of that dialog is the error reported.
-	answer, ok, err := ctx.Input("TypeSafe API key (visible while typing)", "Paste the key, then press Enter")
+	answer, ok, err := ctx.Input(name+" API key (visible while typing)", "Paste the key, then press Enter")
 	key, _ = answer.(string)
 	return key, ok, err
 }

@@ -1,3 +1,4 @@
+import { homedir } from "node:os";
 import { describe, expect, it } from "vitest";
 import { WordReader } from "#src/access-intent/bash/node-text";
 import type { TSNode } from "#src/access-intent/bash/parser";
@@ -12,6 +13,10 @@ import {
   type PathToken,
 } from "#src/access-intent/bash/token-collection";
 import { UNPROVEN_EFFECT } from "#src/access-intent/effect";
+import {
+  foldDeclaredCommandEffects,
+  NO_DECLARED_COMMAND_EFFECTS,
+} from "#src/config/command-effects-config";
 
 /** Every command here rebinds nothing, so its words read at their startup values. */
 const words = new WordReader(ShellVariables.UNREBOUND);
@@ -27,15 +32,21 @@ const words = new WordReader(ShellVariables.UNREBOUND);
  * collectors directly.
  */
 function commandTokens(node: TSNode): string[] {
-  return tokenTextsOf(collectCommandTokens(node, words));
+  return tokenTextsOf(
+    collectCommandTokens(node, words, NO_DECLARED_COMMAND_EFFECTS),
+  );
 }
 
 function redirectTokens(node: TSNode): string[] {
-  return tokenTextsOf(collectRedirectTokens(node, words));
+  return tokenTextsOf(
+    collectRedirectTokens(node, words, NO_DECLARED_COMMAND_EFFECTS),
+  );
 }
 
 function pathCandidateTokens(node: TSNode): string[] {
-  return tokenTextsOf(collectPathCandidateTokens(node, words));
+  return tokenTextsOf(
+    collectPathCandidateTokens(node, words, NO_DECLARED_COMMAND_EFFECTS),
+  );
 }
 
 function tokenTextsOf(tokens: readonly Pick<PathToken, "token">[]): string[] {
@@ -266,6 +277,13 @@ describe("collectCommandTokens — pattern-first commands", () => {
       ]);
     });
 
+    it.each(["grep -e $X /etc/passwd", "grep -e ${X} /etc/passwd"])(
+      "collects the file operand after a computed pattern flag: %s",
+      async (command) => {
+        expect(await tokensOf(command)).toEqual(["/etc/passwd"]);
+      },
+    );
+
     it("collects the file operand past a command-substitution argument", async () => {
       expect(await tokensOf("grep -A $(echo 3) pattern /etc/passwd")).toEqual([
         "/etc/passwd",
@@ -298,7 +316,7 @@ describe("collectCommandTokens — pattern-first commands", () => {
 
     // Quoting the substitution wraps it in a `string`, which the walker reads
     // as the flag's argument and — before #945 — never descended. The
-    // unquoted cases above reach the nested command through the `!isArgNode`
+    // unquoted cases above reach the nested command through the `!isReadable`
     // recursion, so each pair differs only in the quotes.
     it("projects a quoted substitution's operands past a script flag", async () => {
       expect(await tokensOf('sed -e "$(cat /etc/shadow)" f.txt')).toEqual([
@@ -375,6 +393,31 @@ describe("collectCommandTokens — pattern-first commands", () => {
       expect(await tokensOf("grep <<< text pattern /etc/passwd")).toEqual([
         "/etc/passwd",
       ]);
+    });
+  });
+
+  describe("an unquoted $HOME that is a whole argument", () => {
+    it("is an operand after the pattern", async () => {
+      expect(await tokensOf("grep pat $HOME")).toEqual([homedir()]);
+    });
+
+    it("spends the pattern slot when it comes first", async () => {
+      expect(await tokensOf("grep $HOME /etc/passwd")).toEqual(["/etc/passwd"]);
+    });
+
+    it("is the script file a flag names", async () => {
+      expect(await tokensOf("grep -f $HOME /etc/passwd")).toEqual([
+        homedir(),
+        "/etc/passwd",
+      ]);
+    });
+
+    it("is sed's script, not the suffix of the -i before it", async () => {
+      expect(await tokensOf("sed -i $HOME /etc/hosts")).toEqual(["/etc/hosts"]);
+    });
+
+    it("leaves an unresolvable reference in its place uncollected", async () => {
+      expect(await tokensOf("grep pat $DIR")).toEqual([]);
     });
   });
 
@@ -492,7 +535,11 @@ describe("collectCommandTokens — pattern-first commands", () => {
           'node -e "$(cat /etc/shadow)"',
         );
         try {
-          expect(tokenEffectsOf(collectCommandTokens(node, words))).toEqual([
+          expect(
+            tokenEffectsOf(
+              collectCommandTokens(node, words, NO_DECLARED_COMMAND_EFFECTS),
+            ),
+          ).toEqual([
             {
               token: "/etc/shadow",
               effect: { effect: "read", source: "core" },
@@ -728,6 +775,32 @@ describe("collectCommandTokens — generic commands", () => {
     expect(await tokensOf("ls")).toEqual([]);
   });
 
+  describe("an unquoted variable that is a whole argument", () => {
+    it.each([
+      ["$HOME", "ls $HOME", homedir()],
+      ["${HOME}", "ls ${HOME}", homedir()],
+      // The marker the resolver places at the directory in force there.
+      ["$PWD", "ls $PWD", "."],
+      ["${PWD}", "ls ${PWD}", "."],
+    ])("collects %s as the path it names", async (_label, command, path) => {
+      expect(await tokensOf(command)).toEqual([path]);
+    });
+
+    it("collects $HOME written after a redirect", async () => {
+      expect(await tokensOf("ls 2>/dev/null $HOME")).toEqual([
+        "/dev/null",
+        homedir(),
+      ]);
+    });
+
+    it.each([
+      ["another variable", "ls $DIR"],
+      ["an operator on $HOME", "ls ${HOME:-/tmp}"],
+    ])("collects nothing for %s", async (_label, command) => {
+      expect(await tokensOf(command)).toEqual([]);
+    });
+  });
+
   describe("a command hosted in a prefix position (#742)", () => {
     // `command_name` and `variable_assignment` are skipped as operands — the
     // head word is not one, and a prefix assignment's value is assigned rather
@@ -958,7 +1031,13 @@ describe("statement operands", () => {
     const tree = parser.parse(command);
     if (!tree) throw new Error("parse returned null");
     try {
-      return tokenEffectsOf(collectPathCandidateTokens(tree.rootNode, words));
+      return tokenEffectsOf(
+        collectPathCandidateTokens(
+          tree.rootNode,
+          words,
+          NO_DECLARED_COMMAND_EFFECTS,
+        ),
+      );
     } finally {
       tree.delete();
     }
@@ -993,6 +1072,16 @@ describe("statement operands", () => {
       expect(await textsOf('for f in "/etc/shadow"; do echo; done')).toEqual([
         "/etc/shadow",
       ]);
+    });
+
+    it("collects an unquoted $HOME as the path it names", async () => {
+      expect(await textsOf("for d in $HOME; do echo; done")).toEqual([
+        homedir(),
+      ]);
+    });
+
+    it("leaves an unresolvable reference uncollected", async () => {
+      expect(await textsOf("for d in $DIRS; do echo; done")).toEqual([]);
     });
 
     it("leaves the loop variable uncollected", async () => {
@@ -1055,6 +1144,12 @@ describe("statement operands", () => {
     it("removes quotes from a quoted subject", async () => {
       expect(await textsOf('case "/etc/shadow" in a) true;; esac')).toEqual([
         "/etc/shadow",
+      ]);
+    });
+
+    it("collects an unquoted $HOME as the path it names", async () => {
+      expect(await textsOf("case $HOME in a) true;; esac")).toEqual([
+        homedir(),
       ]);
     });
 
@@ -1202,7 +1297,13 @@ describe("effect attribution", () => {
     const tree = parser.parse(command);
     if (!tree) throw new Error("parse returned null");
     try {
-      return tokenEffectsOf(collectPathCandidateTokens(tree.rootNode, words));
+      return tokenEffectsOf(
+        collectPathCandidateTokens(
+          tree.rootNode,
+          words,
+          NO_DECLARED_COMMAND_EFFECTS,
+        ),
+      );
     } finally {
       tree.delete();
     }
@@ -1401,9 +1502,11 @@ describe("token role", () => {
     const tree = parser.parse(command);
     if (!tree) throw new Error("parse returned null");
     try {
-      return collectPathCandidateTokens(tree.rootNode, words).map(
-        ({ token, role }) => ({ token, role }),
-      );
+      return collectPathCandidateTokens(
+        tree.rootNode,
+        words,
+        NO_DECLARED_COMMAND_EFFECTS,
+      ).map(({ token, role }) => ({ token, role }));
     } finally {
       tree.delete();
     }
@@ -1414,6 +1517,13 @@ describe("token role", () => {
       expect(await rolesOf("cat a > out.txt")).toEqual([
         { token: "a", role: "operand" },
         { token: "out.txt", role: "redirect-destination" },
+      ]);
+    });
+
+    it("is a redirect destination when it is an unquoted $HOME", async () => {
+      expect(await rolesOf("echo x > $HOME")).toEqual([
+        { token: "x", role: "operand" },
+        { token: homedir(), role: "redirect-destination" },
       ]);
     });
 
@@ -1429,6 +1539,12 @@ describe("token role", () => {
       expect(await rolesOf('echo hi > "$OUT"')).toEqual([
         { token: "hi", role: "operand" },
         { token: "$OUT", role: "operand" },
+      ]);
+    });
+
+    it("contributes nothing when the target is an unquoted unresolvable variable", async () => {
+      expect(await rolesOf("echo x > $DIR")).toEqual([
+        { token: "x", role: "operand" },
       ]);
     });
 
@@ -1459,6 +1575,141 @@ describe("token role", () => {
     expect(await rolesOf("echo hi > $(cat /etc/shadow)")).toEqual([
       { token: "hi", role: "operand" },
       { token: "/etc/shadow", role: "operand" },
+    ]);
+  });
+});
+
+describe("source spans", () => {
+  /** Each token with the source text its span covers, or `null` without one. */
+  async function spansOf(
+    command: string,
+  ): Promise<{ token: string; spanned: string | null }[]> {
+    const parser = await getParser();
+    const tree = parser.parse(command);
+    if (!tree) throw new Error("parse returned null");
+    try {
+      return collectPathCandidateTokens(
+        tree.rootNode,
+        words,
+        NO_DECLARED_COMMAND_EFFECTS,
+      ).map(({ token, span }) => ({
+        token,
+        spanned: span ? command.slice(span.start, span.end) : null,
+      }));
+    } finally {
+      tree.delete();
+    }
+  }
+
+  describe("a token that is a whole argument carries its node's span", () => {
+    it("for a generic command's argument", async () => {
+      expect(await spansOf("rm a/b")).toEqual([
+        { token: "a/b", spanned: "a/b" },
+      ]);
+    });
+
+    it("for a quoted argument, quotes included", async () => {
+      expect(await spansOf('rm "a b/c"')).toEqual([
+        { token: "a b/c", spanned: '"a b/c"' },
+      ]);
+    });
+
+    it("for a pattern-first command's operand", async () => {
+      expect(await spansOf("grep pat a/b")).toEqual([
+        { token: "a/b", spanned: "a/b" },
+      ]);
+    });
+
+    it("for a script file a flag consumed", async () => {
+      expect(await spansOf("sed -f s.sed f.txt")).toEqual([
+        { token: "s.sed", spanned: "s.sed" },
+        { token: "f.txt", spanned: "f.txt" },
+      ]);
+    });
+
+    it("for a redirect's target", async () => {
+      expect(await spansOf("cat a > out.txt")).toEqual([
+        { token: "a", spanned: "a" },
+        { token: "out.txt", spanned: "out.txt" },
+      ]);
+    });
+  });
+
+  describe("a token read from part of an argument carries none", () => {
+    it("for a script file glued to its flag", async () => {
+      expect(await spansOf("sed -fs.sed f.txt")).toEqual([
+        { token: "s.sed", spanned: null },
+        { token: "f.txt", spanned: "f.txt" },
+      ]);
+    });
+
+    it("for an option's embedded value", async () => {
+      expect(await spansOf("tool --out=a/b")).toEqual([
+        { token: "--out=a/b", spanned: "--out=a/b" },
+        { token: "a/b", spanned: null },
+      ]);
+    });
+  });
+});
+
+describe("a declared command's operands", () => {
+  const declared = foldDeclaredCommandEffects(
+    NO_DECLARED_COMMAND_EFFECTS,
+    { officecli: { effects: [] }, node: { effects: [] } },
+    "global",
+  );
+
+  /** Each token with its role and effect, collected under `declared`. */
+  async function rolesOf(command: string) {
+    const parser = await getParser();
+    const tree = parser.parse(command);
+    if (!tree) throw new Error("parse returned null");
+    try {
+      return collectPathCandidateTokens(tree.rootNode, words, declared).map(
+        ({ token, role, effect }) => ({ token, role, effect }),
+      );
+    } finally {
+      tree.delete();
+    }
+  }
+
+  const INERT = { effect: "unproven", source: "declared-global" } as const;
+
+  it("stamps every operand of an effects: [] command inert", async () => {
+    expect(await rolesOf("officecli set --out=a/b ~/a")).toEqual([
+      { token: "set", role: "inert-operand", effect: INERT },
+      { token: "--out=a/b", role: "inert-operand", effect: INERT },
+      { token: "~/a", role: "inert-operand", effect: INERT },
+      { token: "a/b", role: "inert-operand", effect: INERT },
+    ]);
+  });
+
+  it("stamps a pattern-first command's operands inert", async () => {
+    expect(await rolesOf("node build.js ~/a")).toEqual([
+      { token: "build.js", role: "inert-operand", effect: INERT },
+      { token: "~/a", role: "inert-operand", effect: INERT },
+    ]);
+  });
+
+  it("leaves a nested command its own role", async () => {
+    expect(await rolesOf("officecli x $(cat ~/a)")).toEqual([
+      { token: "x", role: "inert-operand", effect: INERT },
+      {
+        token: "~/a",
+        role: "operand",
+        effect: { effect: "read", source: "core" },
+      },
+    ]);
+  });
+
+  it("leaves a redirect's target its own role", async () => {
+    expect(await rolesOf("officecli x > out.txt")).toEqual([
+      { token: "x", role: "inert-operand", effect: INERT },
+      {
+        token: "out.txt",
+        role: "redirect-destination",
+        effect: { effect: "write", source: "syntax" },
+      },
     ]);
   });
 });

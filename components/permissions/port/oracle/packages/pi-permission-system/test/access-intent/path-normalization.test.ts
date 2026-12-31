@@ -12,9 +12,11 @@ vi.mock("node:os", () => {
 
 // Mock node:fs so realpathSync (used by canonicalizePath) is controllable.
 // Default implementation is identity — existing lexical tests are unaffected.
-const realpathSync = vi.hoisted(() =>
-  vi.fn<(path: string) => string>((p) => p),
-);
+const realpathSync = vi.hoisted(() => {
+  const fn = vi.fn<(path: string) => string>((p) => p);
+  // `native` is the same spy, so the POSIX canonicalizer is controlled too.
+  return Object.assign(fn, { native: fn });
+});
 vi.mock("node:fs", () => ({
   realpathSync,
   default: { realpathSync },
@@ -234,6 +236,26 @@ describe("getPathPolicyValues", () => {
         posixPathFlavor,
       ),
     ).toEqual(["/projects/my-app/nested/foo.txt", "nested/foo.txt", "foo.txt"]);
+  });
+
+  describe("a typed path with a `..` segment", () => {
+    test.each([
+      ["/tmp/../etc/passwd", ["/etc/passwd"]],
+      ["src/../secrets/x", ["/projects/my-app/secrets/x", "secrets/x"]],
+      ["../other/a/../b", ["/projects/other/b", "../other/b"]],
+    ])("offers %s only with the segment resolved", (typed, expected) => {
+      expect(getPathPolicyValues(typed, { cwd }, posixPathFlavor)).toEqual(
+        expected,
+      );
+    });
+  });
+
+  test("keeps a ./ spelling as typed", () => {
+    expect(getPathPolicyValues("./x", { cwd }, posixPathFlavor)).toEqual([
+      "/projects/my-app/x",
+      "x",
+      "./x",
+    ]);
   });
 
   test("preserves the surface catch-all", () => {

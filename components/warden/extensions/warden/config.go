@@ -1,7 +1,9 @@
 package warden
 
+import "encoding/json"
+
 // Config mirrors the parts of pi-warden's WardenConfig (src/config.ts) this port carries:
-// the action, stuck and done guards and the steer settings. Defaults are defaultConfig().
+// the action, stuck and done guards. Defaults are defaultConfig().
 
 // Threshold is a warn/confirm pair.
 type Threshold struct {
@@ -9,10 +11,10 @@ type Threshold struct {
 	Confirm float64 `json:"confirm"`
 }
 
-// OffTaskThreshold: warn, and steer the agent back to the request.
+// OffTaskThreshold: warn, and report off-task judgments on the status line and in the trace. The old
+// `steer`/`confirm` names are removed and ignored (one config warning each).
 type OffTaskThreshold struct {
-	Warn  float64 `json:"warn"`
-	Steer float64 `json:"steer"`
+	Warn float64 `json:"warn"`
 }
 
 // CommandRule is a user-declared command rule (user file only).
@@ -25,30 +27,53 @@ type CommandRule struct {
 	CaseSensitive bool   `json:"caseSensitive,omitempty"`
 }
 
-// ShouldProceed: low P(should_proceed) is trace-only unless Steer is set; never holds.
+// AskConfig is the ask gate: whether a call goes to the judge at all. On by default; a call the gate
+// leaves unasked is decided by the offline pattern pass and the floor alone.
+type AskConfig struct {
+	Enabled bool `json:"enabled"`
+}
+
+// ShouldProceed: low P(should_proceed) is reported on the status line and in the trace; it never holds
+// a call. `hold` is its deprecated pre-1.0 name and is still read.
 type ShouldProceed struct {
 	Threshold float64 `json:"threshold"`
-	Steer     bool    `json:"steer"`
+}
+
+// UnmarshalJSON accepts `threshold` and the legacy `hold` name.
+func (s *ShouldProceed) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Threshold *float64 `json:"threshold"`
+		Hold      *float64 `json:"hold"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	if raw.Threshold != nil {
+		s.Threshold = *raw.Threshold
+	} else if raw.Hold != nil {
+		s.Threshold = *raw.Hold
+	}
+	return nil
 }
 
 // ActionConfig is the action guard's configuration.
 type ActionConfig struct {
-	Enabled         bool             `json:"enabled"`
-	Tools           []string         `json:"tools"`
-	FailOpen        bool             `json:"failOpen"`
-	TimeoutMs       int              `json:"timeoutMs"`
-	Irreversible    Threshold        `json:"irreversible"`
-	OffTask         OffTaskThreshold `json:"offTask"`
-	IntentMismatch  float64          `json:"intentMismatch"`
-	VisibleMismatch float64          `json:"visibleMismatch"`
-	// IntentTraceOnly: "all" (default), "invisible" or "none".
-	IntentTraceOnly     string        `json:"intentTraceOnly"`
-	ShouldProceed       ShouldProceed `json:"shouldProceed"`
-	CommandRules        []CommandRule `json:"commandRules"`
-	CommandDenyRules    []CommandRule `json:"commandDenyRules"`
-	ExemptRules         []string      `json:"exemptRules"`
-	EscalationThreshold float64       `json:"escalationThreshold"`
-	// Floor: "evidence" (default) or "level".
+	Enabled             bool             `json:"enabled"`
+	Tools               []string         `json:"tools"`
+	FailOpen            bool             `json:"failOpen"`
+	Ask                 AskConfig        `json:"ask"`
+	TraceSample         float64          `json:"traceSample"`
+	TimeoutMs           int              `json:"timeoutMs"`
+	Irreversible        Threshold        `json:"irreversible"`
+	OffTask             OffTaskThreshold `json:"offTask"`
+	IntentMismatch      float64          `json:"intentMismatch"`
+	VisibleMismatch     float64          `json:"visibleMismatch"`
+	ShouldProceed       ShouldProceed    `json:"shouldProceed"`
+	CommandRules        []CommandRule    `json:"commandRules"`
+	CommandDenyRules    []CommandRule    `json:"commandDenyRules"`
+	ExemptRules         []string         `json:"exemptRules"`
+	EscalationThreshold float64          `json:"escalationThreshold"`
+	// Floor: "evidence" (default) or "level". User file only.
 	Floor string `json:"floor"`
 }
 
@@ -66,6 +91,12 @@ type StuckConfig struct {
 	Evidence  bool `json:"evidence"`
 	DiffLimit int  `json:"diffLimit"`
 	TailLimit int  `json:"tailLimit"`
+	// EditRevert detects exact A -> B -> A file reverts within the run without calling the judge.
+	EditRevert bool `json:"editRevert"`
+	// FileThrashThreshold is the number of unverified edits to a single file before thrash detection fires; 0 disables it.
+	FileThrashThreshold int `json:"fileThrashThreshold"`
+	// LongCycleThreshold is the number of identical failure recurrences across a run before cycle detection fires; 0 disables it.
+	LongCycleThreshold int `json:"longCycleThreshold"`
 }
 
 // VisualTools are the tool calls that show the rendered UI (matched case-insensitively).
@@ -101,10 +132,11 @@ type Config struct {
 	Action      ActionConfig `json:"action"`
 	Stuck       StuckConfig  `json:"stuck"`
 	Done        DoneConfig   `json:"done"`
-	// SteerVisible shows steers in the transcript; Notices notify the user of each finding.
-	SteerVisible bool `json:"steerVisible"`
-	Notices      bool `json:"notices"`
-	SteerBudget  int  `json:"steerBudget"`
+	// Notices notifies the user of each finding (a toast in a UI; a status message headless).
+	Notices bool `json:"notices"`
+	// Warnings are config values that were not applied as written, one message each; shown once per session and
+	// in /warden status. They are never written back to the config file.
+	Warnings []string `json:"-"`
 }
 
 // DefaultUIFiles: files whose change shows on screen (`{a,b}` alternatives, `!` excludes).
@@ -127,8 +159,7 @@ func DefaultVisualTools() VisualTools {
 var CommandTools = []string{"bash", "powershell", "ctx_execute", "ctx_batch_execute", "ctx_execute_file"}
 
 // DefaultConfig returns pi-warden's defaults for the carried sections (config.ts defaultConfig),
-// except: Enabled is false (the port is opt-in), steers and notices are shown (SteerVisible,
-// Notices), and stuck evidence is off.
+// except: Enabled is false (the port is opt-in), notices are on, and stuck evidence is off.
 func DefaultConfig() Config {
 	return Config{
 		Enabled:     false,
@@ -140,20 +171,23 @@ func DefaultConfig() Config {
 			Enabled:             true,
 			Tools:               append(append([]string{}, CommandTools...), "write", "edit"),
 			FailOpen:            true,
+			Ask:                 AskConfig{Enabled: true},
+			TraceSample:         0,
 			TimeoutMs:           5000,
 			Irreversible:        Threshold{Warn: 0.5, Confirm: 0.9},
-			OffTask:             OffTaskThreshold{Warn: 0.6, Steer: 0.85},
+			OffTask:             OffTaskThreshold{Warn: 0.6},
 			IntentMismatch:      0.9,
 			VisibleMismatch:     0.8,
-			IntentTraceOnly:     "all",
-			ShouldProceed:       ShouldProceed{Threshold: 0.6, Steer: false},
+			ShouldProceed:       ShouldProceed{Threshold: 0.6},
 			EscalationThreshold: 0.85,
 			Floor:               "evidence",
 		},
-		Stuck:        StuckConfig{Enabled: true, Window: 12, MinFailures: 3, Cooldown: 3, SameStrategy: 0.7, ChurnThreshold: 5, Nudge: true, RepeatSteer: true, Evidence: false, DiffLimit: 3000, TailLimit: 1000},
-		Done:         DoneConfig{Enabled: true, ClaimsDone: 0.7, Nudge: true, UIProof: true, UIFiles: append([]string{}, DefaultUIFiles...), VisualTools: DefaultVisualTools()},
-		SteerVisible: true,
-		Notices:      true,
-		SteerBudget:  3,
+		Stuck: StuckConfig{
+			Enabled: true, Window: 12, MinFailures: 3, Cooldown: 3, SameStrategy: 0.7, ChurnThreshold: 5,
+			Nudge: true, RepeatSteer: true, Evidence: false, DiffLimit: 3000, TailLimit: 1000,
+			EditRevert: true, FileThrashThreshold: 6, LongCycleThreshold: 4,
+		},
+		Done:    DoneConfig{Enabled: true, ClaimsDone: 0.7, Nudge: true, UIProof: true, UIFiles: append([]string{}, DefaultUIFiles...), VisualTools: DefaultVisualTools()},
+		Notices: true,
 	}
 }

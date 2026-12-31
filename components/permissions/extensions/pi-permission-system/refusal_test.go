@@ -12,7 +12,7 @@ import (
 
 func TestRefusalText(t *testing.T) {
 	eq(t, refusal("the approval dialog"), "@pi-in-go/pigpen-permissions (Go port) does not support the approval dialog yet. "+
-		"Install the original extension, npm:@gotgenes/pi-permission-system@39.0.3, which runs unchanged in PiG.", "text")
+		"Install the original extension, npm:@gotgenes/pi-permission-system@58.1.3, which runs unchanged in PiG.", "text")
 }
 
 // identity is testdata/identity.json: the Package name and the pinned original, copied from the files that declare them. The
@@ -97,8 +97,8 @@ func TestEveryRefusalIsExact(t *testing.T) {
 // and the ask carries no session option (the original's skill-read gate holds no SessionApproval).
 func TestSkillReadIsAnAsk(t *testing.T) {
 	p := policyOf(t, `{"permission":{"*":"ask"}}`)
-	entries := p.visibleSkillEntries("<available_skills><skill><name>demo</name><description>d</description><location>/s/demo/SKILL.md</location></skill></available_skills>", "/cwd")
-	got := skillRead("read", map[string]any{"path": "/s/demo/SKILL.md"}, entries, "/cwd")
+	entries := listedSkillEntries("<available_skills><skill><name>demo</name><description>d</description><location>/s/demo/SKILL.md</location></skill></available_skills>")
+	got := skillRead(p, "read", map[string]any{"path": "/s/demo/SKILL.md"}, entries, "/cwd", nil)
 	eq(t, got.Block, false, "an ask does not block by itself")
 	eq(t, got.Ask != nil && got.Ask.Surface == "skill" && got.Ask.Value == "demo" && got.Ask.Tool == "read", true, "the skill asks")
 	eq(t, got.Ask.Session.Surface, "", "no session option")

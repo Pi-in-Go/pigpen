@@ -1,4 +1,3 @@
-import type { SkillPromptEntry } from "#src/exposure/skill-prompt-sanitizer";
 import type { PromptPayload } from "./prompt-payload";
 import { localRequester } from "./prompt-payload";
 
@@ -13,15 +12,15 @@ export function buildSkillAskPayload(
 /**
  * A read that reaches a skill through one of its files.
  *
- * The skill is the decision-relevant value — it is what the policy names — and
- * the path is the evidence for why this read counts as reaching it.
+ * Constraint: the skill is the decision-relevant value — it is what the policy
+ * names — and the path is the evidence for why this read counts as reaching it.
  */
 export function buildSkillPathAskPayload(
-  skill: SkillPromptEntry,
+  skillName: string,
   readPath: string,
   agentName: string | null,
 ): PromptPayload {
-  return skillPayload("skill_read", skill.name, agentName, [
+  return skillPayload("skill_read", skillName, agentName, [
     { label: "read path", text: readPath, detail: null },
   ]);
 }
@@ -42,7 +41,9 @@ function skillPayload(
       value: skillName,
       matchedPattern: null,
       commandContext: null,
+      matchedSpelling: null,
       executedUnit: null,
+      decidingPath: null,
     },
     evidence,
     annotations: [],

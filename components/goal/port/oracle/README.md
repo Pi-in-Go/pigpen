@@ -6,7 +6,7 @@
   <a href="https://pi.dev/packages?type=extension" target="_blank" rel="noopener noreferrer">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/badge-dark.svg">
-      <img src="assets/badge-light.svg" alt="TOP 0.2% of Pi coding agent extensions: #6 of 3,177 by downloads · Oct 2, 2026 (best recorded rank)" width="480">
+      <img src="assets/badge-light.svg" alt="TOP 0.2% of Pi coding agent extensions: #5 of 3,477 by downloads · Oct 27, 2026 (best recorded rank)" width="480">
     </picture>
   </a>
 </div>
@@ -102,7 +102,7 @@ A project can have several open goals, with one focused goal per session. Switch
 | `/goal-unfocus` | Leave the current goal open without focusing on it. |
 | `/goal-tweak <change>` | Revise the current goal with the agent. |
 | `/goal-pause` | Pause work on the focused goal. |
-| `/goal-resume` | Resume a paused or blocked goal. |
+| `/goal-resume [text]` | Resume a paused or blocked goal. Any text is sent to the agent. |
 | `/goal-clear` | Archive the focused goal after confirmation. |
 | `/goal-cancel` | Cancel an unconfirmed draft. |
 | `/goal-settings` | Configure goal behaviour and the auditor. |
@@ -118,12 +118,63 @@ Open `/goal-settings` to change these options. You can save defaults for all pro
 | Explicit execution contracts (`strictExecutionContract`) | Opt-in ready/wait protocol with one missing-decision repair, then pause. Defaults to `false`: successful executions continue automatically. |
 | Autonomous run allowance (`maxAutonomousRuns`) | Positive whole number of extension-started runs per creation or `/goal-resume` period. **Unset means unlimited; zero disables automatic continuation.** Settings edits change the limit without resetting usage. |
 | Autonomous runs line (`showAutonomousRuns`) | Controls the `Autonomous runs: N/limit` line that appears for a finite allowance. Defaults to `true`. |
+| Idle turns (`maxIdleTurns`) | Pause after this many automatic turns in a row with no tool call. Defaults to `4`; `0` turns it off. |
 | Task tracking (`disableTasks`) | Turn task lists on or off. Set to `true` to disable them. |
 | Subtask depth (`subtaskDepth`) | Limit how many levels of subtasks the agent can create. |
 | Completion requirements (`disableContracts`) | Turn explicit goal and task completion requirements on or off. Set to `true` to disable them. |
 | Unfocused reminder (`hideUnfocusedPrompt`) | When a session has no focused goal but open goals exist in the selected pool, the agent receives a `[PI GOAL UNFOCUSED]` reminder on every request. Set to `true` to stop that reminder. Defaults to `false`. This is independent of `hideUnfocusedBanner`, which hides only the unfocused widget and status hint. Neither setting selects or resumes a goal; the separate `autoSelectSingleGoal` setting still applies. |
 | Auditor disabled | Turn off independent completion review. |
 | Auditor provider, model, and thinking level | Choose which model reviews completed work and its reasoning effort. |
+
+## Examples of extensibility
+
+Small JavaScript modules and settings that change how pi-goal-x looks and reacts. Nothing is on by default, and none of it adds a command or changes the request, so the prompt cache is unaffected. Copy a file from [docs/examples](docs/examples/README.md) to `~/.pi/agent/` and point the global `module` setting at it. [Customising](docs/customising.md) has the full list.
+
+### Goal progress in your tmux status bar
+
+![pi running a goal, with the tmux status bar showing "goal: running 2/5"](assets/examples/tmux-status.png)
+
+```json
+{ "module": "~/.pi/agent/tmux-status.mjs" }
+```
+
+```text
+# ~/.tmux.conf
+set -g status-right '#(cat ~/.pi/agent/goal-status.txt)'
+```
+
+[tmux-status.mjs](docs/examples/tmux-status.mjs) writes one line to a file each time a task completes, and empties it when the goal ends.
+
+### A Slack message when a goal finishes or stops
+
+```json
+{ "module": "~/.pi/agent/slack-notify.mjs" }
+```
+
+Set `SLACK_WEBHOOK_URL` in your shell. [slack-notify.mjs](docs/examples/slack-notify.mjs) posts on completion, pause and block.
+
+### A one-line dashboard
+
+![pi with the one-line dashboard "running 2/4 ▸ Implement unique_slug function with tests" above the editor](assets/examples/minimal-dashboard.png)
+
+```json
+{ "module": "~/.pi/agent/minimal-dashboard.mjs" }
+```
+
+[minimal-dashboard.mjs](docs/examples/minimal-dashboard.mjs) replaces the compact dashboard with one line and keeps the full one when you expand it.
+
+### A gate before the auditor, and a cost log
+
+[verify-gate.mjs](docs/examples/verify-gate.mjs) rejects a completion while your `verify` commands fail, and approves it without a model audit when your own checks file says `pass`. [cost-log.mjs](docs/examples/cost-log.mjs) appends the tokens and minutes of every finished goal to a CSV.
+
+```json
+{
+  "verify": ["npm test", "npm run lint"],
+  "module": ["~/.pi/agent/verify-gate.mjs", "~/.pi/agent/cost-log.mjs"]
+}
+```
+
+More modules and whole setups (overnight runs, CI, task templates) are in [docs/examples](docs/examples/README.md) and [real-world-setups.md](docs/examples/real-world-setups.md).
 
 ## License
 

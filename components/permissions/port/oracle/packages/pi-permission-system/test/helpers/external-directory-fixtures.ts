@@ -20,6 +20,7 @@ import type { PermissionCheckResult, PermissionState } from "#src/types";
 import {
   DECIDED_BY_ABSENT_AUTHORITY,
   DECIDED_BY_HUMAN,
+  NO_UNRESTRICTED_GRANT,
 } from "./decision-fixtures";
 
 import {
@@ -186,7 +187,7 @@ export function makeExtDirDedupCheck(
               state: "allow",
               toolName: surface,
               source: "session",
-              origin: "session",
+              origin: { layer: "session", grantedBy: "prompt" },
               matchedPattern: match.pattern,
             };
           }
@@ -195,7 +196,7 @@ export function makeExtDirDedupCheck(
           state: "ask",
           toolName: surface,
           source: "special",
-          origin: "global",
+          origin: { layer: "config", scope: "global", file: "/global.json" },
         };
       }
 
@@ -203,7 +204,7 @@ export function makeExtDirDedupCheck(
         state: "allow",
         toolName: surface,
         source: "tool",
-        origin: "builtin",
+        origin: { layer: "default" },
       };
     },
   );
@@ -242,7 +243,7 @@ export function makeDedupWiring(prompter?: AskEscalator) {
     sessionRules,
     resolvedPrompter,
     reporter,
-    () => false,
+    NO_UNRESTRICTED_GRANT,
   );
   const handler = new PermissionGateHandler(
     session,

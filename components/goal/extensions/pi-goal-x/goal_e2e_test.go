@@ -64,7 +64,7 @@ func runSchedulerSDK(t *testing.T, mode string) schedSDKResult {
 		same(t, h.status(), "paused", "status")
 		same(t, agent.WorkRequests, 5, "host execution plus four declaration-free continuations")
 		same(t, h.used(), 4.0, "used")
-		reMatch(t, str(h.Probe.Goal()["pauseReason"]), `allowance exhausted`, "pause reason")
+		reMatch(t, str(h.Probe.Goal()["pauseReason"]), `no tool call in 4 automatic turns`, "pause reason")
 		return schedSDKResult{requests: agent.Requests(), used: h.used()}
 	}
 	same(t, h.sch()["phase"], "waiting", "phase")

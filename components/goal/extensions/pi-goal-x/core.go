@@ -3,6 +3,7 @@ package pi_goal_x
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"sort"
 	"strings"
@@ -75,6 +76,12 @@ type core struct {
 	scheduler     *goalScheduler
 	auditMessages *goalAuditMessages
 	accounting    *goalAccounting
+	cacheStats    *goalCacheStats
+	requestTrace  *goalRequestTrace
+	// verifyAbort cancels a running verify command (Escape); nil when none runs.
+	verifyAbort context.CancelFunc
+	// outbound delivers ledger events to the bus, hooks and sinks; installed at session_start.
+	outbound *goalOutbound
 
 	// draft is the active guided draft (goal-drafting.ts activeDrafts.get(core)).
 	draft *activeGoalDraft
@@ -126,6 +133,8 @@ func newGoalCore(h host, deps goalDeps) *core {
 	c.runtime.afterFunc = c.after
 	c.accounting = &goalAccounting{}
 	c.auditMessages = &goalAuditMessages{}
+	c.cacheStats = &goalCacheStats{}
+	c.requestTrace = newGoalRequestTrace()
 	c.scheduler = newGoalSchedulerFor(c)
 	return c
 }
@@ -385,6 +394,16 @@ func (c *core) stopAuditAnimation() {
 	}
 }
 
+// cancelVerifyCommand cancels a running verify command; true when there was one (Escape keeps the goal active).
+func (c *core) cancelVerifyCommand() bool {
+	if c.verifyAbort == nil {
+		return false
+	}
+	c.verifyAbort()
+	c.verifyAbort = nil
+	return true
+}
+
 func (c *core) abortAudit() {
 	if c.auditAbortController == nil || c.auditProgress == nil {
 		return
@@ -517,8 +536,9 @@ func (c *core) removeFocusedGoal(reason string) {
 
 func (c *core) beginAccounting() {
 	g := c.state()
-	if c.scheduler.isWaiting() || g == nil || gstr(g, "status") != "active" {
-		c.clearActiveAccounting()
+	runningElsewhere := c.runningGoalID != nil && (g == nil || *c.runningGoalID != gstr(g, "id"))
+	if c.scheduler.isDenied() || runningElsewhere || c.scheduler.isWaiting() || g == nil || gstr(g, "status") != "active" {
+		c.accounting.reset()
 		return
 	}
 	c.accounting.begin(new(gstr(g, "id")))
@@ -536,14 +556,33 @@ func (c *core) goalForDisplay() *jsObject {
 
 // accountProgress charges the interval since the last charge to the focused goal (completedTurnTokens: the finished turn's tokens).
 func (c *core) accountProgress(completedTurnTokens float64) {
-	g := c.state()
-	// Skip disk reconciliation for complete goals: they are pending archival at turn_end.
-	if g != nil && g.has("activePath") && truthy(g.vals["activePath"]) && gstr(g, "status") != "complete" && !c.reconcileFocusedGoalFromDisk(true) {
+	focused := c.state()
+	runningElsewhere := c.runningGoalID != nil && (focused == nil || *c.runningGoalID != gstr(focused, "id"))
+	if c.scheduler.isDenied() || runningElsewhere {
+		c.accounting.clear()
 		return
 	}
-	g = c.state()
+	// Skip disk reconciliation for complete goals: they are pending archival at turn_end.
+	if focused != nil && focused.has("activePath") && truthy(focused.vals["activePath"]) && gstr(focused, "status") != "complete" && !c.reconcileFocusedGoalFromDisk(true) {
+		return
+	}
+	g := c.state()
 	if g == nil || gstr(g, "status") != "active" || !c.accounting.isActiveFor(gstr(g, "id")) {
-		c.beginAccounting()
+		// The turn that completed, paused or blocked the goal still spent its tokens (the time was already billed).
+		late := completedTurnTokens
+		if late < 0 {
+			late = 0
+		}
+		late = math.Trunc(late)
+		if g != nil && late > 0 && c.accounting.takeStopped(gstr(g, "id")) {
+			c.addGoalUsage(g, late, 0, gstr(g, "status") != "complete")
+			return
+		}
+		if g != nil && gstr(g, "status") != "active" {
+			c.accounting.clear()
+		} else {
+			c.beginAccounting()
+		}
 		return
 	}
 	// Serialized idempotent charge: never double-charges the same interval.
@@ -551,14 +590,36 @@ func (c *core) accountProgress(completedTurnTokens float64) {
 	if ch.tokens == 0 && ch.seconds == 0 {
 		return
 	}
+	c.addGoalUsage(g, ch.tokens, ch.seconds, true)
+}
+
+// chargeGoalTokens bills tokens spent outside the main turns, such as an audit or an Oracle consultation.
+func (c *core) chargeGoalTokens(tokens float64) {
+	if tokens <= 0 {
+		return
+	}
+	g := c.state()
+	if g == nil {
+		return
+	}
+	c.addGoalUsage(g, math.Trunc(tokens), 0, true)
+}
+
+// addGoalUsage adds tokens/seconds to the focused goal, saves it and runs the budget warnings and limit transition.
+func (c *core) addGoalUsage(g *jsObject, tokens, seconds float64, save bool) {
+	if g == nil {
+		return
+	}
 	next := cloneGoal(g)
 	usage := goalUsageCopy(next)
-	usage.set("tokensUsed", gnum(usage, "tokensUsed")+ch.tokens)
-	usage.set("activeSeconds", gnum(usage, "activeSeconds")+ch.seconds)
+	usage.set("tokensUsed", gnum(usage, "tokensUsed")+tokens)
+	usage.set("activeSeconds", gnum(usage, "activeSeconds")+seconds)
 	next.set("usage", usage)
 	next.set("updatedAt", nowIso())
 	c.setStateGoal(next)
-	c.persist()
+	if save {
+		c.persist()
+	}
 
 	// One warning per accounting update, even when several thresholds are crossed.
 	budgetGoal := c.state()
@@ -603,7 +664,7 @@ func (c *core) accountProgress(completedTurnTokens float64) {
 			if err == nil && transition.ok {
 				c.runtime.armPostBudgetReminder()
 				c.runtime.clearContinuationState(true)
-				c.accounting.clear()
+				c.accounting.reset()
 				c.updateUI()
 			}
 		}

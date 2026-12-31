@@ -27,6 +27,7 @@ func (w coreWidgetCore) setAuditProgress(p *auditorWidgetProgress) { w.c.auditPr
 func (w coreWidgetCore) auditProgressNow() *auditorWidgetProgress  { return w.c.auditProgress }
 func (w coreWidgetCore) goalModalDepth() int                       { return w.c.goalModalDepth }
 func (w coreWidgetCore) auditProgress() *auditorWidgetProgress     { return w.c.auditProgress }
+func (w coreWidgetCore) cancelVerifyCommand() bool                 { return w.c.cancelVerifyCommand() }
 func (w coreWidgetCore) pauseActiveGoal(goalDialogContext)         { w.c.pauseActiveGoal() }
 func (w coreWidgetCore) abortAudit(goalDialogContext)              { w.c.abortAudit() }
 func (w coreWidgetCore) isDashboardExpanded() bool                 { return w.c.isDashboardExpanded() }

@@ -1,48 +1,34 @@
-/** Lifecycle-specific tool profiles preserve host tools and executor guards. */
+/** The goal tool list is fixed: only disableTasks changes it, and host tools are never touched. */
 
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { describe, it, before } from "node:test";
+import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
-import piGoalExtension from "../extensions/goal.ts";
 import {
 	createGoal,
 	goalFocusDetails,
-	type GoalRecord,
 	type GoalStateEntry,
 } from "../extensions/goal-record.ts";
 import { writeActiveGoalFile } from "../extensions/storage/goal-files.ts";
-import type { ToolDefinition, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { createExtensionHarness } from "./support/extension-harness.ts";
+import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { removeDir, tempDir } from "./support/fs.ts";
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
-function createMockCtx(cwd: string, sessionEntries: unknown[]): ExtensionContext {
-	return {
-		cwd,
-		hasUI: false,
-		sessionManager: {
-			getBranch: () => sessionEntries,
-			getCwd: () => cwd,
-			getSessionId: () => "test-session",
-			getRoot: () => cwd,
-			append: () => {},
-			appendModelChange: () => {},
-			appendThinkingLevelChange: () => {},
-			appendCompetingWriteCheck: () => {},
-			buildSessionContext: () => ({ messages: [], sessionId: "test", model: null, thinkingLevel: "medium" }),
-		},
-		getSystemPrompt: () => "",
-		isIdle: () => true,
-		hasPendingMessages: () => false,
-		abort: () => {},
-	} as unknown as ExtensionContext;
+// One extension is loaded for the whole file; each test supplies its own session context.
+const host = createExtensionHarness({ cwd: process.cwd(), systemPrompt: "" });
+const registeredTools = [...host.tools.values()] as ToolDefinition[];
+const lifecycleHandlers = host.handlers;
+
+/** Sets the host's active tool set, which the extension must leave alone. */
+function seedHostTools(names: readonly string[]): void {
+	host.pi.setActiveTools([...names]);
 }
 
 function testFixture() {
-	const cwd = mkdtempSync(path.join(tmpdir(), "goal-tool-vis-"));
+	const cwd = tempDir("goal-tool-vis-");
 	mkdirSync(path.join(cwd, ".pi", "goals", "archived"), { recursive: true });
 
 	const goal = createGoal({
@@ -60,17 +46,18 @@ function testFixture() {
 		{ type: "custom", customType: "pi-goal-state", data: stateEntry },
 	];
 
-	const mockCtx = createMockCtx(cwd, sessionEntries);
-	const cleanup = () => { try { rmSync(cwd, { recursive: true, force: true }); } catch {} };
+	const mockCtx = host.createContext({ cwd, sessionEntries });
+	const cleanup = () => { removeDir(cwd); };
 
 	return { cwd, goal: written, mockCtx, cleanup };
 }
 
-// Fixed profiles (Stage 2). Lifecycle state never changes these.
+// The two possible lists. Goal status, focus and drafting never change them.
 const FIVE_GOAL_TOOLS = ["create_goal", "get_goal", "update_goal", "set_goal_tasks", "update_goal_task"];
-const CORE_GOAL_TOOLS = ["create_goal", "get_goal", "update_goal"];
-const BASE = ["create_goal", "get_goal"];
-const ACTIVE_NO_TASKS = [...CORE_GOAL_TOOLS, "set_goal_tasks"];
+const DRAFTING_TOOLS = ["goal_questionnaire", "propose_goal_draft"];
+const ALL_GOAL_TOOLS = [...FIVE_GOAL_TOOLS, ...DRAFTING_TOOLS];
+const WITH_TASKS = ALL_GOAL_TOOLS;
+const WITHOUT_TASKS = ["create_goal", "get_goal", "update_goal", ...DRAFTING_TOOLS];
 
 // Arbitrary host tool seeds: profile installation must never touch these.
 const HOST_SEED_A = ["read", "bash", "edit", "write"];
@@ -79,91 +66,66 @@ const HOST_SEED_B = ["read", "grep", "find", "ls", "fetch", "custom-ext-tool"];
 const REMOVED_TOOLS = [
 	"complete_goal", "pause_goal", "abort_goal", "propose_goal_tweak",
 	"step_complete", "propose_task_list", "complete_task", "skip_task",
+	"goal_question",
 ];
 
 // ── Test Suite ───────────────────────────────────────────────────────────────
 
-describe("Applicable tool profiles", () => {
-	const registeredTools: ToolDefinition[] = [];
-	const lifecycleHandlers = new Map<string, Function>();
-	let apiCalls: Array<{ type: string; data?: unknown }> = [];
-	let activeToolNames: string[] = [...HOST_SEED_A];
-
-	const mockPi = {
-		registerTool: (def: ToolDefinition) => { registeredTools.push(def); },
-		registerCommand: () => {},
-		on: (event: string, handler: Function) => { lifecycleHandlers.set(event, handler); },
-		appendEntry: (customType: string, data: unknown) => {
-			apiCalls.push({ type: "appendEntry", data: { customType, data } });
-		},
-		registerMessageRenderer: () => {},
-		sendMessage: () => {},
-		getActiveTools: () => [...activeToolNames],
-		setActiveTools: (names: string[]) => { activeToolNames = [...names]; },
-		hasUI: false,
-	};
-
-	before(() => {
-		piGoalExtension(mockPi as any);
-	});
-
+describe("Fixed goal tool list", () => {
 	function expectGoalProfile(expected: readonly string[]): void {
 		for (const tool of expected) {
-			assert.ok(activeToolNames.includes(tool),
-				`goal tool "${tool}" must be advertised. Active: ${JSON.stringify(activeToolNames)}`);
+			assert.ok(host.activeTools.includes(tool),
+				`goal tool "${tool}" must be advertised. Active: ${JSON.stringify(host.activeTools)}`);
 		}
 		for (const removed of REMOVED_TOOLS) {
-			assert.equal(activeToolNames.includes(removed), false,
-				`removed tool "${removed}" must never be advertised. Active: ${JSON.stringify(activeToolNames)}`);
+			assert.equal(host.activeTools.includes(removed), false,
+				`removed tool "${removed}" must never be advertised. Active: ${JSON.stringify(host.activeTools)}`);
 		}
 		// Exactly the expected goal tools: no extras, no missing.
-		const goalTools = activeToolNames.filter((t) => [...FIVE_GOAL_TOOLS, "goal_question", "goal_questionnaire", "propose_goal_draft", ...REMOVED_TOOLS].includes(t));
+		const goalTools = host.activeTools.filter((t) => [...ALL_GOAL_TOOLS, ...REMOVED_TOOLS].includes(t));
 		assert.equal(goalTools.length, expected.length,
 			`goal profile must be exactly [${expected.join(", ")}], got: ${JSON.stringify(goalTools)}`);
 	}
 
 	function expectHostUntouched(seed: readonly string[]): void {
-		const host = activeToolNames.filter((t) => !FIVE_GOAL_TOOLS.includes(t));
-		assert.deepEqual(host.sort(), [...seed].sort(),
-			`host tool selection must be untouched. Active: ${JSON.stringify(activeToolNames)}`);
+		const hostTools = host.activeTools.filter((t) => !ALL_GOAL_TOOLS.includes(t));
+		assert.deepEqual(hostTools.sort(), [...seed].sort(),
+			`host tool selection must be untouched. Active: ${JSON.stringify(host.activeTools)}`);
 	}
 
 	async function runSession(cwd: string, entries: unknown[]): Promise<void> {
 		const ss = lifecycleHandlers.get("session_start");
 		assert.ok(ss, "session_start handler must be registered");
-		await ss({ reason: "start" }, createMockCtx(cwd, entries));
+		await ss({ reason: "start" }, host.createContext({ cwd, sessionEntries: entries }));
 	}
 
 	// ── Fixed profile across every lifecycle state ─────────────────────────
-	it("active goal without tasks advertises four operations and host tools are untouched", async () => {
+	it("an active goal without tasks gets the full list and host tools are untouched", async () => {
 		const f = testFixture();
 		try {
-			activeToolNames = [...HOST_SEED_A];
-			apiCalls = [];
+			seedHostTools(HOST_SEED_A);
 			await runSession(f.cwd, f.mockCtx.sessionManager.getBranch() as unknown[]);
-			expectGoalProfile(ACTIVE_NO_TASKS);
+			expectGoalProfile(WITH_TASKS);
 			expectHostUntouched(HOST_SEED_A);
 		} finally {
 			f.cleanup();
 		}
 	});
 
-	it("no-focus session advertises creation and inspection", async () => {
-		const cwd = mkdtempSync(path.join(tmpdir(), "goal-tool-vis-nogoal-"));
+	it("a session with no focused goal gets the same list", async () => {
+		const cwd = tempDir("goal-tool-vis-nogoal-");
 		try {
 			mkdirSync(path.join(cwd, ".pi", "goals", "archived"), { recursive: true });
-			activeToolNames = [...HOST_SEED_A];
-			apiCalls = [];
+			seedHostTools(HOST_SEED_A);
 			await runSession(cwd, []);
-			// No goal: creation and inspection remain available.
-			expectGoalProfile(BASE);
+			expectGoalProfile(WITH_TASKS);
 			expectHostUntouched(HOST_SEED_A);
 		} finally {
-			try { rmSync(cwd, { recursive: true, force: true }); } catch {}
+			removeDir(cwd);
 		}
 	});
 
-	it("non-active states advertise only valid operations", async () => {
+	it("every goal status gets the same list", async () => {
 		for (const status of ["paused", "blocked", "budget_limited", "complete"] as const) {
 			const f = testFixture();
 			try {
@@ -182,10 +144,9 @@ describe("Applicable tool profiles", () => {
 					{ type: "custom", customType: "pi-goal-focus", data: goalFocusDetails(goal.id, "created") },
 					{ type: "custom", customType: "pi-goal-state", data: { version: 3, goal: { ...goal, activePath: written.activePath } } },
 				];
-				activeToolNames = [...HOST_SEED_A];
-				apiCalls = [];
+				seedHostTools(HOST_SEED_A);
 				await runSession(f.cwd, entries);
-				expectGoalProfile(status === "paused" ? ACTIVE_NO_TASKS : status === "budget_limited" ? CORE_GOAL_TOOLS : BASE);
+				expectGoalProfile(WITH_TASKS);
 				expectHostUntouched(HOST_SEED_A);
 			} finally {
 				f.cleanup();
@@ -193,9 +154,9 @@ describe("Applicable tool profiles", () => {
 		}
 	});
 
-	it("tasks disabled: task tools remain hidden across states", async () => {
+	it("with tasks disabled, every status gets the list without task tools", async () => {
 		for (const status of ["active", "paused", "complete"] as const) {
-			const cwd = mkdtempSync(path.join(tmpdir(), "goal-tool-vis-notasks-"));
+			const cwd = tempDir("goal-tool-vis-notasks-");
 			try {
 				mkdirSync(path.join(cwd, ".pi", "goals", "archived"), { recursive: true });
 				writeFileSync(path.join(cwd, ".pi", "pi-goal-x-settings.json"), JSON.stringify({ disableTasks: true }));
@@ -210,13 +171,12 @@ describe("Applicable tool profiles", () => {
 					{ type: "custom", customType: "pi-goal-focus", data: goalFocusDetails(goal.id, "created") },
 					{ type: "custom", customType: "pi-goal-state", data: { version: 3, goal: { ...goal, activePath: written.activePath } } },
 				];
-				activeToolNames = [...HOST_SEED_B];
-				apiCalls = [];
+				seedHostTools(HOST_SEED_B);
 				await runSession(cwd, entries);
-				expectGoalProfile(status === "complete" ? BASE : CORE_GOAL_TOOLS);
+				expectGoalProfile(WITHOUT_TASKS);
 				expectHostUntouched(HOST_SEED_B);
 			} finally {
-				try { rmSync(cwd, { recursive: true, force: true }); } catch {}
+				removeDir(cwd);
 			}
 		}
 	});
@@ -225,10 +185,9 @@ describe("Applicable tool profiles", () => {
 	it("turn_start / before_agent_start / turn_end cycles leave profile and host unchanged", async () => {
 		const f = testFixture();
 		try {
-			activeToolNames = [...HOST_SEED_B];
-			apiCalls = [];
+			seedHostTools(HOST_SEED_B);
 			await runSession(f.cwd, f.mockCtx.sessionManager.getBranch() as unknown[]);
-			expectGoalProfile(ACTIVE_NO_TASKS);
+			expectGoalProfile(WITH_TASKS);
 			expectHostUntouched(HOST_SEED_B);
 
 			const ts = lifecycleHandlers.get("turn_start")!;
@@ -240,7 +199,7 @@ describe("Applicable tool profiles", () => {
 				await ts({}, ctx);
 				await bas({ systemPrompt: "", prompt: `turn-${i}`, systemPromptOptions: {} }, ctx);
 				await te({ message: { role: "assistant", stopReason: "stop", usage: { input: 0, output: 0 } } }, ctx);
-				expectGoalProfile(ACTIVE_NO_TASKS);
+				expectGoalProfile(WITH_TASKS);
 				expectHostUntouched(HOST_SEED_B);
 			}
 		} finally {
@@ -248,21 +207,19 @@ describe("Applicable tool profiles", () => {
 		}
 	});
 
-	it("blocking removes mutation tools", async () => {
+	it("blocking a goal leaves the list unchanged", async () => {
 		const f = testFixture();
 		try {
-			activeToolNames = [...HOST_SEED_A];
-			apiCalls = [];
+			seedHostTools(HOST_SEED_A);
 			await runSession(f.cwd, f.mockCtx.sessionManager.getBranch() as unknown[]);
 			const bas = lifecycleHandlers.get("before_agent_start")!;
 			await bas({ systemPrompt: "", prompt: "start", systemPromptOptions: {} }, f.mockCtx);
 
-			// update_goal(blocked) transitions active -> blocked; only creation/inspection remain.
 			const update = registeredTools.find((t) => t.name === "update_goal");
 			assert.ok(update);
 			const result = await (update.execute as Function)("update-b", { status: "blocked", reason: "test blocker" }, new AbortController().signal, undefined, f.mockCtx);
 			assert.ok(result.terminate === true, "blocked terminates the turn");
-			expectGoalProfile(BASE);
+			expectGoalProfile(WITH_TASKS);
 			expectHostUntouched(HOST_SEED_A);
 		} finally {
 			f.cleanup();
@@ -287,8 +244,7 @@ describe("Applicable tool profiles", () => {
 				{ type: "custom", customType: "pi-goal-focus", data: goalFocusDetails(paused.id, "created") },
 				{ type: "custom", customType: "pi-goal-state", data: { version: 3, goal: { ...paused, activePath: written.activePath } } },
 			];
-			activeToolNames = [...HOST_SEED_A];
-			apiCalls = [];
+			seedHostTools(HOST_SEED_A);
 			await runSession(f.cwd, entries);
 
 			const update = registeredTools.find((t) => t.name === "update_goal");
@@ -297,8 +253,7 @@ describe("Applicable tool profiles", () => {
 			const text = result.content?.[0]?.text ?? "";
 			assert.ok(text.includes("applies only to an active goal"),
 				`blocked from paused must be a state-aware failure, got: ${text.slice(0, 100)}`);
-			// The paused profile retains outcome and task-planning tools after rejection.
-			expectGoalProfile(ACTIVE_NO_TASKS);
+			expectGoalProfile(WITH_TASKS);
 			expectHostUntouched(HOST_SEED_A);
 		} finally {
 			f.cleanup();
@@ -306,13 +261,13 @@ describe("Applicable tool profiles", () => {
 	});
 
 	// ── Registration invariants ────────────────────────────────────────────
-	it("execution and transient drafting tools are registered with execute handlers", () => {
+	it("execution and drafting tools are registered with execute handlers", () => {
 		for (const name of FIVE_GOAL_TOOLS) {
 			const tool = registeredTools.find((t) => t.name === name);
 			assert.ok(tool, `Tool "${name}" must be registered`);
 			assert.ok(typeof tool!.execute === "function", `Tool "${name}" must have an execute handler`);
 		}
-		for (const name of ["goal_question", "goal_questionnaire", "propose_goal_draft"]) {
+		for (const name of ["goal_questionnaire", "propose_goal_draft"]) {
 			const tool = registeredTools.find((t) => t.name === name);
 			assert.ok(tool, `Drafting tool "${name}" must be registered`);
 			assert.ok(typeof tool!.execute === "function", `Drafting tool "${name}" must have an execute handler`);
@@ -335,7 +290,7 @@ describe("Applicable tool profiles", () => {
 	});
 
 	// ── update_goal_task execution keeps the profile fixed ────────────────
-	it("update_goal_task executes and the five-tool profile stays fixed", async () => {
+	it("update_goal_task executes and the list stays fixed", async () => {
 		const f = testFixture();
 		try {
 			const now = new Date().toISOString();
@@ -361,8 +316,7 @@ describe("Applicable tool profiles", () => {
 				{ type: "custom", customType: "pi-goal-focus", data: goalFocusDetails(goalWithTasks.id, "created") },
 				{ type: "custom", customType: "pi-goal-state", data: { version: 3, goal: { ...goalWithTasks, activePath: written.activePath, taskList: goalData.taskList, updatedAt: now } } },
 			];
-			activeToolNames = [...HOST_SEED_A];
-			apiCalls = [];
+			seedHostTools(HOST_SEED_A);
 			await runSession(f.cwd, entries);
 			const bas = lifecycleHandlers.get("before_agent_start")!;
 			await bas({ systemPrompt: "", prompt: "start", systemPromptOptions: {} }, f.mockCtx);
@@ -382,7 +336,7 @@ describe("Applicable tool profiles", () => {
 				`update_goal_task should report t1 complete. Got: ${text1}`);
 
 			// After executing update_goal_task, the profile and host set are unchanged.
-			expectGoalProfile(FIVE_GOAL_TOOLS);
+			expectGoalProfile(WITH_TASKS);
 			expectHostUntouched(HOST_SEED_A);
 		} finally {
 			f.cleanup();
@@ -393,8 +347,7 @@ describe("Applicable tool profiles", () => {
 	it("arbitrary host tool sets survive session, turn, and tool events untouched", async () => {
 		const f = testFixture();
 		try {
-			activeToolNames = [...HOST_SEED_B];
-			apiCalls = [];
+			seedHostTools(HOST_SEED_B);
 			await runSession(f.cwd, f.mockCtx.sessionManager.getBranch() as unknown[]);
 			const ts = lifecycleHandlers.get("turn_start")!;
 			const bas = lifecycleHandlers.get("before_agent_start")!;
@@ -402,7 +355,7 @@ describe("Applicable tool profiles", () => {
 			await bas({ systemPrompt: "", prompt: "seed", systemPromptOptions: {} }, f.mockCtx);
 			const get = registeredTools.find((t) => t.name === "get_goal");
 			await (get!.execute as Function)("get-1", {}, new AbortController().signal, undefined, f.mockCtx);
-			expectGoalProfile(ACTIVE_NO_TASKS);
+			expectGoalProfile(WITH_TASKS);
 			expectHostUntouched(HOST_SEED_B);
 		} finally {
 			f.cleanup();

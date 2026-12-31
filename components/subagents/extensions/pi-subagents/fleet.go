@@ -42,12 +42,15 @@ const maxFleetRuns = 20
 
 // stepRecord is one child process: a single run's only step, or one step of a chain run.
 type stepRecord struct {
-	agent     string
-	task      string
-	thinking  string // the child's thinking level (the running glyph's tone in the fleet inspector)
-	state     runState
-	startedAt time.Time
-	endedAt   time.Time
+	agent        string
+	label        string // the launch label, shown in place of the agent name when set
+	task         string
+	thinking     string // the child's thinking level (the running glyph's tone in the fleet inspector)
+	tokens       tokenUsage
+	contextLimit int
+	state        runState
+	startedAt    time.Time
+	endedAt      time.Time
 	// lastActivity is when the child last produced output; zero when nothing was seen (the original's activity facts).
 	lastActivity time.Time
 	output       string // the answer it gave back (live while it runs), remembered for the transcript view
@@ -68,6 +71,8 @@ type runRecord struct {
 	id        string
 	mode      string // "single" or "chain"
 	name      string // the agent (single) or the chain's name
+	label     string // the launch label (top-level `label`), when set
+	async     bool   // launched detached by async:true (no foreground lifecycle event)
 	task      string
 	cwd       string
 	startedAt time.Time
@@ -210,7 +215,7 @@ func (f *fleetState) beginRun(mode, name, task, cwd string) *runRecord {
 // addStep registers the run's next child; the step index is the order of the calls. The step is complete when it is
 // appended (registry.mu makes it visible).
 func (r *runRecord) addStep(agent, task, thinking string) *stepRecord {
-	s := &stepRecord{agent: agent, task: task, thinking: thinking, state: stateQueued}
+	s := &stepRecord{agent: agent, task: task, thinking: thinking, label: r.label, state: stateQueued}
 	fleet.mu.Lock()
 	s.noticeKind = r.turnNotice
 	r.steps = append(r.steps, s)
@@ -225,6 +230,13 @@ func (r *runRecord) addStep(agent, task, thinking string) *stepRecord {
 func (r *runRecord) setTurnNotice(kind string) {
 	fleet.mu.Lock()
 	r.turnNotice = kind
+	fleet.mu.Unlock()
+}
+
+// setLabel records a launch's label (names its lifecycle description and status row).
+func (r *runRecord) setLabel(label string) {
+	fleet.mu.Lock()
+	r.label = label
 	fleet.mu.Unlock()
 }
 
@@ -449,7 +461,7 @@ func (f *fleetState) snapshot() []*runRecord {
 // copyLocked is a run's private copy (registry.mu held): the rendering fields only, no control state.
 func (r *runRecord) copyLocked() *runRecord {
 	c := &runRecord{
-		id: r.id, mode: r.mode, name: r.name, task: r.task, cwd: r.cwd,
+		id: r.id, mode: r.mode, name: r.name, label: r.label, async: r.async, task: r.task, cwd: r.cwd,
 		startedAt: r.startedAt, endedAt: r.endedAt, childReq: r.childReq,
 		sessionDir: r.sessionDir, sessionID: r.sessionID, resumedFrom: r.resumedFrom,
 	}
@@ -496,8 +508,14 @@ func (f *fleetState) active() []*runRecord {
 	return out
 }
 
-// changed pushes fresh widget rows after a run's transition.
+// changed pushes fresh widget rows after a run's transition and tells hosts the job view changed.
 func (f *fleetState) changed() {
+	f.wakeSink()
+	emitJobsChanged()
+}
+
+// wakeSink pushes fresh widget rows without emitting an event (session start's empty reset).
+func (f *fleetState) wakeSink() {
 	f.mu.Lock()
 	wake := f.wake
 	f.mu.Unlock()
@@ -576,7 +594,7 @@ func (f *fleetState) reset() {
 	f.mu.Lock()
 	f.runs, f.next = nil, 1
 	f.mu.Unlock()
-	f.changed()
+	f.wakeSink()
 }
 
 // stopAll ends every live run's child (the session is ending).
@@ -880,11 +898,11 @@ func stateWord(s runState) string {
 // the original's textual fallback, fleet-view.ts: inspectSubagentFleet) ----
 
 const (
-	fleetNoActive = `No active subagent fleet. Background runs that already finished are available through completion notifications or subagent({ action: "status", id: "..." }).`
+	fleetNoActive = `No active subagent fleet. Background runs that already finished are available through completion notifications or subagent_status({id:"..."}).`
 	fleetCommands = `Commands:
-  Refresh fleet: subagent({ action: "status", view: "fleet" })
-  Tail run transcript: subagent({ action: "status", id: "<run-id>", view: "transcript" })
-  Tail child transcript: subagent({ action: "status", id: "<run-id>", index: 0, view: "transcript" })`
+  Refresh fleet: subagent_status({view:"fleet"})
+  Tail run transcript: subagent_status({id:"<run-id>", view:"transcript"})
+  Tail child transcript: subagent_status({id:"<run-id>", view:"transcript", index:0})`
 	fleetForegroundTranscript = "transcript: live in the expanded foreground result; persisted session transcript appears after completion when sessions are enabled."
 )
 
@@ -944,7 +962,7 @@ func fleetForegroundEntry(r *runRecord, now time.Time) []string {
 	}
 	return []string{
 		fmt.Sprintf("- %s | running | %s%s%s", r.id, mode, current, activity),
-		fmt.Sprintf(`  status: subagent({ action: "status", id: "%s" })`, r.id),
+		fmt.Sprintf(`  status: %s`, formatToolCall("subagent_status", toolArg{"id", r.id})),
 		"  " + fleetForegroundTranscript,
 	}
 }
@@ -957,7 +975,7 @@ func fleetRecentEntry(r *runRecord, now time.Time) []string {
 	}
 	lines := []string{
 		fmt.Sprintf("- %s | %s | %s%s", r.id, r.state(), jobName(r), elapsed),
-		fmt.Sprintf(`  status: subagent({ action: "status", id: "%s" })`, r.id),
+		fmt.Sprintf(`  status: %s`, formatToolCall("subagent_status", toolArg{"id", r.id})),
 	}
 	for _, s := range r.steps {
 		if s.session != "" {
@@ -969,8 +987,87 @@ func fleetRecentEntry(r *runRecord, now time.Time) []string {
 
 // ---- the status action's text (async-status.ts: formatAsyncRunList; run-status.ts: the remembered blocks) ----
 
-// statusListText is `subagent({ action: "status" })`: the active runs, the original's list (heading included).
+// tokenUsageForStep reads a step's token accounting: the stored copy when a test/control set it, else the child's
+// session transcript. The context limit comes from the stored field or the host registry for the child's model.
+func tokenUsageForStep(s *stepRecord, limitFor func(string) int) (tokenUsage, int) {
+	transcript := readSessionTranscript(s.sessionPath())
+	usage := tokenUsage{Total: transcript.tokens, Window: transcript.window, WindowPeak: transcript.windowPeak, Known: transcript.tokensKnown, WindowKnown: transcript.windowKnown}
+	if s.tokens.Known || s.tokens.WindowKnown {
+		usage = s.tokens
+	}
+	limit := s.contextLimit
+	if limit == 0 && limitFor != nil && transcript.model != "" {
+		limit = limitFor(transcript.model)
+	}
+	return usage, limit
+}
+
+// formatCurrentContextUsage is the original's formatCurrentContextUsage: `ctx 84k/200k (42%)`, with the peak when it
+// was noticeably larger (a compaction since). Empty when the window or the limit is unknown.
+func formatCurrentContextUsage(usage tokenUsage, contextLimit int) string {
+	if !usage.WindowKnown || contextLimit <= 0 {
+		return ""
+	}
+	used := usage.Window
+	if used < 0 {
+		used = 0
+	}
+	peak := ""
+	if usage.WindowPeak > 0 && float64(usage.WindowPeak) > float64(used)*1.1 {
+		peak = ", peak " + formatTokens(int(usage.WindowPeak))
+	}
+	percent := int(jsRound(float64(used) / float64(contextLimit) * 100))
+	return fmt.Sprintf("ctx %s/%s (%d%%)%s", formatTokens(int(used)), formatTokens(contextLimit), percent, peak)
+}
+
+// stepUsageParts is the status line's context and token columns: `ctx 84k/200k (42%)` then `1.2M tok`.
+func stepUsageParts(s *stepRecord, limitFor func(string) int) []string {
+	usage, limit := tokenUsageForStep(s, limitFor)
+	var parts []string
+	if contextUsage := formatCurrentContextUsage(usage, limit); contextUsage != "" {
+		parts = append(parts, contextUsage)
+	}
+	if usage.Known && usage.Total > 0 {
+		parts = append(parts, formatTokens(int(usage.Total))+" tok")
+	}
+	return parts
+}
+
+// modelContextLimit resolves a child's model context window through the host's model registry (the original reads
+// availableModels' contextWindow at launch).
+func modelContextLimit(ctx sdk.Context, model string) int {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return 0
+	}
+	provider, id := "", model
+	if slash := strings.Index(model, "/"); slash > 0 {
+		provider, id = model[:slash], model[slash+1:]
+	}
+	if provider != "" {
+		if found, err := ctx.ModelRegistry().Find(provider, id); err == nil && found != nil {
+			switch value := found["contextWindow"].(type) {
+			case float64:
+				return int(value)
+			case int:
+				return value
+			case int64:
+				return int(value)
+			}
+		}
+	}
+	if info, err := ctx.GetModelInfo(); err == nil && info != nil && info.ContextWindow > 0 && (info.ID == id || info.ID == model) {
+		return info.ContextWindow
+	}
+	return 0
+}
+
+// statusListText is `subagent_status({})`: the active runs, the original's list (heading included).
 func statusListText(runs []*runRecord, now time.Time) string {
+	return statusListTextFor(runs, now, nil)
+}
+
+func statusListTextFor(runs []*runRecord, now time.Time, limitFor func(string) int) string {
 	active := runs
 	for i := len(active) - 1; i >= 0; i-- {
 		if active[i].state() != stateRunning && active[i].state() != stateQueued {
@@ -984,7 +1081,7 @@ func statusListText(runs []*runRecord, now time.Time) string {
 	for _, r := range active {
 		lines = append(lines, "- "+statusRunHeader(r, now))
 		for i, s := range r.steps {
-			lines = append(lines, "  "+statusStepLine(r, i, s, now))
+			lines = append(lines, "  "+statusStepLineFor(r, i, s, now, limitFor))
 		}
 		lines = append(lines, "")
 	}
@@ -1016,20 +1113,36 @@ func statusProgressLabel(r *runRecord) string {
 	return fmt.Sprintf("steps %d", len(r.steps))
 }
 
+func stepDisplayName(s *stepRecord) string {
+	if label := strings.TrimSpace(s.label); label != "" {
+		return label + " (" + s.agent + ")"
+	}
+	return s.agent
+}
+
 // statusStepLine is the original's formatStepLine for the rows the port can fill.
 func statusStepLine(r *runRecord, i int, s *stepRecord, now time.Time) string {
-	parts := []string{fmt.Sprintf("%d. %s", i+1, s.agent), string(s.state)}
+	return statusStepLineFor(r, i, s, now, nil)
+}
+
+func statusStepLineFor(r *runRecord, i int, s *stepRecord, now time.Time, limitFor func(string) int) string {
+	parts := []string{fmt.Sprintf("%d. %s", i+1, stepDisplayName(s)), string(s.state)}
 	if a := formatActivityLabel(s.lastActivity, now); a != "" && s.state == stateRunning {
 		parts = append(parts, a)
 	}
 	if !s.endedAt.IsZero() {
 		parts = append(parts, formatDuration(max64(0, s.endedAt.Sub(s.startedAt).Milliseconds())))
 	}
+	parts = append(parts, stepUsageParts(s, limitFor)...)
 	return strings.Join(parts, " | ")
 }
 
-// statusRunText is `subagent({ action: "status", id })`: the remembered status block (formatRememberedForegroundStatus).
+// statusRunText is `subagent_status({id})`: the remembered status block (formatRememberedForegroundStatus).
 func statusRunText(r *runRecord) string {
+	return statusRunTextFor(r, nil)
+}
+
+func statusRunTextFor(r *runRecord, limitFor func(string) int) string {
 	lines := []string{
 		"Run: " + r.id,
 		"State: " + string(r.state()),
@@ -1045,7 +1158,8 @@ func statusRunText(r *runRecord) string {
 	}
 	lines = append(lines, "Cwd: "+r.cwd)
 	for i, s := range r.steps {
-		parts := []string{fmt.Sprintf("%d. %s %s", i+1, s.agent, s.state)}
+		parts := []string{fmt.Sprintf("%d. %s %s", i+1, stepDisplayName(s), s.state)}
+		parts = append(parts, stepUsageParts(s, limitFor)...)
 		if s.state != stateRunning && s.state != stateQueued {
 			parts = append(parts, fmt.Sprintf("exit %d", s.exit))
 		}
@@ -1060,21 +1174,20 @@ func statusRunText(r *runRecord) string {
 			lines = append(lines, "  Session: "+s.session)
 		}
 	}
-	lines = append(lines, "", fmt.Sprintf(`Status: subagent({ action: "status", id: "%s" })`, r.id))
+	lines = append(lines, "", fmt.Sprintf("Status: %s", formatToolCall("subagent_status", toolArg{"id", r.id})))
 	if len(r.steps) == 1 {
-		lines = append(lines, fmt.Sprintf(`Transcript: subagent({ action: "status", id: "%s", view: "transcript" })`, r.id))
+		lines = append(lines, fmt.Sprintf("Transcript: %s", formatToolCall("subagent_status", toolArg{"id", r.id}, toolArg{"view", "transcript"})))
 	} else {
-		lines = append(lines, fmt.Sprintf(`Transcript: subagent({ action: "status", id: "%s", index: 0, view: "transcript" })`, r.id))
+		lines = append(lines, fmt.Sprintf("Transcript: %s", formatToolCall("subagent_status", toolArg{"id", r.id}, toolArg{"view", "transcript"}, toolArg{"index", 0})))
 	}
 	// resume continues the launch's pinned session (its guard reads the launch's dir/id, not a step's file): a pane
 	// child's session lives on the step and resume refuses it, so the hint offers only what the action accepts
 	_, dir, id := r.getLaunch()
 	if dir != "" && id != "" {
 		if len(r.steps) == 1 {
-			lines = append(lines, fmt.Sprintf(`Revive: subagent({ action: "resume", id: "%s", message: "..." })`, r.id))
+			lines = append(lines, fmt.Sprintf("Revive: %s", formatToolCall("subagent_resume", toolArg{"id", r.id}, toolArg{"message", "..."})))
 		} else {
-			// resume takes no index (its params are id, runId, message): suggest only what the action accepts
-			lines = append(lines, fmt.Sprintf(`Revive child: subagent({ action: "resume", id: "%s", message: "..." })`, r.id))
+			lines = append(lines, fmt.Sprintf("Revive child: %s", formatToolCall("subagent_resume", toolArg{"id", r.id}, toolArg{"message", "..."})))
 		}
 	} else {
 		lines = append(lines, "Resume: unavailable; no child session file was persisted.")
@@ -1207,11 +1320,11 @@ func init() {
 	// `includeProgress` reaches status as it reaches every action: the original's shared params schema accepts it
 	// (its schemas.ts) and its run-status.ts reads nothing of it — only the execution path fills details.progress
 	// (subagent-executor.ts). Status validates it as the run path does and returns no progress, as the original does.
-	registerAction("status", []string{"id", "runId", "view", "index", "lines", "includeProgress"}, func(_ sdk.Context, params map[string]any) (any, error) {
+	registerAction("status", []string{"id", "runId", "view", "index", "lines", "includeProgress"}, func(ctx sdk.Context, params map[string]any) (any, error) {
 		if _, msg := includeProgressParam(params); msg != "" {
 			return nil, sdk.NewToolError(msg)
 		}
-		text, mode, errMsg := statusView(params)
+		text, mode, errMsg := statusViewWithLimit(params, func(model string) int { return modelContextLimit(ctx, model) })
 		if errMsg != "" {
 			return nil, sdk.NewToolError(errMsg)
 		}
@@ -1252,6 +1365,10 @@ func fleetCommand(ctx sdk.Context, _ string) error {
 // statusView is the original's inspectSubagentStatus over the port's runs: the fleet view, the active runs list, one
 // run's status block, or one run's transcript tail. It returns the text and its detail mode, or an error message.
 func statusView(params map[string]any) (text, mode, errMsg string) {
+	return statusViewWithLimit(params, nil)
+}
+
+func statusViewWithLimit(params map[string]any, limitFor func(string) int) (text, mode, errMsg string) {
 	view, _ := params["view"].(string)
 	if view != "" && view != "fleet" && view != "transcript" {
 		return "", "", fmt.Sprintf("Unknown status view: %s. Valid: fleet, transcript.", view)
@@ -1272,10 +1389,10 @@ func statusView(params map[string]any) (text, mode, errMsg string) {
 			case 1:
 				id = active[0].id
 			default:
-				return "", "", fmt.Sprintf("Transcript view requires an id when %d active async runs exist. Use subagent({ action: \"status\", view: \"fleet\" }) to choose one.", len(active))
+				return "", "", fmt.Sprintf("Transcript view requires an id when %d active async runs exist. Use %s to choose one.", len(active), formatToolCall("subagent_status", toolArg{"view", "fleet"}))
 			}
 		} else {
-			return statusListText(fleet.snapshot(), fleetNow()), "single", ""
+			return statusListTextFor(fleet.snapshot(), fleetNow(), limitFor), "single", ""
 		}
 	}
 	r := fleet.find(id)
@@ -1283,7 +1400,7 @@ func statusView(params map[string]any) (text, mode, errMsg string) {
 		return "", "", fmt.Sprintf("Async run '%s' was not found in the active session.", id)
 	}
 	if view != "transcript" {
-		return statusRunText(r), "single", ""
+		return statusRunTextFor(r, limitFor), "single", ""
 	}
 	var index *int
 	if v, ok := params["index"]; ok && v != nil {

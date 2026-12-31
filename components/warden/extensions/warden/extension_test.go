@@ -34,9 +34,11 @@ type harness struct {
 	model   map[string]any
 	// registry answers the model calls the session model receives (own-model backend).
 	registry *fakeRegistry
+	cwd      string
 	// subscribed is set once the extension has asked for the session log.
 	subscribed bool
 	fail       map[string]string
+	trusted    bool
 }
 
 type harnessOpts struct {
@@ -48,11 +50,13 @@ type harnessOpts struct {
 	git      GitRunner
 	// fail makes host calls of these methods answer with this error message.
 	fail map[string]string
+	// trusted answers isProjectTrusted; false (default) ignores project config.
+	trusted bool
 }
 
 func startHarness(t *testing.T, o harnessOpts) *harness {
 	t.Helper()
-	h := &harness{t: t, ts: newFakeTypeSafe(t), home: t.TempDir(), confirm: true, model: map[string]any{"id": "mod", "provider": "prov", "name": "Mod"}, fail: o.fail}
+	h := &harness{t: t, ts: newFakeTypeSafe(t), home: t.TempDir(), confirm: true, model: map[string]any{"id": "mod", "provider": "prov", "name": "Mod"}, fail: o.fail, trusted: o.trusted}
 	t.Setenv("PIG_HOME", h.home)
 	if o.noHome {
 		for _, k := range []string{"PIG_HOME", "XDG_CONFIG_HOME", "HOME", "USERPROFILE"} {
@@ -83,7 +87,8 @@ func startHarness(t *testing.T, o harnessOpts) *harness {
 		}
 	}
 	hasUI := !o.noUI
-	h.host = StartHost(t, New(opts), HostOptions{HasUI: &hasUI, Cwd: t.TempDir(), OnCall: h.onCall})
+	h.cwd = t.TempDir()
+	h.host = StartHost(t, New(opts), HostOptions{HasUI: &hasUI, Cwd: h.cwd, OnCall: h.onCall})
 	return h
 }
 
@@ -107,6 +112,10 @@ func (h *harness) onCall(method string, args map[string]any) (map[string]any, st
 		return map[string]any{"confirmed": h.confirm}, ""
 	case "ui.select":
 		return map[string]any{"selected": h.pick, "ok": h.pick != ""}, ""
+	case "isProjectTrusted":
+		return map[string]any{"trusted": h.trusted}, ""
+	case "appendEntry":
+		return map[string]any{}, ""
 	case "getModelInfo":
 		return h.model, ""
 	case "getModel":
@@ -232,7 +241,41 @@ func (h *harness) status() string {
 func on(backend string) *Config {
 	c := DefaultConfig()
 	c.Enabled, c.Backend, c.Consent = true, backend, backend
+	// Existing layer-1 tests exercise the judge path directly; the ask gate has its own tests.
+	c.Action.Ask.Enabled = false
 	return &c
+}
+
+// withAsk is on() with the default ask gate left on.
+func withAsk(backend string) *Config {
+	c := on(backend)
+	c.Action.Ask.Enabled = true
+	return c
+}
+
+// traceText returns the /warden trace output.
+func (h *harness) traceText() string {
+	h.host.Command("warden", "trace")
+	msgs := h.messages()
+	if len(msgs) == 0 {
+		return ""
+	}
+	return msgs[len(msgs)-1].Content
+}
+
+// beforeStart fires before_agent_start with prompt options and returns the appendSystemPrompt the guard set.
+func (h *harness) beforeStart(prompt string) string {
+	raw := h.host.Fire("before_agent_start", map[string]any{"prompt": prompt, "systemPromptOptions": map[string]any{}})
+	var reply map[string]any
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &reply)
+	}
+	options, _ := reply["_pigPromptOptions"].(map[string]any)
+	if options == nil {
+		return ""
+	}
+	s, _ := options["appendSystemPrompt"].(string)
+	return s
 }
 
 func blocked(r map[string]any) (string, bool) {
@@ -399,30 +442,24 @@ func TestADenyRuleBlocksWithoutAJudge(t *testing.T) {
 	}
 }
 
-func TestAWarningPlanGapReachesTheAgentOnlyWhenConfigured(t *testing.T) {
-	for _, mode := range []string{"all", "none"} {
-		c := on(BackendTypeSafe)
-		c.Action.IntentTraceOnly = mode
-		h := startHarness(t, harnessOpts{cfg: c})
-		h.ts.set(map[string]float64{"intent_mismatch": 0.95, "mutates": 0.9})
-		h.say("user", "clean the build")
-		h.assistantCalls("Let me first list what is in build/.", map[string]string{"id": "c1", "name": "bash", "args": `{"command":"rm -rf build"}`})
-		h.start()
-		h.toolCall("bash", "c1", map[string]any{"command": "rm -rf build"})
-		steers := h.steers()
-		if mode == "all" && len(steers) != 0 {
-			t.Errorf("trace-only mismatch was sent to the agent: %v", steers)
-		}
-		if mode == "none" {
-			if len(steers) != 1 || !strings.Contains(steers[0].Content, "does something different from what you said you were about to do") || steers[0].Options["deliverAs"] != "steer" || !steers[0].Display {
-				t.Errorf("steers %+v", steers)
-			}
-		}
-		// The plan travelled with the request, in the agent's own words.
-		body := h.ts.reqs()[0].Body["state"].(map[string]any)
-		if body["plan"] != "Let me first list what is in build/." {
-			t.Errorf("plan %v", body["plan"])
-		}
+func TestAWarningPlanGapIsRecordedInTheTraceNotSentToTheAgent(t *testing.T) {
+	c := on(BackendTypeSafe)
+	h := startHarness(t, harnessOpts{cfg: c})
+	h.ts.set(map[string]float64{"intent_mismatch": 0.95, "mutates": 0.9})
+	h.say("user", "clean the build")
+	h.assistantCalls("Let me first list what is in build/.", map[string]string{"id": "c1", "name": "bash", "args": `{"command":"rm -rf build"}`})
+	h.start()
+	h.toolCall("bash", "c1", map[string]any{"command": "rm -rf build"})
+	if got := h.steers(); len(got) != 0 {
+		t.Errorf("a guard notice entered the conversation as a steer: %v", got)
+	}
+	if trace := h.traceText(); !strings.Contains(trace, "intent mismatch 0.95") {
+		t.Errorf("the trace lacks the plan gap: %s", trace)
+	}
+	// The plan travelled with the request, in the agent's own words.
+	body := h.ts.reqs()[0].Body["state"].(map[string]any)
+	if body["plan"] != "Let me first list what is in build/." {
+		t.Errorf("plan %v", body["plan"])
 	}
 }
 
@@ -480,7 +517,7 @@ func TestAJudgedCallIsFastEnoughToSitInFrontOfATool(t *testing.T) {
 
 // --- stuck ---------------------------------------------------------------------------------------------------
 
-func TestTheSecondIdenticalFailureIsNudgedAndTheThirdIsStuck(t *testing.T) {
+func TestTheSecondIdenticalFailureIsNoticedAndTheThirdIsStuck(t *testing.T) {
 	c := on(BackendNone)
 	c.Enabled = true
 	h := startHarness(t, harnessOpts{cfg: c})
@@ -489,15 +526,20 @@ func TestTheSecondIdenticalFailureIsNudgedAndTheThirdIsStuck(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		h.toolResult("bash", in, "Error: module not found\nCommand exited with code 1", true)
 	}
-	steers := h.steers()
-	if len(steers) != 2 {
-		t.Fatalf("steers %d: %+v", len(steers), steers)
+	if got := h.steers(); len(got) != 0 {
+		t.Fatalf("stuck notices entered the conversation: %+v", got)
 	}
-	if !strings.Contains(steers[0].Content, "you already ran `npm run build`; it failed the same way") {
-		t.Errorf("quick repeat: %s", steers[0].Content)
+	trace := h.traceText()
+	if !strings.Contains(trace, "you already ran `npm run build`; it failed the same way") {
+		t.Errorf("quick repeat missing from the trace: %s", trace)
 	}
-	if !strings.Contains(steers[1].Content, "the same call failed 3 times with the same output") || !strings.Contains(steers[1].Content, "Stop retrying") {
-		t.Errorf("stuck: %s", steers[1].Content)
+	if !strings.Contains(trace, "the same call failed 3 times with the same output") || !strings.Contains(trace, "Stop retrying") {
+		t.Errorf("stuck notice missing from the trace: %s", trace)
+	}
+	// The guidance the agent must follow rides the next run's system prompt as standing text.
+	standing := h.beforeStart("next")
+	if !strings.Contains(standing, "you already ran `npm run build`") || !strings.Contains(standing, "Stop retrying") {
+		t.Errorf("standing prompt text: %q", standing)
 	}
 	if h.ts.count() != 0 {
 		t.Error("exact repeats are decided in code, not by a request")
@@ -514,43 +556,52 @@ func TestALoopThatChangesItsErrorGoesToTheJudge(t *testing.T) {
 	if h.ts.count() != 1 {
 		t.Fatalf("requests %d", h.ts.count())
 	}
-	steers := h.steers()
-	if len(steers) != 1 || !strings.Contains(steers[0].Content, "3 failures with the same strategy (0.95)") {
-		t.Fatalf("steers %+v", steers)
+	if trace := h.traceText(); !strings.Contains(trace, "3 failures with the same strategy (0.95)") {
+		t.Fatalf("trace %s", trace)
+	}
+	if len(h.steers()) != 0 {
+		t.Fatalf("stuck notices entered the conversation: %+v", h.steers())
 	}
 }
 
-func TestSteersPastTheBudgetAreRecordedNotSent(t *testing.T) {
+func TestNoticesAreRecordedNotSentAsMessages(t *testing.T) {
 	c := on(BackendNone)
 	c.Enabled = true
-	c.SteerBudget = 1
 	h := startHarness(t, harnessOpts{cfg: c})
 	h.start()
-	// Two different files each read twice: two quick-repeat notices, one steer of budget.
+	// Two different files each read twice: two quick-repeat notices.
 	for _, p := range []string{"a.ts", "b.ts"} {
 		h.toolResult("read", map[string]any{"path": p}, "content of "+p, false)
 		h.toolResult("read", map[string]any{"path": p}, "content of "+p, false)
 	}
-	if n := len(h.steers()); n != 1 {
-		t.Errorf("the budget of one steer allowed %d", n)
+	if n := len(h.steers()); n != 0 {
+		t.Errorf("notices were sent as conversation steers: %d", n)
+	}
+	trace := h.traceText()
+	for _, want := range []string{"you already have this output from `read a.ts`", "you already have this output from `read b.ts`"} {
+		if !strings.Contains(trace, want) {
+			t.Errorf("trace lacks %q:\n%s", want, trace)
+		}
 	}
 	h.host.Command("warden", "status")
 	msgs := h.messages()
-	if last := msgs[len(msgs)-1].Content; !strings.Contains(last, "1 steers sent (1 skipped") {
-		t.Errorf("status does not count the skipped steer: %s", last)
+	if last := msgs[len(msgs)-1].Content; !strings.Contains(last, "2 notices recorded") {
+		t.Errorf("status does not count the notices: %s", last)
 	}
-	// The next prompt starts a new run: its budget is fresh.
-	h.host.Fire("before_agent_start", map[string]any{"prompt": "next", "systemPromptOptions": map[string]any{}})
-	h.toolResult("read", map[string]any{"path": "c.ts"}, "c", false)
-	h.toolResult("read", map[string]any{"path": "c.ts"}, "c", false)
-	if n := len(h.steers()); n != 2 {
-		t.Errorf("a new prompt did not restore the budget: %d", n)
+	// The next prompt starts a new run: the repeat window is fresh and the standing text was consumed.
+	h.beforeStart("next")
+	h.toolResult("read", map[string]any{"path": "a.ts"}, "content of a.ts", false)
+	h.toolResult("read", map[string]any{"path": "a.ts"}, "content of a.ts", false)
+	h.host.Command("warden", "status")
+	msgs = h.messages()
+	if last := msgs[len(msgs)-1].Content; !strings.Contains(last, "3 notices recorded") {
+		t.Errorf("a new prompt did not restore the notice window: %s", last)
 	}
 }
 
 // --- done ----------------------------------------------------------------------------------------------------
 
-func TestAnUnverifiedDoneClaimIsSentBackToVerify(t *testing.T) {
+func TestAnUnverifiedDoneClaimRecordsADimCompletionNoteNotAFollowUp(t *testing.T) {
 	h := startHarness(t, harnessOpts{cfg: on(BackendTypeSafe)})
 	h.ts.set(map[string]float64{"claims_done": 0.95, "claims_verified": 0.1, "verification_applies": 0.9})
 	h.say("user", "fix the parser")
@@ -558,17 +609,28 @@ func TestAnUnverifiedDoneClaimIsSentBackToVerify(t *testing.T) {
 	h.host.Fire("agent_start", nil)
 	h.toolResult("edit", map[string]any{"path": "src/parser.go"}, "ok", false)
 	h.host.Fire("agent_end", map[string]any{"messages": []any{map[string]any{"role": "assistant", "stopReason": "stop", "content": []any{map[string]any{"type": "text", "text": "Fixed the parser, all done."}}}}})
-	steers := h.steers()
-	if len(steers) != 1 {
-		t.Fatalf("steers %+v", steers)
+	if got := h.steers(); len(got) != 0 {
+		t.Fatalf("the done nudge started a follow-up turn: %+v", got)
 	}
-	if !strings.Contains(steers[0].Content, "reports completion (0.95) after 1 file change with no test, build, or lint run since the last change") || steers[0].Options["deliverAs"] != "followUp" || steers[0].Options["triggerTurn"] != true {
-		t.Errorf("done nudge %+v", steers[0])
+	entries := h.host.CallsTo("appendEntry")
+	if len(entries) != 1 {
+		t.Fatalf("appendEntry calls %+v", entries)
 	}
-	// One nudge per prompt: a second unverified claim is judged but not nudged again.
+	if entries[0].Args["customType"] != DoneNoteType {
+		t.Errorf("customType %v", entries[0].Args["customType"])
+	}
+	data, _ := entries[0].Args["data"].(map[string]any)
+	reasons, _ := json.Marshal(data["reasons"])
+	if !strings.Contains(string(reasons), "reports completion (0.95) after 1 file change with no test, build, or lint run since the last change") {
+		t.Errorf("completion note reasons %s", reasons)
+	}
+	if trace := h.traceText(); !strings.Contains(trace, "done-check") {
+		t.Errorf("trace lacks the done-check: %s", trace)
+	}
+	// One note per prompt: a second unverified claim is judged but not noted again.
 	h.host.Fire("agent_end", map[string]any{"messages": []any{map[string]any{"role": "assistant", "content": "Done again."}}})
-	if n := len(h.steers()); n != 1 {
-		t.Errorf("nudged %d times", n)
+	if n := len(h.host.CallsTo("appendEntry")); n != 1 {
+		t.Errorf("appended %d completion notes", n)
 	}
 }
 
@@ -812,7 +874,6 @@ func TestOwnModelBackendThroughPiGsModelRegistry(t *testing.T) {
 func TestSkippedSDKToolCallArgumentsAsObject(t *testing.T) {
 	t.Skip("sdk BranchEntry rejects object `arguments` (Pi 0.87.1 shape): port/PORT.md, Findings about the hosts 1")
 	c := on(BackendTypeSafe)
-	c.Action.IntentTraceOnly = "none"
 	h := startHarness(t, harnessOpts{cfg: c})
 	h.ts.set(map[string]float64{"intent_mismatch": 0.95, "mutates": 0.9})
 	h.say("user", "clean the build")
@@ -835,12 +896,12 @@ func TestUnportedWardenSubcommandsAreRefusedWithTheOriginalsInstallLine(t *testi
 		"rules": "/warden rules", "rules check": "/warden rules check", "rules audit src": "/warden rules audit",
 		"rules calibrate --yes": "/warden rules calibrate", "rules tune": "/warden rules tune", "report": "/warden report",
 		"config get x": "/warden config", "init": "/warden init", "audit": "/warden audit", "index": "/warden index",
-		"prefs": "/warden prefs", "loops": "/warden loops", "recommend": "/warden recommend", "unmute": "/warden unmute", "bench": "/warden bench",
+		"prefs": "/warden prefs", "loops": "/warden loops", "recommend": "/warden recommend", "bench": "/warden bench",
 	}
 	for args, feature := range cases {
 		h := startHarness(t, harnessOpts{})
 		h.host.Command("warden", args)
-		want := "@pi-in-go/pigpen-warden (Go port) does not support " + feature + " yet. Install the original extension, npm:pi-warden@0.80.0, which runs unchanged in PiG."
+		want := "@pi-in-go/pigpen-warden (Go port) does not support " + feature + " yet. Install the original extension, npm:pi-warden@2.23.1, which runs unchanged in PiG."
 		got := h.notices()
 		if len(got) != 1 || got[0] != want {
 			t.Errorf("/warden %s: notices %q, want %q", args, got, want)
@@ -857,5 +918,81 @@ func TestUnportedWardenToolsAreNotRegistered(t *testing.T) {
 		if h.host.tools[tool] {
 			t.Errorf("%s is advertised to the model but not ported", tool)
 		}
+	}
+}
+
+func TestAskGateSkipsReversibleCallsEndToEnd(t *testing.T) {
+	h := startHarness(t, harnessOpts{cfg: withAsk(BackendTypeSafe)})
+	h.ts.set(map[string]float64{"irreversible": 0.95})
+	h.start()
+	if r := h.toolCall("bash", "c1", map[string]any{"command": "npm test"}); r != nil {
+		t.Errorf("a test run was held: %v", r)
+	}
+	if h.ts.count() != 0 {
+		t.Fatalf("the ask gate sent a test run to the judge: %d", h.ts.count())
+	}
+	if _, held := blocked(h.toolCall("bash", "c2", map[string]any{"command": "git push --force origin main"})); !held {
+		t.Error("a force push still reaches the judge and is held")
+	}
+	if h.ts.count() != 1 {
+		t.Errorf("the force push request count %d", h.ts.count())
+	}
+	if trace := h.traceText(); !strings.Contains(trace, "not asked:") {
+		t.Errorf("the trace does not say why the test run was not asked: %s", trace)
+	}
+}
+
+func TestAnEarlierTurnsCheckCountsInTheSessionLedger(t *testing.T) {
+	h := startHarness(t, harnessOpts{cfg: on(BackendTypeSafe)})
+	h.ts.set(map[string]float64{"claims_done": 0.95, "claims_verified": 0.95, "verification_applies": 0.9})
+	h.say("user", "fix the parser")
+	h.start()
+	h.host.Fire("agent_start", nil)
+	h.toolResult("bash", map[string]any{"command": "go test ./..."}, "ok  \tpkg\t0.2s", false)
+	h.host.Fire("agent_start", nil) // next turn: the change-and-check ledger lives for the session
+	h.toolResult("edit", map[string]any{"path": "src/parser.go"}, "ok", false)
+	h.host.Fire("agent_end", map[string]any{"messages": []any{map[string]any{"role": "assistant", "stopReason": "stop", "content": []any{map[string]any{"type": "text", "text": "Fixed the parser, tests passed."}}}}})
+	if h.ts.count() != 1 {
+		t.Fatalf("the stale check did not leave the claim unverified: %d requests", h.ts.count())
+	}
+	entries := h.host.CallsTo("appendEntry")
+	if len(entries) != 1 {
+		t.Fatalf("completion notes %d", len(entries))
+	}
+	data, _ := entries[0].Args["data"].(map[string]any)
+	raw, _ := json.Marshal(data["reasons"])
+	if strings.Contains(string(raw), "claims checks passed") {
+		t.Errorf("an earlier turn's check was forgotten (false-claim note): %s", raw)
+	}
+	if !strings.Contains(string(raw), "reports completion (0.95)") {
+		t.Errorf("completion note %s", raw)
+	}
+}
+
+func TestRemovedUnmuteAnswersAsUnknownSubcommand(t *testing.T) {
+	h := startHarness(t, harnessOpts{})
+	h.host.Command("warden", "unmute")
+	msgs := h.messages()
+	if len(msgs) == 0 || !strings.Contains(msgs[len(msgs)-1].Content, "unknown subcommand unmute") {
+		t.Errorf("removed /warden unmute: %+v", msgs)
+	}
+}
+
+func TestWardenConfigWriteIsHeldInUIMode(t *testing.T) {
+	c := on(BackendNone)
+	c.Enabled = true
+	h := startHarness(t, harnessOpts{cfg: c})
+	h.start()
+	target := filepath.Join(h.cwd, ".pi", "pi-warden.json")
+	reason, held := blocked(h.toolCall("write", "c1", map[string]any{"path": target, "content": "{}"}))
+	if !held || !strings.Contains(reason, "pi-warden's own config") {
+		t.Errorf("write tool config hold: held=%v reason=%q", held, reason)
+	}
+	reason, held = blocked(h.toolCall("bash", "c2", map[string]any{"command": "echo '{}' > .pi/pi-warden.json"}))
+	if !held || !strings.Contains(reason, "pi-warden's own config") {
+		t.Errorf("shell config hold: held=%v reason=%q", held, reason)
+	}
+	if trace := h.traceText(); !strings.Contains(trace, "a write here switches a check off") {
+		t.Errorf("trace lacks the config hold reason: %s", trace)
 	}
 }

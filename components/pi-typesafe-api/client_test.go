@@ -174,12 +174,14 @@ func TestClient(t *testing.T) {
 			message    string
 		}{
 			{"typesafe", 401, true, false, "TypeSafe returned HTTP 401. Check TYPESAFE_API_KEY. No automatic retry was made."},
-			{"openrouter", 401, true, false, "TypeSafe returned HTTP 401. Check OPENROUTER_API_KEY. No automatic retry was made."},
+			{"openrouter", 401, true, false, "OpenRouter returned HTTP 401. Check OPENROUTER_API_KEY. No automatic retry was made."},
 			{"typesafe", 402, true, true, "TypeSafe returned HTTP 402. Check your account balance. No automatic retry was made."},
-			{"openrouter", 402, true, true, "TypeSafe returned HTTP 402. Insufficient credits. Add credits at https://openrouter.ai/credits. No automatic retry was made."},
+			{"openrouter", 402, true, true, "OpenRouter returned HTTP 402. Insufficient credits. Add credits at https://openrouter.ai/credits. No automatic retry was made."},
 			{"typesafe", 429, true, true, "TypeSafe returned HTTP 429. Check your account quota and try again later. Retry after 7 seconds. No automatic retry was made."},
-			{"openrouter", 429, true, true, "TypeSafe returned HTTP 429. Check your account quota and try again later. Retry after 7 seconds. No automatic retry was made."},
+			{"openrouter", 429, true, true, "OpenRouter returned HTTP 429. Check your account quota and try again later. Retry after 7 seconds. No automatic retry was made."},
 			{"typesafe", 429, false, true, "TypeSafe returned HTTP 429. Check your account quota and try again later. No automatic retry was made."},
+			{"openrouter", 403, false, true, "OpenRouter returned HTTP 403. Check your account access and model permissions. No automatic retry was made."},
+			{"typesafe", 403, false, true, "TypeSafe returned HTTP 403. Check your account access and model permissions. No automatic retry was made."},
 		}
 		for _, c := range cases {
 			isolate(t)
@@ -371,7 +373,7 @@ func TestClient(t *testing.T) {
 			want         string
 		}{
 			{"typesafe", "https://api.typesafe.ai/v1/models", map[string]any{"models": []any{map[string]any{"name": "jev-latest"}}}, "jev-latest"},
-			{"openrouter", "https://openrouter.ai/api/v1/models", map[string]any{"data": []any{map[string]any{"id": "vendor/model", "name": "Vendor: Model"}}}, "vendor/model"},
+			{"openrouter", "https://openrouter.ai/api/v1/models?endpoints=%2Fapi%2Falpha%2Fdecisions&model_authors=typesafe", map[string]any{"data": []any{map[string]any{"id": "vendor/model", "name": "Vendor: Model"}}}, "vendor/model"},
 		}
 		for _, c := range cases {
 			isolate(t)
@@ -470,7 +472,7 @@ func TestClient(t *testing.T) {
 		isolate(t)
 		t.Setenv("TYPESAFE_API_KEY", "ts-test-key-1234567890123456")
 		_, err := New(Options{Backend: "openrouter"})
-		if !hasCode(err, CodeConfiguration) || !strings.Contains(err.Error(), "OPENROUTER_API_KEY") || strings.Contains(err.Error(), "typesafe login") {
+		if !hasCode(err, CodeConfiguration) || !strings.Contains(err.Error(), "OPENROUTER_API_KEY") || !strings.Contains(err.Error(), "/typesafe login openrouter") {
 			t.Fatalf("err = %v", err)
 		}
 	})

@@ -1,9 +1,9 @@
-# Port record: pi-subagents (partial: definitions, discovery, list, get and status, single-agent and chain runs)
+# Port record: pi-subagents (partial: definitions, discovery, v0.91 typed tools, single-agent and chain runs)
 
 | Input | Identity |
 |---|---|
-| Original | `pi-subagents` 0.73.1 by Nico Bailon, https://github.com/nicobailon/pi-subagents, commit `8a403efba6975988cc0488ec8bb941db5ef1a19e`, MIT (its LICENSE file) |
-| Oracle | Pi 1.0.0, Node 24.19.0; the original, unmodified except one image (`port/oracle/UPSTREAM.md`; the shim's `dist/` and `node_modules/` under `test/fixtures` are committed with `git add -f`, past this repository's ignore rules); its own suite: 3442 tests, 3428 pass, 13 skipped, 1 fails (`profiles helpers`, the same in a pristine clone) |
+| Original | `pi-subagents` 0.91.0 by Nico Bailon, https://github.com/nicobailon/pi-subagents, commit `ada4dc147625ea31552940842c69357b9e1c5483`, MIT (its LICENSE file) |
+| Oracle | Pi 1.0.0, Node 24.19.0; `port/oracle/` is the earlier v0.73.1 tree the equivalence goldens were recorded against (unmodified except one image, `port/oracle/UPSTREAM.md`; its suite: 3442 tests, 3428 pass, 13 skipped, 1 fails). The v0.91.0 in-scope deltas were ported from the upstream commit and checked by the Go tests |
 | Target | PiG 0.4.0+1.0.0, go1.27.1 |
 | Original's tests | 3317 titles in 267 files (102,676 lines of source). Slice: 41 exact twins in 5 files; the other 264 files (and the untwinned part of two of them) are deferred by name in `port/slices.json` |
 | Kind | 1: an extension, no CLI built-in, no provider |
@@ -17,16 +17,22 @@ takes what can be checked against the original by running it, and one execution 
 
 **Ported (checked against the original)**
 
-- the frontmatter parser (block scalars, quoted values, lists) and the markdown chain format (`.chain.md`: parse and write, tool
-  budgets, outputs, reads, skills, packages);
+- the frontmatter parser (block scalars, quoted values, lists; v0.91: YAML comments in list values ignored, quoted names in
+  `tools`/`excludeTools`/`extensions` unquoted, exact empty lines preserved inside nested indented blocks) and the markdown
+  chain format (`.chain.md`: parse and write, tool budgets, outputs, reads, skills, packages);
 - agent definitions: discovery in the project (`.agents` and `.pi/agents` of the project root, `.pi/chains`), the user's
   directories (`~/.agents`, `<agent dir>/agents`, `<agent dir>/chains`, `PI_SUBAGENT_EXTRA_AGENT_DIRS`) and the builtin set (the
   original's thirteen agent files, embedded byte for byte), precedence project over user over builtin, the project-root rule
   (the nearest `.pi` or `.agents`, never the home directory; `projectRootResolution` from `.pi/settings.json`), packages in
-  frontmatter, aliases, name resolution, diagnostics for a malformed file;
-- the tool the model sees: `subagents_enable` (the `subagent` tool is not offered until it is called), `subagent` and the two
-  tools the original registers beside them, with the original's descriptions and JSON Schemas (read from the request the original
-  made, `port/gen-tooldefs.py`); `subagent {action: "list"}` and `{action: "get"}` with the original's text;
+  frontmatter, aliases, name resolution, diagnostics for a malformed file, `+name`/`-name` tool modifiers rejected before
+  launch, and project trust (`ctx.IsProjectTrusted`): an untrusted project contributes no agents, chains or settings and an
+  explicit `agentScope: "project"` returns the original's trust message;
+- the tools the model sees, v0.91 split: `subagent` starts children only, and `subagent_agents`, `subagent_status`,
+  `subagent_steer`, `subagent_resume`, `subagent_stop`, `subagent_wait` and `subagent_reply` are declared directly with the
+  v0.91 descriptions and JSON Schemas (`tooldefs.json`). `subagent_agents` caps the list at 30 agents, narrows with `search`
+  (name, alias or description) and suggests the closest agent name on a miss; `subagent_wait` is declared and refused, and
+  `subagent_workflow` is not registered (JavaScript workflows are refused). The `subagents_enable` loader, `bg_wait` and
+  `subagent_supervisor` are removed; the old `subagent({action: ...})` shape is refused with the replacement tool names;
 - the startup behavior the trace shows: the git root probe and the clear of the `subagent-async` widget;
 - the observability surfaces over the port's runs, in the original's rows and text (its `src/tui/render.ts`,
   `runs/background/fleet-view.ts`, `async-status.ts`, `run-status.ts`): the `subagent-async` widget (the "Async agents" view),
@@ -62,8 +68,14 @@ takes what can be checked against the original by running it, and one execution 
   `schemas.ts`) and its `run-status.ts` reads nothing of it (only the execution path fills `details.progress`), so
   status validates it with the run path's `includeProgress must be a boolean when provided.` and returns no progress,
   exactly as the original does;
-- the runs' control: `async: true` detached runs and the `stop`, `interrupt`, `resume` and `steer` actions (`bg_wait`
-  refused; the completion notification below is what wakes the session, so a wait call is not needed). A detached child
+- the runs' control: `async: true` detached runs and `subagent_stop` (also `interrupt: true` to pause, and an `ids` list with
+  one reply line per id), `subagent_resume`, `subagent_steer` and `subagent_reply` (`subagent_wait` refused; the completion
+  notification below is what wakes the session, so a wait call is not needed). `subagent_status` shows each child's current
+  context (`ctx 84k/200k (42%)`, and a peak after a compaction) next to the tokens spent, resolved through the host's model
+  registry. Foreground single runs emit `task:subagent:lifecycle` (`started`, then `completed`/`failed`/`aborted`, with the
+  launch `label` or agent description and no prompt text) and UI sessions emit `subagent:jobs-changed` (`{version:1}`) as the
+  run registry changes. A fork keeps signed Anthropic thinking verbatim and drops trailing unanswered assistant/tool-call
+  messages (fork-context.ts). A detached child
   lives in the registry and the views; its completion is delivered to the session as the original's `subagent-notify`
   completion notification (its runs/background/notify.ts: `sendMessage` with triggerTurn, which wakes the model; its
   formatSingleCompletion/formatGroupedCompletion text, and its completion-batcher: sibling successes
@@ -221,27 +233,49 @@ The pig to start is `PIG_SUBAGENT_PIG_BINARY`, else the pig running this extensi
 to this program, else `PATH`. A Piglet Binary as the child refuses `--system-prompt`, so a `replace`-mode agent cannot run in one
 (finding 9).
 
-**Not ported:** parallel, async and background runs and their status; scripted workflows (they need the original's JavaScript
-workflow runtime, which no Package may carry); council mode; worktree isolation and lanes; the fleet and status views, slash
-commands other than `/run-chain`; steering, the supervisor channel and `bg_wait` (declared so the model sees the same tools; they
-answer that they are not ported); the watchdog; missions; profiles, `agentOverrides` fields other than `model` and `thinking`,
-`defaultProvider`, `maxThinking`, `disableThinking` and model scopes; the agent serializer and
-the management actions create, update, delete, eject and disable; `.chain.json` chains and the acceptance, tool-budget and
-dynamic fan-out validators they need; external CLI and external job runners (their agents are listed, not run); the advertised
-agent catalog; the original's skills and prompt templates (their names would have to change to be Pigpen skills, and they
-document features that are not ported); the original's session-resume memory of whether `subagent` was enabled.
+**Not ported:** parallel runs (`tasks`), scripted workflows (`workflow`, `workflowScript`, `workflowScriptPath`,
+`subagent_workflow`, `options.chain`); council mode; worktree isolation and lanes; deferred rare tool families
+(`subagent_schedule`, `subagent_mission`, `subagent_worktree`, `subagent_agent_edit`, `subagent_refine`, `subagent_watchdog`,
+`subagent_inspector`, `subagent_project`, `subagent_spawn_budget`, `subagent_child_command`, `subagent_dismiss`); the
+`subagent_wait` tool (declared and refused); `contact_supervisor` at top level (declared only in a delegated child, where it
+works); the watchdog; missions; profiles, `agentOverrides` fields other than `model` and `thinking` (the other known fields are
+validated and ignored, while unknown fields and unknown thinking levels are refused with the original's texts); the agent
+serializer and management actions create/update/delete/eject/disable; `.chain.json` chains and acceptance/tool-budget
+validators; external CLI and external job runners (their agents are listed, not run); the advertised agent catalog; the
+original's skills and prompt templates; and the original's 19 other slash commands.
 
-**Refusals (`refuse.go`; the port's own, the original has none).** Everything above that is not ported is refused, never
-accepted and ignored: a call to `subagent` that sets a parameter the port does not honor (anything but `agent`, `task`,
-`agentScope`, `cwd`, `model`, `async`, `includeProgress`, `context`, `outputMode`, `timeoutMs`, `maxRuntimeMs`,
-`checkpointBeforeDeadlineMs` and `output`; for `list` and `get`, `action`, `agent` and `agentScope`, plus `capabilities` for `list`, which gives the original's capability rows as text without its `agentCapabilities` details), `workflow`, `workflowScript`, `workflowScriptPath`, `tasks`, `chain`, `parallel`, `concurrency`, `chainDir`, `chainName`, an action
-other than `list`, `get`, `status`, `stop`, `interrupt`, `resume`, `steer`, `reply`, `inspector.open`,
-`inspector.command`, `inspector.status` and `inspector.close`, a run without `task`, and the tools `bg_wait` and `subagent_supervisor` (declared, as the
-original's request shows them). The original's 19 other slash commands are not registered: a command the port lacks is not offered. The text is always `@pi-in-go/pigpen-subagents (Go port) does not support
-<feature> yet. Install the original extension, npm:pi-subagents@0.73.1, which runs unchanged in PiG.`; a tool refuses with an error. The
-original's own errors for an empty call, a blank agent, a non-string task and a blank action are kept verbatim. Checked by
-`refuse_test.go` (every parameter of the original's schema, one case each) and 19 mutations. One difference stays:
-the original runs in the background unless `async: false` (`asyncByDefault`); an omitted `async` runs in the foreground here.
+**Refusals (`refuse.go`; the port's own, the original has none).** Everything out of scope is refused, never accepted and
+ignored: `subagent` honors `agent`, `task`, `cwd`, `model`, `label`, `async`, `includeProgress`, `context`, `outputMode`,
+`timeoutMs`, `maxRuntimeMs`, `checkpointBeforeDeadlineMs`, `output` and the ported `options` fields; `subagent_agents` honors
+`agent`, `search`, `agentScope` and `cwd` (plus `options.search`); `subagent_status` honors `id`, `view`, `index`, `lines` and
+`includeProgress`; `subagent_steer` honors `id`, `message`, `index` and `mode`; `subagent_resume` honors `id`,
+`message`/`task` and the ported `options`; `subagent_stop` honors `ids` and `interrupt` (with the v0.91 one-id check for
+`drain`/`childId`); `subagent_reply` honors `replyTo`/`to` and `message`. The old `subagent({action: ...})` shape is refused
+with `subagent: action was replaced by tools of its own: subagent_agents, subagent_status, subagent_steer, subagent_resume,
+subagent_stop, subagent_wait (not from scripts), subagent_reply.` The extension config
+(`~/.pi/agent/extensions/subagent/config.json`) refuses the removed `toolActivation`, `toolDescriptionMode` and `waitTool`
+settings with `config.<key> was removed: <replacement>. Delete the key.`, and `enableSlashCommands: false` registers no
+commands (neither `/run-chain` nor `/subagents-fleet`). The installed refusal is `@pi-in-go/pigpen-subagents (Go port) does not
+support <feature> yet. Install the original extension, npm:pi-subagents@0.91.0, which runs unchanged in PiG.` One difference
+stays: the original runs in the background unless `async: false` (`asyncByDefault`); an omitted `async` runs in the foreground
+here.
+
+## v0.91.0 sync (in-scope deltas)
+
+Ported from `ada4dc147625ea31552940842c69357b9e1c5483`:
+
+- **Tool split:** eight core tools declared directly; loader, `bg_wait`/`subagent_supervisor` and the legacy action surface
+  removed and refused with replacement tool names; `toolActivation`, `toolDescriptionMode` and `waitTool` config keys refused.
+- **Discovery and frontmatter:** YAML comments in frontmatter lists ignored; quoted names in `tools`/`excludeTools`/`extensions`
+  unquoted; `+name`/`-name` tool modifiers rejected before launch; blank lines preserved inside nested blocks; `agentOverrides`
+  and `agentOverridesByProvider` typo suggestions (`Did you mean`) and thinking-level validation; project trust check;
+  `subagent_agents` 30-agent cap, search filter and alternative-name suggestions; literal `"null"`/`"false"` placeholders ignored.
+- **Run control and status:** `subagent` start-only with `label` (including parallel `tasks` items in the schema and `cwd`/`model`
+  on task items; `tasks`/chain remain refused at runtime); `subagent_status` context usage (`ctx 84k/200k (42%)`) and tokens;
+  `subagent_stop` `ids` list; fork context drops trailing unanswered assistant/tool-call messages and keeps signed thinking
+  verbatim; `task:subagent:lifecycle` and `subagent:jobs-changed` events; `enableSlashCommands: false`.
+- **Still refused:** JavaScript workflow scripts and rare tools, council, worktrees, watchdog, missions, profiles, external CLI /
+  job runners, `subagent_wait`, and the other out-of-scope original surfaces listed above.
 
 ## Mapping
 
@@ -327,9 +361,9 @@ design for the same job. What each has:
 
 Conversely, the original has what the owner's lacks and this port brings: the richer frontmatter (aliases, packages, runners,
 context, acceptance), the nearest-project-root rule and the builtin agent set, diagnostics for a malformed definition, the
-`subagents_enable` activation that keeps the tool out of the model's tools until delegation is authorized, and `list` and `get`
-as model-facing actions. A merged design would keep the owner's execution layer (teams, chains.yaml, piglet-first, durable
-runs) and take this port's definitions, discovery and activation. Nothing of the owner's extension was copied or committed.
+fixed v0.91 core tool declarations (`subagent` plus the management tools; the `subagents_enable` loader was removed) and
+`subagent_agents`' list/get as model-facing tools. A merged design would keep the owner's execution layer (teams, chains.yaml,
+piglet-first, durable runs) and take this port's definitions, discovery and tools. Nothing of the owner's extension was copied or committed.
 
 ## Findings (to file against PiG, and notes on the porter)
 
@@ -345,8 +379,9 @@ runs) and take this port's definitions, discovery and activation. Nothing of the
    is a failed tool call in Pi (`details: {}`, the flag on the event): `sdk.NewToolError` matches it, a `ToolResult{IsError: true}` does not.
 5. **`exec-coverage` and `sdk-gaps` cannot be scoped to a slice:** they fail for the whole original (a path-started program,
    `provider.streamSimple` in code the slice never reaches).
-6. **A tool list that changes at runtime:** `subagents_enable` appends `subagent` to the active tools, so the tool order in the model
-   request is registration order of the others, then `subagent`. `Context.SetActiveTools` made it reproducible.
+6. **A tool list that changes at runtime (historical):** the v0.73.1 port's `subagents_enable` appended `subagent` to the active
+   tools at runtime. The v0.91.0 sync removed that loader: the eight core tools are fixed declarations, so the tool list no longer
+   changes during a session. `Context.SetActiveTools` remains available for future use.
 7. **The oracle's own suite has a failing test at the pin** (`profiles helpers`), the same in a pristine clone; the quality gate
    needed to skip `SKILL.md` files under `port/oracle` (the original ships skills named without `pigpen-`).
 8. **`--no-extensions` does not remove a Piglet Binary's fused members.** A child started from a Piglet Binary that carries this

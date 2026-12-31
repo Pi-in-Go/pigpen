@@ -135,7 +135,20 @@ func (c *core) awaitDraftChoice(label string) string {
 }
 
 // startGoalDrafting is startGoalDrafting(core, ctx, mode, topic, targetGoal); targetGoal is nil unless mode is "tweak".
+// A /goal or /sisyphus start may pick a task template (#name or a dialog).
 func (c *core) startGoalDrafting(mode, topic string, targetGoal *jsObject) {
+	template := ""
+	if mode == "goal" || mode == "sisyphus" {
+		var ok bool
+		topic, template, ok = c.chooseTemplate(topic)
+		if !ok {
+			return
+		}
+	}
+	c.startGoalDraftingWithTemplate(mode, topic, targetGoal, template)
+}
+
+func (c *core) startGoalDraftingWithTemplate(mode, topic string, targetGoal *jsObject, template string) {
 	trimmed := jsTrim(topic)
 	label := "Goal draft"
 	switch mode {
@@ -207,7 +220,18 @@ func (c *core) startGoalDrafting(mode, topic string, targetGoal *jsObject) {
 			"User request:", request,
 		}, "\n")
 	} else {
-		prompt = goalDraftingPrompt(trimmed, goalDraftingFocus(mode))
+		draftSettings := loadGoalSettings(c.h.Cwd())
+		style := draftSettings.draftStyle
+		if style == "" {
+			style = "ask"
+		}
+		prompt = goalDraftingPrompt(trimmed, goalDraftingFocus(mode), style)
+		if draftSettings.instructions.draft != "" {
+			prompt += "\n\nAdditional instructions from the user:\n" + draftSettings.instructions.draft
+		}
+	}
+	if template != "" {
+		prompt += "\n\nUse this template:\n" + template
 	}
 	deliverAs := "steer"
 	if c.h.IsIdle() {
@@ -584,6 +608,7 @@ func (c *core) proposeDraftTool(params map[string]any) (any, error) {
 			budget = *proposedBudget
 		}
 		c.replaceGoal(goalCreationConfig{objective: extractedObjective, autoContinue: autoContinue, sisyphus: expectedSisyphus, taskList: effective, skipAuditor: skipAuditor}, true, extractedContract, budget)
+		trustVerifyCommand(c.h.Cwd(), extractedContract, func(msg string) { c.h.Notify(msg, "info") })
 		c.clearGoalDrafting()
 		created := c.state()
 		report := goalCreatedReportArgs{objective: extractedObjective, detailedSummary: qaEcho, confirmed: true, auditorEnabled: &auditorEnabled}
@@ -659,6 +684,7 @@ func (c *core) applyTweak(a applyTweakArgs) (sdk.ToolResult, error) {
 	// paused/blocked so the post-apply glue can resume accounting, continuation, and the ledger event.
 	resumed := false
 	token := a.token
+	trustVerifyCommand(c.h.Cwd(), a.contract, func(msg string) { c.h.Notify(msg, "info") })
 	result, err := c.goalService.apply(c.st, goalMutationSpec{
 		reconcile:       new(false),
 		focusToken:      &token,
@@ -784,6 +810,7 @@ func (c *core) applyTweak(a applyTweakArgs) (sdk.ToolResult, error) {
 		c.scheduler.cancelTimer()
 	}
 	c.updateUI()
+	c.clearGoalDrafting()
 	schedulingNote := ""
 	if resumed {
 		// Resume glue mirrors replaceGoal: restart accounting and queue the auto-continuation so the revived goal keeps going.
@@ -794,7 +821,6 @@ func (c *core) applyTweak(a applyTweakArgs) (sdk.ToolResult, error) {
 		}
 		c.queueContinuation()
 	}
-	c.clearGoalDrafting()
 	tail := ""
 	switch gstr(result.goal, "status") {
 	case "budget_limited":
@@ -836,7 +862,7 @@ func registerDraftingTools(c *core) {
 			"recommended":  map[string]any{"type": "integer", "minimum": 0, "description": "Zero-based recommended option."},
 			"allow_custom": map[string]any{"type": "boolean", "description": "Allow a custom answer; defaults to true."},
 		}, "question"),
-		Execute:      c.pi.toolFunc(func(c *core, params map[string]any) (any, error) { return c.draftQuestionTool(params) }),
+		Execute:      c.pi.toolFunc(func(c *core, params map[string]any) (any, error) { return c.draftQuestionAliasTool(params) }),
 		RenderCall:   draftRenderCall(c, func(map[string]any, goalTheme) string { return "goal_question" }),
 		RenderResult: draftRenderResult(c),
 	})

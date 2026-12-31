@@ -74,22 +74,20 @@ func TestSkillReadGate(t *testing.T) {
 		[2]string{"", "/agent/skills/noname/SKILL.md"}) +
 		"<available_skills><skill><name>nodesc</name><location>/agent/skills/nodesc/SKILL.md</location></skill></available_skills>"
 	p := policyOf(t, `{"permission":{"*":"ask",`+allowPaths+`,"read":"allow","skill":{"*":"ask","open":"allow","gone":"deny"}}}`)
-	entries := p.visibleSkillEntries(prompt, "/work")
+	visible := p.visibleSkillEntries(prompt, "/work")
 	var names []string
-	for _, e := range entries {
+	for _, e := range visible {
 		names = append(names, e.name+"="+e.state)
 	}
 	eq(t, names, []string{"demo=ask", "open=allow", "a&b=ask"}, "a denied skill, a nameless one and one without a description are not listed")
-	if len(entries) != 3 {
-		t.Fatalf("entries: %#v", entries)
-	}
+	skills := listedSkillEntries(prompt)
 	// The home expansion and the relative `..` walk are POSIX-only: a drive-less path ("/home/…", "../…")
 	// resolves against the working directory on Windows, so the literal expectation never holds there.
 	if runtime.GOOS != "windows" {
-		eq(t, entries[1].location, fakeHome+"/skills/open/SKILL.md", "home expanded")
+		eq(t, visible[1].location, fakeHome+"/skills/open/SKILL.md", "home expanded")
 	}
 	gated := func(path string) bool {
-		v := skillRead("read", map[string]any{"path": path}, entries, "/work")
+		v := skillRead(p, "read", map[string]any{"path": path}, skills, "/work", nil)
 		return v.Block || v.Ask != nil
 	}
 	eq(t, gated("/agent/skills/demo/SKILL.md"), true, "the skill file of an ask skill asks")
@@ -99,16 +97,18 @@ func TestSkillReadGate(t *testing.T) {
 	eq(t, gated(` "@/agent/skills/demo/SKILL.md" `), true, "trimmed, unquoted, @ dropped")
 	eq(t, gated("/agent/skills/demo-x/SKILL.md"), false, "a sibling")
 	eq(t, gated("~/skills/open/SKILL.md"), false, "an allowed skill")
-	eq(t, gated("/agent/skills/gone/SKILL.md"), false, "a denied skill is not listed, so its files are not gated here")
+	gone := skillRead(p, "read", map[string]any{"path": "/agent/skills/gone/SKILL.md"}, skills, "/work", nil)
+	eq(t, gone.Block, true, "a skill deny blocks reading the skill's files (v58.0)")
+	eq(t, strings.Contains(gone.Reason, "Denied by policy: 'skill' (rule 'gone')"), true, "the denial names the skill rule")
 	eq(t, gated("/agent/skills/a&b/x"), true, "XML entities decoded")
 	eq(t, gated("a.txt"), false, "another file")
 	eq(t, gated(""), false, "no path")
-	eq(t, skillRead("bash", map[string]any{"path": "/agent/skills/demo/SKILL.md"}, entries, "/work").Block, false, "only read")
-	sr := skillRead("read", map[string]any{"path": "/agent/skills/demo/SKILL.md"}, entries, "/work")
+	eq(t, skillRead(p, "bash", map[string]any{"path": "/agent/skills/demo/SKILL.md"}, skills, "/work", nil).Block, false, "only read")
+	sr := skillRead(p, "read", map[string]any{"path": "/agent/skills/demo/SKILL.md"}, skills, "/work", nil)
 	eq(t, sr.Ask != nil && sr.Ask.Surface == "skill" && sr.Ask.Value == "demo" && sr.Ask.Tool == "read", true, "the ask names the skill")
-	// yoloMode grants the ask
-	y := policyOf(t, `{"yoloMode":true,"permission":{"*":"ask",`+allowPaths+`,"read":"allow"}}`)
-	eq(t, skillRead("read", map[string]any{"path": "/agent/skills/demo/SKILL.md"}, y.visibleSkillEntries(prompt, "/work"), "/work").Block, false, "yolo")
+	// session auto-approve grants the ask
+	y := policyOf(t, `{"permission":{"*":"ask",`+allowPaths+`,"read":"allow"}}`).SetAutoApprove(true)
+	eq(t, skillRead(y, "read", map[string]any{"path": "/agent/skills/demo/SKILL.md"}, skills, "/work", nil).Block, false, "auto-approve")
 	// isWithinDir edge cases
 	eq(t, isWithinDir("/a/b", "/a/b"), true, "itself")
 	eq(t, isWithinDir("/a", "/a/b"), false, "parent")

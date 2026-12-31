@@ -1,4 +1,38 @@
-# Port record: pi-goal-x (full port, 0.2.0)
+# Port record: pi-goal-x (full port, 0.3.0; upstream sync to v0.39.4)
+
+## Sync: 0.32.3 -> v0.39.4 (`7af53e400bd8a2386c66fec7e4199bd2fd6ecaea`)
+
+The oracle at `port/oracle` was replaced with the unmodified v0.39.4 tree (screenshots omitted, as before). The Go port keeps
+all existing 16 commands, the 0.32.3 core behavior and its tests, and adds these deltas:
+
+- **Execution and continuation (0.33–0.35):** immediate continuation by default with opt-in `idleContinuationBackoff`
+  (one immediate reasoning-only run, then 30/60/120/240/300s, stored in the scheduler's `idle` field), the
+  `maxAutonomousRuns` hard stop, the `maxIdleTurns` idle-turn breaker (default 4; disabled under idle backoff),
+  the external `pi-goal:busy` hold (up to a one-hour fallback), `showContextUsage` (off by default), `/goal-resume <text>`
+  forwarding the text before resuming, and `goal_question` kept registered as an alias of `goal_questionnaire` (the
+  questionnaire form is accepted on either name; manifests keep all eight tool names).
+- **Verification and limits (0.35–0.39):** `Verify command:` extraction and a per-user trust list
+  (`<agent dir>/pi-goal-x-trusted-verify.json`), project `verify` command lists requiring trust, run-before-audit with
+  failure rejecting completion, Escape cancelling a running verify command while the goal stays active,
+  `auditorTimeoutMinutes` and `auditorMaxToolCalls`, `maxGoalMinutes`, `draftStyle: "propose"`, token budgets charged for
+  the final turn (including complete/paused/blocked turns), the completion auditor and the blocker Oracle, prompt-cache
+  statistics (`CacheStats`), request-prefix tracing (`RequestTrace`), the `goal_cache_warning` ledger event and activity row,
+  and `/goal-status verbose` cache and extensibility lines.
+- **Events, dashboard and extensibility (0.37–0.39):** every ledger event is emitted on `pi-goal:event:v1`; dashboard look
+  settings (`mode`, `style` panel/box/plain, `borders`, `maxTaskRows` 0–100 with 0 keeping the current task,
+  `hideCompleted`, `pill`, `bar`, `times`, `spacing`, `colors`, `markers`, with colors/markers/rows merged key by key
+  across global, project and profile); `profiles`/`profile` resolution (environment > profile > project > global) and
+  `/goal-settings profile <name>` plus the new settings menu rows; `schedule.quietHours` (holds, does not pause) and
+  `schedule.pauseAtBudgetPercent`; `sinks` (jsonl, webhook, markdown) and shell `hooks` delivered in the background with
+  per-source problems and a five-second shutdown wait; task templates `/goal #name` / `/sisyphus #name` from
+  `.pi/goal-templates/` and `<agent dir>/goal-templates/`; the JSON `module`, `texts` and locale catalogs are parsed and
+  resolved but their runtime is not ported (settings files using them remain valid).
+- **Tests:** `upstream_039_test.go` covers profile/look merging and validation, defaults and `showContextUsage`, verify
+  extraction/trust/run/timeout, templates and draft style, the `goal_question` alias, dashboard look rendering, idle
+  pacing/quiet hours/corrupt idle state, cache stats/request trace, and jsonl/webhook sinks. No twin ledger/golden
+  recordings were re-recorded in this sync (the 0.32.3 twins and replayed sessions still pass).
+
+## Record for the 0.32.3 port (0.2.0)
 
 | Input | Identity |
 |---|---|

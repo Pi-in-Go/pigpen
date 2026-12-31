@@ -3,7 +3,7 @@
   "name": "@gotgenes/pi-packages",
   "type": "module",
   "description": "Monorepo for @gotgenes pi packages",
-  "packageManager": "pnpm@11.25.0",
+  "packageManager": "pnpm@12.21.0",
   "engines": {
     "node": ">=22"
   },
@@ -12,8 +12,8 @@
     "check": "pnpm -r run check",
     "test": "pnpm -r run test && vitest run",
     "test:scripts": "vitest run",
-    "lint": "biome check . && eslint packages/ && rumdl check . && node scripts/lint/invisible-characters.mjs && node scripts/lint/unicode-escapes.mjs",
-    "lint:fix": "biome check --write . && eslint packages/ --fix && rumdl fmt . && node scripts/lint/invisible-characters.mjs --fix && node scripts/lint/unicode-escapes.mjs --fix",
+    "lint": "biome check . && pnpm -r --workspace-concurrency=1 exec eslint . && rumdl check . && node scripts/lint/invisible-characters.mjs && node scripts/lint/unicode-escapes.mjs && node scripts/lint/module-tree.mjs",
+    "lint:fix": "biome check --write . && pnpm -r --workspace-concurrency=1 exec eslint . --fix && rumdl fmt . && node scripts/lint/invisible-characters.mjs --fix && node scripts/lint/unicode-escapes.mjs --fix",
     "format": "biome format --write .",
     "fallow": "fallow",
     "fallow:audit": "fallow audit",
@@ -23,11 +23,13 @@
   },
   "devDependencies": {
     "@biomejs/biome": "catalog:",
-    "@vitest/coverage-istanbul": "catalog:",
+    "@vitest/coverage-v8": "catalog:",
     "eslint": "catalog:",
     "fallow": "catalog:",
+    "fallow-type-aware": "catalog:",
     "globals": "catalog:",
     "rumdl": "catalog:",
+    "typescript": "catalog:",
     "typescript-eslint": "catalog:",
     "vitest": "catalog:"
   }

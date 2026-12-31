@@ -46,24 +46,22 @@ func TestAFailedModelLookupFallsBackToOfflineAndSaysWhy(t *testing.T) {
 	}
 }
 
-// The transcript visibility of a steer follows PIGPEN_WARDEN_STEER_VISIBLE; the custom type is the original's.
-func TestSteerVisibilityFollowsTheEnvironmentAndTheTypeIsTheOriginals(t *testing.T) {
-	for _, tc := range []struct {
-		env  string
-		want bool
-	}{{"", true}, {"1", true}, {"0", false}, {"off", false}} {
-		c := on(BackendTypeSafe)
-		c.Action.IntentTraceOnly = "none"
-		h := startHarness(t, harnessOpts{cfg: c, env: map[string]string{"PIGPEN_WARDEN_STEER_VISIBLE": tc.env}})
-		h.ts.set(map[string]float64{"intent_mismatch": 0.95, "mutates": 0.9})
-		h.say("user", "clean the build")
-		h.assistantCalls("Let me first list what is in build/.", map[string]string{"id": "c1", "name": "bash", "args": `{"command":"rm -rf build"}`})
-		h.start()
-		h.toolCall("bash", "c1", map[string]any{"command": "rm -rf build"})
-		steers := h.steers()
-		if len(steers) != 1 || steers[0].Display != tc.want || steers[0].Type != "pi-warden-steer" {
-			t.Errorf("env %q: %+v", tc.env, steers)
+// A guard notice is recorded in the trace and never sent as a custom message (v2.0 notice channel).
+func TestGuardNoticesDoNotEnterTheConversation(t *testing.T) {
+	c := on(BackendTypeSafe)
+	h := startHarness(t, harnessOpts{cfg: c})
+	h.ts.set(map[string]float64{"intent_mismatch": 0.95, "mutates": 0.9})
+	h.say("user", "clean the build")
+	h.assistantCalls("Let me first list what is in build/.", map[string]string{"id": "c1", "name": "bash", "args": `{"command":"rm -rf build"}`})
+	h.start()
+	h.toolCall("bash", "c1", map[string]any{"command": "rm -rf build"})
+	for _, m := range h.messages() {
+		if m.Type == steerType {
+			t.Errorf("a guard notice was sent as a steer message: %+v", m)
 		}
+	}
+	if trace := h.traceText(); !strings.Contains(trace, "intent mismatch 0.95") {
+		t.Errorf("trace lacks the notice: %s", trace)
 	}
 }
 

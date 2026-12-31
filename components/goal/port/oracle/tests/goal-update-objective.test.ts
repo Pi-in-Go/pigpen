@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 
-import { buildCompletionReport, findSubtaskDepthViolation, validateTaskListProposal } from "../extensions/goal-policy.ts";
+import { buildCompletionReport, findSubtaskDepthViolation } from "../extensions/goal-policy.ts";
 import { createGoal } from "../extensions/goal-record.ts";
 import {
 	archiveGoalFile,
@@ -12,13 +11,14 @@ import {
 	writeActiveGoalFile,
 } from "../extensions/storage/goal-files.ts";
 import type { GoalRecord } from "../extensions/goal-record.ts";
+import { tempDir } from "./support/fs.ts";
 
 interface TestContext {
 	cwd: string;
 }
 
 function tempCtx(): TestContext {
-	return { cwd: mkdtempSync(path.join(tmpdir(), "goal-update-objective-test-")) };
+	return { cwd: tempDir("goal-update-objective-test-") };
 }
 
 function cleanup(ctx: TestContext): void {
@@ -43,7 +43,7 @@ function makeGoal(overrides: Partial<GoalRecord> = {}): GoalRecord {
 // ─── updatedObjective schema rejection (removed from the model surface) ──────
 
 test("update_goal schema has additionalProperties: false and no updatedObjective", () => {
-	const source = readFileSync("extensions/goal-core-tools.ts", "utf8");
+	const source = readFileSync("extensions/goal-tool-defs.ts", "utf8");
 	const updateGoalIdx = source.indexOf('name: "update_goal"');
 	assert.ok(updateGoalIdx >= 0, "must find update_goal tool registration");
 	const registerBlock = source.substring(updateGoalIdx, updateGoalIdx + 4000);
@@ -56,29 +56,6 @@ test("update_goal schema has additionalProperties: false and no updatedObjective
 	assert.equal(source.includes('name: "complete_goal"'), false,
 		"complete_goal tool registration must be removed");
 });
-
-test("update_goal routes complete directly to the shared completion flow", () => {
-	const source = readFileSync("extensions/goal-core-tools.ts", "utf8");
-	// The completion flow is reached directly from the update_goal executor for
-	// status=complete; blocked and paused route to their own flows. The claim
-	// is a single scalar parameter — no options object, no paperwork fields.
-	assert.ok(!source.includes("params.updatedObjective"),
-		"Phase 1 updatedObjective handling must be removed");
-	assert.ok(source.includes("completion_summary: Type.Optional(Type.String"),
-		"public schema carries the scalar completion_summary claim");
-	assert.ok(!source.includes("verificationSummary?: string"),
-		"internal options type must not carry verificationSummary");
-	assert.ok(!source.includes("confirmBypassAuditor"),
-		"internal options type must not carry confirmBypassAuditor");
-	assert.ok(source.includes("return deps.runGoalCompletionFlow(core, ctx, params.completion_summary);"),
-		"executor must route status=complete to the completion flow with the scalar claim");
-	assert.ok(!source.includes("updatedObjective"),
-		"handler must not reference updatedObjective in error messages");
-});
-
-// ─── completion flow unaffected ────────────────────────────────────────────
-
-// ─── completion flow unaffected ────────────────────────────────────────────
 
 test("update_goal(complete) with status=complete still works (completion flow unchanged)", () => {
 	const ctx = tempCtx();
@@ -270,11 +247,10 @@ test("tweak persist path: task validation rejects deep subtasks", () => {
 	const ctx = tempCtx();
 	try {
 		const goal = makeGoal({ objective: "Test validation" });
-		const active = writeActiveGoalFile(ctx, goal);
+		void writeActiveGoalFile(ctx, goal);
 
 		// Tasks with subtask depth > 1 (default max) — this is what the
 		// handler's findSubtaskDepthViolation call would catch at confirm time.
-		// We verify the goal can be written but that validateTaskListProposal
 		const deepTasks = [{
 			id: "t1", title: "Parent", status: "pending" as const,
 			subtasks: [{
@@ -290,20 +266,10 @@ test("tweak persist path: task validation rejects deep subtasks", () => {
 		assert.ok(depthViolation, "must reject tasks with subtask depth > 1");
 		assert.ok(depthViolation.includes("subtask nesting depth"),
 			`must mention depth violation. Got: ${depthViolation}`);
-
-		// Also verify that validateTaskListProposal rejects it
-		const proposalResult = validateTaskListProposal({ goal: tweakedRecord(active), tasks: deepTasks });
-		assert.equal(proposalResult.ok, false, "must reject deep subtasks");
-		assert.ok(proposalResult.message.includes("depth"),
-			`must mention depth. Got: ${proposalResult.message}`);
 	} finally {
 		cleanup(ctx);
 	}
 });
-
-function tweakedRecord(g: GoalRecord): GoalRecord {
-	return { ...g, status: "active" as const, autoContinue: true };
-}
 
 // ─── prompt evolution instruction ────────────────────────────────────────────
 

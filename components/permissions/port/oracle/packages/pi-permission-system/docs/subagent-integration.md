@@ -147,11 +147,20 @@ When `@gotgenes/pi-permission-system` is not installed, an implementation emits 
 
 When a delegated or routed subagent cannot decide an `ask` where it runs — because it has no UI of its own, or because it names a parent session that is answering for it — the confirmation request is forwarded through Pi session directories instead.
 The main interactive session polls for forwarded requests, shows the confirmation prompt, writes the response, and the subagent resumes once that decision is available.
+A session without a UI polls too while its [auto-approve](configuration.md#auto-approve) covers forwarded asks, and answers them without a prompt.
 A parent `allow`/`deny` rule governs a child's escalation directly (the serving node resolves it as recorded authority before prompting), and a "whole session" grant recorded on the parent auto-approves later forwards of the same pattern.
+For a chained bash command, the parent judges every command the child left asking, not only the first, and the most restrictive answer decides.
+The parent matches each of those commands in the spellings the child computed for it (the home-expanded form and absolute path arguments), since only the child knows its working directory and whether the command rebinds `HOME`.
+A wrapper command (`sudo rm x`, `bash -c 'cd /tmp && rm x'`) also carries the commands it runs, as the child's parse found them and in the spellings the child computed for each (an inline shell's payload gets no absolute path arguments, since the child does not resolve them), and a parent `deny` on any of them denies it, as the child's own gate does.
+Each command also carries the child's config denies its suggested session pattern would cover, so when an authorizer link on the parent settles part of the chain, the narrowed prompt grants the rest what the child's own prompt offered.
+The exception is a bash command a [synthetic floor](configuration.md#fail-closed-behavior) covers (a wrapper such as `sudo` or `bash -c`, or a command the parser could not resolve): the child forwards the floor with the ask whatever rule its own policy asked on, and a parent `allow` rule escalates it to the parent's prompt instead of approving it, as the parent's own gate would.
 
 This keeps `ask` policies usable even when the original permission check happens inside a non-UI execution context.
 
 For in-process child sessions, detection and forwarding use the event-driven registration described above.
+
+The same registration carries a parent's [unrestricted mode](configuration.md#unrestricted) to its children: a child walks its parent links to the nearest ancestor whose `spawned` scope is on and is allowed there, live, without forwarding anything.
+An out-of-process child stays restricted: an implementation owes nothing for it, and the clause that would carry the mode across a process boundary is deferred until an implementation would use it ([#1197]).
 
 ### When nobody answers
 
@@ -161,17 +170,20 @@ The polling session publishes the session id it polls, and a child checks that i
 The announcement goes out on two channels, because a child cannot always reach the same one.
 A child running inside its parent's process reads a process-global registry.
 A stale mark left in that registry by a session that died without `session_shutdown` suppresses the fast-fail and falls back to the timeout — the safe direction for that channel.
-A child running as a separate `pi` process (the `PI_SUBAGENT_PARENT_SESSION` path) shares no memory with its parent, so it reads a heartbeat record the serving session refreshes under `<agent dir>/sessions/permission-forwarding/serving/`, holding the served session id, the serving process id, and the time it was last refreshed.
+A child running as a separate `pi` process (the `PI_SUBAGENT_PARENT_SESSION` path) shares no memory with its parent, so it reads a heartbeat record the serving session refreshes under `<forwarding dir>/serving/`, holding the served session id, the serving process id, and the time it was last refreshed.
+The forwarding directory is `<agent dir>/sessions/permission-forwarding`, or `$PI_CODING_AGENT_SESSION_DIR/permission-forwarding` when that variable is set, so relocating Pi's session store takes the heartbeat with it.
+Only the inherited variable counts, not `--session-dir` or `settings.sessionDir`: a parent and its child must compute the same directory, so a spawner that overrides the variable for its child splits them.
+The record is rewritten every 30 seconds, and at the next quarter-second poll when it goes missing.
 That `serving/` directory is created on demand and never removed.
 
 For an out-of-process target, four things count as "not draining":
 
-| What the child finds                              | What it means                                                                |
-| ------------------------------------------------- | ---------------------------------------------------------------------------- |
-| No record                                         | The parent exited, never served, or runs a version that does not publish one |
-| A record naming a process that is gone            | The parent was killed rather than shut down                                  |
-| A record nobody has refreshed for several seconds | The parent's process survives but has stopped polling                        |
-| A record for a different session id               | The child is forwarding somewhere nobody is listening                        |
+| What the child finds                                  | What it means                                                                                                 |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| No record                                             | The parent exited, never served, or runs a version that does not publish one                                  |
+| A record naming a process that is gone                | The parent was killed rather than shut down                                                                   |
+| A record nobody has refreshed for a minute and a half | The parent's process survives but has stopped polling (suspended, or killed with its process id since reused) |
+| A record for a different session id                   | The child is forwarding somewhere nobody is listening                                                         |
 
 If the target is not draining its inbox, the child gives up after a two-second grace window (`PERMISSION_FORWARDING_SERVING_GRACE_MS`) rather than waiting out `forwardingTimeoutMs`, and the tool is blocked with:
 
@@ -184,6 +196,8 @@ permission requests.
 The grace window exists so a request that arrives while the parent is switching sessions is not abandoned in the gap.
 Absence of a record is deliberately **not** read as unknown: a cleanly exited parent leaves nothing behind, so treating absence as "maybe serving" would restore the full-timeout stall that the heartbeat exists to end.
 A target that *is* draining its inbox is waited on for the full `forwardingTimeoutMs`, however long the human takes to decide.
+The exception is the serving session's own `promptTimeoutMs`: when it is set and nobody answers the forwarded prompt within it, the serving session denies the request as unanswered and the child receives that decision, telling its agent that nobody answered rather than that the user refused.
+Keep `promptTimeoutMs` below `forwardingTimeoutMs`, or the child can give up while the parent's prompt is still open.
 That includes a parent whose human is still deliberating at an earlier forwarded prompt: it keeps refreshing its heartbeat throughout, so a second child does not read it as gone.
 
 Every other way the forwarding path can give up — an unresolvable parent session, forwarding directories that cannot be created, a request that cannot be written, an unreadable response, and the timeout itself — is reported the same way: as approval being unavailable, with a reason naming the specific failure.
@@ -206,6 +220,7 @@ The serving node records its decider on the response — a rule of its own (with
 
 That is the difference between a human approving a subagent's request and the parent's policy approving it on their behalf — two outcomes that were previously indistinguishable in the log.
 An older parent that sends no decider yields `"decision": null`: the hop is still recorded, and the answer is still honored.
+A rule decider's `origin` is a structured rule origin; a parent and child on either side of the version that made it one read each other's rule decider as none, so the child records `"decision": null` for that answer, and still honors it.
 
 ### Upgrading
 
@@ -213,6 +228,12 @@ Upgrade the parent before relying on the out-of-process signal — in practice, 
 
 A parent session still running a version that predates the heartbeat publishes none, and a child on a version that expects one reads that absence as "not draining" and gives up in about two seconds.
 That only happens in the window where an upgrade lands while a parent session is already running, and it resolves as soon as that session restarts.
+
+The parent and child must also agree on the heartbeat's timing.
+A parent that refreshes every 30 seconds, read by a child on a version that expects a refresh every second, looks stale to that child for most of each interval, so the child gives up in about two seconds there too.
+This arises only when a child loads an older copy of the package than its parent, such as a project-pinned install, and it ends once both run the same version.
+
+The forwarding directory itself moves with `PI_CODING_AGENT_SESSION_DIR`, so a parent and child on either side of that change look in different places when the variable is set, with the same two-second outcome.
 Nothing needs to be edited, and in-process children are unaffected: parent and child there are the same running copy by construction.
 
 ---
@@ -295,3 +316,4 @@ In this example the subagent extension restricts visibility to `bash` and `read`
 [ADR 0007]: https://github.com/gotgenes/pi-packages/blob/main/packages/pi-permission-system/docs/decisions/0007-model-judge-authorizer-chain-adr.md
 [ADR 0012]: https://github.com/gotgenes/pi-packages/blob/main/packages/pi-permission-system/docs/decisions/0012-cross-node-extension-contract.md
 [ADR-0002]: https://github.com/gotgenes/pi-packages/blob/main/packages/pi-subagents/docs/decisions/0002-extensions-on-a-minimal-core.md
+[#1197]: https://github.com/gotgenes/pi-packages/issues/1197

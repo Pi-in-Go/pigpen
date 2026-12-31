@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
@@ -10,7 +10,6 @@ import {
   test,
   vi,
 } from "vitest";
-import { buildResolvedIntentFromMatchValues } from "#src/access-intent/input-normalizer";
 import type { Authorizer } from "#src/authority/authorizer";
 import { AuthorizerRegistry } from "#src/authority/authorizer-registry";
 import { AuthorizerSelection } from "#src/authority/authorizer-selection";
@@ -22,7 +21,6 @@ import {
 import type { ForwarderContext } from "#src/authority/forwarder-context";
 import type { PermissionPromptDecision } from "#src/authority/permission-dialog";
 import type {
-  ForwardedAccessIntent,
   ForwardedPermissionRequest,
   ForwardedPermissionResponse,
 } from "#src/authority/permission-forwarding";
@@ -30,7 +28,6 @@ import {
   PermissionPrompter,
   type PromptPermissionDetails,
 } from "#src/authority/permission-prompter";
-import { PermissionResolver } from "#src/policy/permission-resolver";
 import type { PermissionQuery } from "#src/service";
 import type { PermissionDecisionEvent } from "#src/service/permission-events";
 import { SessionRules } from "#src/session/session-rules";
@@ -53,7 +50,6 @@ import {
   makeSubagentRegistry,
 } from "#test/helpers/forwarding-fixtures";
 import { makeCheckResult } from "#test/helpers/handler-fixtures";
-import { createManagerWithConfig } from "#test/helpers/manager-harness";
 import { makePromptPayload } from "#test/helpers/prompt-details-fixtures";
 
 let temp: ForwardingTempDir | undefined;
@@ -64,12 +60,13 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+/** The response written for the request file `requests/<fileStem>.json`. */
 function readResponse(
   dir: ForwardingTempDir,
-  requestId: string,
+  fileStem: string,
 ): ForwardedPermissionResponse {
   const raw = readFileSync(
-    join(dir.location.responsesDir, `${requestId}.json`),
+    join(dir.location.responsesDir, `${fileStem}.json`),
     "utf-8",
   );
   return JSON.parse(raw) as ForwardedPermissionResponse;
@@ -127,6 +124,149 @@ async function escalateForwardedAsk(
   return escalator.lastDetails();
 }
 
+/**
+ * Drive one forwarded request to escalation under a policy answering `served`,
+ * and return the details of its `forwarded_permission.prompted` entry.
+ *
+ * The entry also carries the request's log context (paths, session ids), so
+ * the tests below match the fields they pin and assert `floor`'s absence
+ * separately.
+ */
+async function promptedEntryFor(
+  request: Partial<ForwardedPermissionRequest>,
+  served: PermissionCheckResult,
+): Promise<unknown> {
+  temp = createForwardingTempDir("parent-session");
+  temp.writeRequest(request);
+  const logger = { review: vi.fn(), debug: vi.fn() };
+  const server = new ForwardedRequestServer(
+    makeServerDeps({
+      forwardingDir: temp.forwardingDir,
+      logger,
+      policy: { resolve: vi.fn(() => served) },
+    }),
+  );
+
+  await server.processInbox(
+    makeForwarderContext({ hasUI: true, sessionId: "parent-session" }),
+  );
+
+  return logger.review.mock.calls.find(
+    ([event]) => event === "forwarded_permission.prompted",
+  )?.[1];
+}
+
+describe("processInbox — the floor on the prompted entry", () => {
+  const WRAPPER = "<indirection-bash-wrapper>";
+  const flooredCheck = makeCheckResult({
+    state: "ask",
+    source: "bash",
+    matchedPattern: WRAPPER,
+    floor: WRAPPER,
+  });
+  const ownRuleCheck = makeCheckResult({
+    state: "ask",
+    source: "bash",
+    matchedPattern: "*",
+  });
+
+  test("names the floor that clamped this node's allow", async () => {
+    const entry = await promptedEntryFor(
+      {
+        id: "req-floored",
+        source: "tool_call",
+        surface: "bash",
+        value: "sudo rm x",
+        accessIntent: makeForwardedAccessIntent({
+          matchValues: ["sudo rm x"],
+          floor: WRAPPER,
+        }),
+      },
+      flooredCheck,
+    );
+
+    expect(entry).toMatchObject({ requestId: "req-floored", floor: WRAPPER });
+  });
+
+  test("names the floor a unit carried when the child raised none", async () => {
+    const entry = await promptedEntryFor(
+      {
+        id: "req-unit-floor",
+        source: "tool_call",
+        surface: "bash",
+        value: "sudo rm x",
+        accessIntent: makeForwardedAccessIntent({
+          matchValues: ["sudo rm x"],
+          askingUnits: [
+            { command: "sudo rm x", matchedPattern: "*", floor: WRAPPER },
+          ],
+        }),
+      },
+      flooredCheck,
+    );
+
+    expect(entry).toMatchObject({
+      requestId: "req-unit-floor",
+      floor: WRAPPER,
+    });
+  });
+
+  test("names what the child protected", async () => {
+    const entry = await promptedEntryFor(
+      {
+        id: "req-protected",
+        source: "tool_call",
+        surface: "bash",
+        value: "pi --auto-approve",
+        accessIntent: makeForwardedAccessIntent({
+          matchValues: ["pi --auto-approve"],
+          selfProtection: "relaxed-launch",
+        }),
+      },
+      makeCheckResult({
+        state: "ask",
+        source: "bash",
+        matchedPattern: "<relaxed-pi-launch>",
+      }),
+    );
+
+    expect(entry).toMatchObject({
+      requestId: "req-protected",
+      selfProtection: "relaxed-launch",
+    });
+  });
+
+  test("names no floor when this node asked by its own rule", async () => {
+    const entry = await promptedEntryFor(
+      {
+        id: "req-own-rule",
+        source: "tool_call",
+        surface: "bash",
+        value: "sudo rm x",
+        accessIntent: makeForwardedAccessIntent({
+          matchValues: ["sudo rm x"],
+          floor: WRAPPER,
+        }),
+      },
+      ownRuleCheck,
+    );
+
+    expect(entry).toMatchObject({ requestId: "req-own-rule" });
+    expect(entry).not.toHaveProperty("floor");
+    expect(entry).not.toHaveProperty("selfProtection");
+  });
+
+  test("names no floor when the request carries no access intent", async () => {
+    const entry = await promptedEntryFor(
+      { id: "req-legacy-floor", source: "tool_call", surface: "bash" },
+      flooredCheck,
+    );
+
+    expect(entry).toMatchObject({ requestId: "req-legacy-floor" });
+    expect(entry).not.toHaveProperty("floor");
+  });
+});
+
 describe("processInbox — recorded-authority resolution", () => {
   test("auto-approves and writes an approved response when the serving policy allows", async () => {
     temp = createForwardingTempDir("parent-session");
@@ -145,7 +285,7 @@ describe("processInbox — recorded-authority resolution", () => {
       makeCheckResult({
         state: "allow",
         matchedPattern: "git *",
-        origin: "global",
+        origin: { layer: "config", scope: "global", file: "/global.json" },
       }),
     );
     const escalate = vi.fn();
@@ -164,7 +304,7 @@ describe("processInbox — recorded-authority resolution", () => {
       makeForwarderContext({ hasUI: true, sessionId: "parent-session" }),
     );
 
-    expect(resolve).toHaveBeenCalledWith(accessIntent);
+    expect(resolve).toHaveBeenCalledWith(accessIntent, "req-allow");
     expect(escalate).not.toHaveBeenCalled();
     // The serving node's own rule decided, and the response names it: the
     // child's log entry would otherwise say only that the parent approved.
@@ -175,7 +315,7 @@ describe("processInbox — recorded-authority resolution", () => {
         kind: "rule",
         surface: "bash",
         pattern: "git *",
-        origin: "global",
+        origin: { layer: "config", scope: "global", file: "/global.json" },
       },
     });
     expect(logger.review).toHaveBeenCalledWith(
@@ -204,7 +344,7 @@ describe("processInbox — recorded-authority resolution", () => {
       makeCheckResult({
         state: "deny",
         matchedPattern: "rm *",
-        origin: "project",
+        origin: { layer: "config", scope: "project", file: "/project.json" },
       }),
     );
     const escalate = vi.fn();
@@ -223,7 +363,7 @@ describe("processInbox — recorded-authority resolution", () => {
       makeForwarderContext({ hasUI: true, sessionId: "parent-session" }),
     );
 
-    expect(resolve).toHaveBeenCalledWith(accessIntent);
+    expect(resolve).toHaveBeenCalledWith(accessIntent, "req-deny");
     expect(escalate).not.toHaveBeenCalled();
     const response = readResponse(temp, "req-deny");
     expect(response).toMatchObject({
@@ -233,7 +373,7 @@ describe("processInbox — recorded-authority resolution", () => {
         kind: "rule",
         surface: "bash",
         pattern: "rm *",
-        origin: "project",
+        origin: { layer: "config", scope: "project", file: "/project.json" },
       },
     });
     // A rule with no reason carries none; `toMatchObject` cannot assert a
@@ -268,7 +408,11 @@ describe("processInbox — recorded-authority resolution", () => {
             makeCheckResult({
               state: "deny",
               matchedPattern: "git push --force*",
-              origin: "project",
+              origin: {
+                layer: "config",
+                scope: "project",
+                file: "/project.json",
+              },
               reason: "force pushes are blocked",
             }),
           ),
@@ -383,7 +527,7 @@ describe("processInbox — recorded-authority resolution", () => {
       makeForwarderContext({ hasUI: true, sessionId: "parent-session" }),
     );
 
-    expect(resolve).toHaveBeenCalledWith(accessIntent);
+    expect(resolve).toHaveBeenCalledWith(accessIntent, "req-ask");
     expect(escalate).toHaveBeenCalledWith({
       requestId: "req-ask",
       source: "tool_call",
@@ -413,7 +557,9 @@ describe("processInbox — recorded-authority resolution", () => {
           value: "git push",
           matchedPattern: null,
           commandContext: null,
+          matchedSpelling: null,
           executedUnit: null,
+          decidingPath: null,
         },
         evidence: [],
         annotations: [],
@@ -610,6 +756,118 @@ describe("processInbox — child-fixed access facts on the escalated ask", () =>
     });
   });
 
+  test("carries the floor that raised a bash ask onto the escalated ask details", async () => {
+    const details = await escalateForwardedAsk({
+      id: "req-floor-facts",
+      source: "tool_call",
+      surface: "bash",
+      value: "sudo rm x",
+      accessIntent: makeForwardedAccessIntent({
+        matchValues: ["sudo rm x"],
+        floor: "<indirection-bash-wrapper>",
+      }),
+    });
+
+    expect(details.accessIntent).toEqual({
+      surface: "bash",
+      matchValues: ["sudo rm x"],
+      boundaryValue: null,
+      floor: "<indirection-bash-wrapper>",
+    });
+  });
+
+  test("carries a bash chain's asking units onto the escalated ask details", async () => {
+    const details = await escalateForwardedAsk({
+      id: "req-units-facts",
+      source: "tool_call",
+      surface: "bash",
+      value: "ls && sudo ~/y",
+      accessIntent: makeForwardedAccessIntent({
+        matchValues: ["ls"],
+        askingUnits: [
+          { command: "ls" },
+          {
+            command: "sudo ~/y",
+            spellings: ["sudo /h/y"],
+            floor: "<indirection-bash-wrapper>",
+            executedCommands: [
+              {
+                command: "bash -c 'rm x'",
+                executedCommands: [{ command: "rm x" }],
+              },
+            ],
+          },
+        ],
+      }),
+    });
+
+    expect(details.accessIntent).toEqual({
+      surface: "bash",
+      matchValues: ["ls"],
+      boundaryValue: null,
+      askingUnits: [
+        { command: "ls" },
+        {
+          command: "sudo ~/y",
+          spellings: ["sudo /h/y"],
+          floor: "<indirection-bash-wrapper>",
+          executedCommands: [
+            {
+              command: "bash -c 'rm x'",
+              executedCommands: [{ command: "rm x" }],
+            },
+          ],
+        },
+      ],
+    });
+  });
+
+  test("carries the child's nothing-on-disk license onto the escalated ask details", async () => {
+    const details = await escalateForwardedAsk({
+      id: "req-license-facts",
+      source: "tool_call",
+      surface: "bash",
+      value: "officecli set data.xlsx /Sheet1/B1",
+      accessIntent: makeForwardedAccessIntent({
+        surface: "external_directory",
+        matchValues: ["/Sheet1/B1"],
+        boundaryValue: "/Sheet1/B1",
+        delegationLicense: "nothing-on-disk",
+      }),
+    });
+
+    // Projected from the child's fact, never re-probed on this node (ADR 0008).
+    expect(details.accessIntent).toStrictEqual({
+      surface: "external_directory",
+      matchValues: ["/Sheet1/B1"],
+      boundaryValue: "/Sheet1/B1",
+      delegationLicense: "nothing-on-disk",
+    });
+  });
+
+  test("carries what the child's gate protected onto the escalated ask details", async () => {
+    const details = await escalateForwardedAsk({
+      id: "req-protected-facts",
+      source: "tool_call",
+      surface: "edit",
+      value: "/repo/.pi/agents/a.md",
+      accessIntent: makeForwardedAccessIntent({
+        surface: "path",
+        matchValues: ["/repo/.pi/agents/a.md"],
+        boundaryValue: "/repo/.pi/agents/a.md",
+        selfProtection: "policy-file",
+      }),
+    });
+
+    // The serving node's links and auto-approve read it here to refuse.
+    expect(details.accessIntent).toStrictEqual({
+      surface: "path",
+      matchValues: ["/repo/.pi/agents/a.md"],
+      boundaryValue: "/repo/.pi/agents/a.md",
+      selfProtection: "policy-file",
+    });
+  });
+
   test("omits accessIntent entirely for a version-skew request that carried none", async () => {
     const details = await escalateForwardedAsk({
       id: "req-skew-facts",
@@ -637,7 +895,9 @@ describe("processInbox — the child's payload on the escalated ask", () => {
         value: "git push",
         matchedPattern: "git *",
         commandContext: null,
+        matchedSpelling: null,
         executedUnit: null,
+        decidingPath: null,
       },
       evidence: [
         { label: "full command", text: "git push --force", detail: null },
@@ -700,7 +960,9 @@ describe("processInbox — the child's payload on the escalated ask", () => {
         value: "/tmp/x",
         matchedPattern: null,
         commandContext: null,
+        matchedSpelling: null,
         executedUnit: null,
+        decidingPath: null,
       },
       evidence: [],
       annotations: [],
@@ -730,7 +992,7 @@ describe("processInbox — bounded delegation over forwarded asks", () => {
       }),
     });
 
-    const enclosed = encloseInDelegationEnvelope(allowingLink);
+    const enclosed = encloseInDelegationEnvelope("judge", allowingLink);
 
     // The gate surface, not the displayed tool name, decides exclusion — so a
     // forwarded path ask is capped exactly like the same ask made locally.
@@ -746,8 +1008,29 @@ describe("processInbox — bounded delegation over forwarded asks", () => {
       accessIntent: makeForwardedAccessIntent({ matchValues: ["npm test"] }),
     });
 
-    const enclosed = encloseInDelegationEnvelope(allowingLink);
+    const enclosed = encloseInDelegationEnvelope("judge", allowingLink);
 
+    expect(await enclosed(details, query, log)).toEqual({ kind: "allow" });
+  });
+
+  test("passes a link's allow on a forwarded external_directory ask the child licensed", async () => {
+    const details = await escalateForwardedAsk({
+      id: "req-envelope-licensed",
+      source: "tool_call",
+      surface: "bash",
+      value: "officecli set data.xlsx /Sheet1/B1",
+      accessIntent: makeForwardedAccessIntent({
+        surface: "external_directory",
+        matchValues: ["/Sheet1/B1"],
+        boundaryValue: "/Sheet1/B1",
+        delegationLicense: "nothing-on-disk",
+      }),
+    });
+
+    const enclosed = encloseInDelegationEnvelope("judge", allowingLink);
+
+    // The license crossed the wire, so the serving node honors the allow
+    // exactly as it would for the same ask made locally.
     expect(await enclosed(details, query, log)).toEqual({ kind: "allow" });
   });
 });
@@ -830,6 +1113,155 @@ describe("processInbox — the serving node's chain adjudicates a forwarded ask"
     });
     expect(requestPermissionDecision).not.toHaveBeenCalled();
   });
+
+  test("a link that allows part of a forwarded chain narrows the serving dialog and its whole-session grant", async () => {
+    temp = createForwardingTempDir("parent-session");
+    temp.writeRequest({
+      id: "req-partial",
+      source: "tool_call",
+      surface: "bash",
+      value: 'F="a b"',
+      accessIntent: makeForwardedAccessIntent({
+        matchValues: ['F="a b"'],
+        askingUnits: [
+          { command: 'F="a b"', matchedPattern: "*" },
+          { command: "git commit -m x", matchedPattern: "*" },
+        ],
+      }),
+      sessionApproval: {
+        grants: [
+          { surface: "bash", pattern: 'F="a *' },
+          { surface: "bash", pattern: "git commit *" },
+        ],
+      },
+    });
+
+    const registry = new AuthorizerRegistry();
+    registerLink(registry, "assignments", {
+      kind: "allow_units",
+      units: ['F="a b"'],
+    });
+    const requestPermissionDecision = vi.fn().mockResolvedValue({
+      approved: true,
+      state: "approved_for_serving_session",
+      decidedBy: DECIDED_BY_HUMAN,
+    });
+    const logger = makeAuthorizerLog();
+    const selection = new AuthorizerSelection(
+      makeAuthorizerSelectionDeps({
+        prompter: new PermissionPrompter({ logger }),
+        authorizerRegistry: registry,
+        getAuthorizerChain: () => ["assignments"],
+        requestPermissionDecision,
+        logger,
+      }),
+    );
+    selection.activate({
+      ...makeServingCtx(),
+      cwd: "/serving",
+      sessionManager: { getSessionName: () => undefined },
+    } as unknown as ExtensionContext);
+    const recorder = new SessionRules();
+
+    const server = new ForwardedRequestServer(
+      makeServerDeps({
+        forwardingDir: temp.forwardingDir,
+        logger,
+        policy: { resolve: vi.fn(() => makeCheckResult({ state: "ask" })) },
+        escalator: selection,
+        recorder,
+      }),
+    );
+
+    await server.processInbox(
+      makeForwarderContext({ hasUI: true, sessionId: "parent-session" }),
+    );
+
+    // The serving human is shown only what is still undecided, and the
+    // whole-session grant records only that.
+    expect(requestPermissionDecision).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.any(String),
+      expect.objectContaining({
+        request: expect.objectContaining({ value: "git commit -m x" }),
+      }),
+      expect.anything(),
+    );
+    expect(
+      recorder.getRuleset().map(({ surface, pattern }) => [surface, pattern]),
+    ).toEqual([["bash", "git commit *"]]);
+  });
+
+  test("a forwarded chain narrowed by a link keeps the child's exact grant for a unit whose pattern covers a deny", async () => {
+    temp = createForwardingTempDir("parent-session");
+    temp.writeRequest({
+      id: "req-partial-deny",
+      source: "tool_call",
+      surface: "bash",
+      value: 'F="a b"',
+      accessIntent: makeForwardedAccessIntent({
+        matchValues: ['F="a b"'],
+        askingUnits: [
+          { command: 'F="a b"', matchedPattern: "*" },
+          {
+            command: "systemctl restart nginx",
+            matchedPattern: "*",
+            coveredDenies: ["systemctl restart trader"],
+          },
+        ],
+      }),
+      sessionApproval: {
+        grants: [
+          { surface: "bash", pattern: 'F="a *' },
+          { surface: "bash", pattern: "systemctl restart nginx" },
+        ],
+      },
+    });
+
+    const registry = new AuthorizerRegistry();
+    registerLink(registry, "assignments", {
+      kind: "allow_units",
+      units: ['F="a b"'],
+    });
+    const logger = makeAuthorizerLog();
+    const selection = new AuthorizerSelection(
+      makeAuthorizerSelectionDeps({
+        prompter: new PermissionPrompter({ logger }),
+        authorizerRegistry: registry,
+        getAuthorizerChain: () => ["assignments"],
+        requestPermissionDecision: vi.fn().mockResolvedValue({
+          approved: true,
+          state: "approved_for_serving_session",
+          decidedBy: DECIDED_BY_HUMAN,
+        }),
+        logger,
+      }),
+    );
+    selection.activate({
+      ...makeServingCtx(),
+      cwd: "/serving",
+      sessionManager: { getSessionName: () => undefined },
+    } as unknown as ExtensionContext);
+    const recorder = new SessionRules();
+
+    const server = new ForwardedRequestServer(
+      makeServerDeps({
+        forwardingDir: temp.forwardingDir,
+        logger,
+        policy: { resolve: vi.fn(() => makeCheckResult({ state: "ask" })) },
+        escalator: selection,
+        recorder,
+      }),
+    );
+
+    await server.processInbox(
+      makeForwarderContext({ hasUI: true, sessionId: "parent-session" }),
+    );
+
+    expect(
+      recorder.getRuleset().map(({ surface, pattern }) => [surface, pattern]),
+    ).toEqual([["bash", "systemctl restart nginx"]]);
+  });
 });
 
 describe("processInbox — grant-scope selection", () => {
@@ -869,6 +1301,7 @@ describe("processInbox — grant-scope selection", () => {
       expect.objectContaining({
         grants: [{ surface: "bash", pattern: "git *" }],
       }),
+      "serving",
     );
     // Translated: the child receives a plain approve and records nothing.
     // The translation rewrites the scope, never the decider.
@@ -1093,6 +1526,100 @@ describe("processInbox — grant-scope selection", () => {
       state: "approved_for_session",
     });
   });
+
+  describe("an answer to an ask a link narrowed", () => {
+    const childGrants = [
+      { surface: "bash", pattern: 'F="a *' },
+      { surface: "bash", pattern: "git commit *" },
+    ];
+    const narrowedGrants = [{ surface: "bash", pattern: "git commit *" }];
+
+    function serverAnswering(
+      id: string,
+      decision: Partial<PermissionPromptDecision>,
+    ) {
+      const dir = createForwardingTempDir("parent-session");
+      temp = dir;
+      dir.writeRequest({
+        id,
+        source: "tool_call",
+        surface: "bash",
+        value: 'F="a b"',
+        accessIntent: makeForwardedAccessIntent({ matchValues: ['F="a b"'] }),
+        sessionApproval: { grants: childGrants },
+      });
+      const recorder = new SessionRules();
+      const logger = { review: vi.fn(), debug: vi.fn() };
+      const server = new ForwardedRequestServer(
+        makeServerDeps({
+          forwardingDir: dir.forwardingDir,
+          logger,
+          policy: { resolve: vi.fn(() => makeCheckResult({ state: "ask" })) },
+          escalator: {
+            escalate: vi.fn().mockResolvedValue({
+              approved: true,
+              decidedBy: DECIDED_BY_HUMAN,
+              ...decision,
+            }),
+          },
+          recorder,
+        }),
+      );
+      const sessionPatterns = () =>
+        recorder.getRuleset().map(({ surface, pattern }) => [surface, pattern]);
+      return { dir, server, logger, sessionPatterns };
+    }
+
+    test("records only the narrowed grants for the whole session, and sends none to the child", async () => {
+      const { dir, server, sessionPatterns } = serverAnswering("req-narrowed", {
+        state: "approved_for_serving_session",
+        narrowedGrants,
+      });
+
+      await server.processInbox(
+        makeForwarderContext({ hasUI: true, sessionId: "parent-session" }),
+      );
+
+      expect(sessionPatterns()).toEqual([["bash", "git commit *"]]);
+      expect(readResponse(dir, "req-narrowed")).not.toHaveProperty(
+        "narrowedGrants",
+      );
+    });
+
+    test("records nothing, and claims nothing, when the narrowed answer covers no grant", async () => {
+      const { server, logger, sessionPatterns } = serverAnswering(
+        "req-narrowed-empty",
+        { state: "approved_for_serving_session", narrowedGrants: [] },
+      );
+
+      await server.processInbox(
+        makeForwarderContext({ hasUI: true, sessionId: "parent-session" }),
+      );
+
+      expect(sessionPatterns()).toEqual([]);
+      expect(logger.review).not.toHaveBeenCalledWith(
+        "forwarded_permission.session_recorded",
+        expect.anything(),
+      );
+    });
+
+    test("carries the narrowed grants to the child for a subagent-scoped grant", async () => {
+      const { dir, server, sessionPatterns } = serverAnswering(
+        "req-narrowed-child",
+        { state: "approved_for_session", narrowedGrants },
+      );
+
+      await server.processInbox(
+        makeForwarderContext({ hasUI: true, sessionId: "parent-session" }),
+      );
+
+      expect(sessionPatterns()).toEqual([]);
+      expect(readResponse(dir, "req-narrowed-child")).toMatchObject({
+        state: "approved_for_session",
+        narrowedGrants,
+      });
+    });
+  });
 });
 
 describe("processInbox — one-hop canary", () => {
@@ -1227,6 +1754,82 @@ describe("processInbox — inbox mechanics", () => {
 
     expect(resolve).not.toHaveBeenCalled();
   });
+
+  test("drops, unanswered, a request whose id would name a file outside responses/", async () => {
+    temp = createForwardingTempDir("parent-session");
+    // Written by hand: the fixture's writeRequest names the file after the id,
+    // which would itself land outside requests/.
+    const plantedPath = join(temp.location.requestsDir, "planted.json");
+    writeFileSync(
+      plantedPath,
+      JSON.stringify({
+        id: "../escape-test",
+        createdAt: Date.now(),
+        requesterSessionId: "child-session",
+        targetSessionId: "parent-session",
+        requesterAgentName: "Explore",
+      }),
+      "utf-8",
+    );
+
+    const escalate = vi.fn(() =>
+      Promise.resolve<PermissionPromptDecision>({
+        approved: true,
+        state: "approved",
+        decidedBy: DECIDED_BY_HUMAN,
+      }),
+    );
+    const server = new ForwardedRequestServer(
+      makeServerDeps({
+        forwardingDir: temp.forwardingDir,
+        escalator: { escalate },
+      }),
+    );
+
+    await server.processInbox(
+      makeForwarderContext({ hasUI: true, sessionId: "parent-session" }),
+    );
+
+    expect(escalate).not.toHaveBeenCalled();
+    expect(existsSync(plantedPath)).toBe(false);
+    expect(
+      existsSync(join(temp.location.sessionRootDir, "escape-test.json")),
+    ).toBe(false);
+    expect(
+      existsSync(temp.location.responsesDir)
+        ? readdirSync(temp.location.responsesDir)
+        : [],
+    ).toEqual([]);
+  });
+
+  test("answers a request in the file it arrived in, not the one its id names", async () => {
+    temp = createForwardingTempDir("parent-session");
+    writeFileSync(
+      join(temp.location.requestsDir, "req-b.json"),
+      JSON.stringify({
+        id: "req-a",
+        createdAt: Date.now(),
+        requesterSessionId: "child-session",
+        targetSessionId: "parent-session",
+        requesterAgentName: "Explore",
+      }),
+      "utf-8",
+    );
+
+    const server = new ForwardedRequestServer(
+      makeServerDeps({ forwardingDir: temp.forwardingDir }),
+    );
+
+    await server.processInbox(
+      makeForwarderContext({ hasUI: true, sessionId: "parent-session" }),
+    );
+
+    expect(readdirSync(temp.location.responsesDir)).toEqual(["req-b.json"]);
+    expect(readResponse(temp, "req-b")).toMatchObject({
+      approved: true,
+      state: "approved",
+    });
+  });
 });
 
 describe("processInbox — terminal decision broadcast", () => {
@@ -1298,11 +1901,34 @@ describe("processInbox — terminal decision broadcast", () => {
         resolution: "user_approved",
         origin: null,
         matchedPattern: null,
+        setter: null,
+        ruleFloor: null,
         forwarding: {
           requesterAgentName: "Explore",
           requesterSessionId: "child-session",
         },
       },
+    ]);
+  });
+
+  test("broadcasts the setter of the auto-approve that answered a forwarded ask", async () => {
+    dir.writeRequest({ id: "req-auto", surface: "bash", value: "npm test" });
+    const server = makeServer({
+      escalator: escalatorAnswering({
+        approved: true,
+        state: "approved",
+        decidedBy: {
+          kind: "auto_approve",
+          setter: "command",
+          scope: "forwarded",
+        },
+      }),
+    });
+
+    await server.processInbox(servingContext());
+
+    expect(broadcastDecisions()).toMatchObject([
+      { requestId: "req-auto", resolution: "auto_approved", setter: "command" },
     ]);
   });
 
@@ -1320,6 +1946,35 @@ describe("processInbox — terminal decision broadcast", () => {
 
     expect(broadcastDecisions()).toMatchObject([
       { requestId: "req-deny", result: "deny", resolution: "user_denied" },
+    ]);
+  });
+
+  test("relays a prompt nobody answered as unanswered, and broadcasts prompt_unanswered", async () => {
+    dir.writeRequest({ id: "req-unanswered", surface: "bash", value: "pwd" });
+    const server = makeServer({
+      escalator: escalatorAnswering({
+        approved: false,
+        state: "denied",
+        confirmationUnavailable: true,
+        decidedBy: { kind: "unanswered", timeoutMs: 60_000 },
+      }),
+    });
+
+    await server.processInbox(servingContext());
+
+    // The child renders "nobody answered" from this decider, so it must cross
+    // the wire intact rather than collapse into a user denial.
+    expect(readResponse(dir, "req-unanswered")).toMatchObject({
+      approved: false,
+      state: "denied",
+      decidedBy: { kind: "unanswered", timeoutMs: 60_000 },
+    });
+    expect(broadcastDecisions()).toMatchObject([
+      {
+        requestId: "req-unanswered",
+        result: "deny",
+        resolution: "prompt_unanswered",
+      },
     ]);
   });
 
@@ -1467,153 +2122,5 @@ describe("processInbox — terminal decision broadcast", () => {
     expect(broadcastDecisions()).toMatchObject([
       { surface: "read", value: "read" },
     ]);
-  });
-});
-
-// ── ServingPolicy over the real resolver ───────────────────────────────────
-
-describe("ServingPolicy resolves a forwarded request against real recorded authority", () => {
-  // Every other test in this file stubs `policy`, so none of them exercises
-  // the composition the serving side actually runs. This one rebuilds it —
-  // `buildResolvedIntentFromMatchValues` + a real `PermissionResolver` over a
-  // filesystem-backed `PermissionManager`, exactly as `index.ts` wires it —
-  // because the surface-family fold is what keeps a parent's recorded `path`
-  // deny answering a child's bare-surface request. Resolving an emptied bare
-  // surface would fall through to the universal default and escalate a hard
-  // deny into an approvable prompt (#712, #806).
-  function servingPolicyOver(permission: Record<string, unknown>): {
-    resolve: (intent: ForwardedAccessIntent) => PermissionCheckResult;
-    cleanup: () => void;
-  } {
-    const { manager, cleanup } = createManagerWithConfig(permission);
-    const resolver = new PermissionResolver(manager, new SessionRules());
-    return {
-      resolve: (intent) =>
-        resolver.resolve(
-          buildResolvedIntentFromMatchValues(
-            intent.surface,
-            intent.matchValues,
-            intent.principal.agentName,
-          ),
-        ),
-      cleanup,
-    };
-  }
-
-  /**
-   * The child-fixed match set a real child sends for `/secrets/id_rsa`: an
-   * out-of-cwd absolute path has no cwd-relative alias, so `matchValues()`
-   * yields the one entry.
-   */
-  const secretMatchValues = ["/secrets/id_rsa"];
-
-  test("hard-denies a bare-surface child request the parent's bare path config denies", () => {
-    const policy = servingPolicyOver({
-      "*": "allow",
-      path: { "/secrets/*": "deny" },
-    });
-    try {
-      const result = policy.resolve(
-        makeForwardedAccessIntent({
-          surface: "path",
-          matchValues: secretMatchValues,
-          boundaryValue: "/secrets/id_rsa",
-        }),
-      );
-      expect(result.state).toBe("deny");
-      expect(result.matchedPattern).toBe("/secrets/*");
-    } finally {
-      policy.cleanup();
-    }
-  });
-
-  test("hard-denies when only one direction of the parent's config denies", () => {
-    const policy = servingPolicyOver({
-      "*": "allow",
-      path_write: { "/secrets/*": "deny" },
-    });
-    try {
-      const result = policy.resolve(
-        makeForwardedAccessIntent({
-          surface: "path",
-          matchValues: secretMatchValues,
-          boundaryValue: "/secrets/id_rsa",
-        }),
-      );
-      expect(result.state).toBe("deny");
-      expect(result.toolName).toBe("path_write");
-    } finally {
-      policy.cleanup();
-    }
-  });
-
-  test("answers a child that already named a direction on that surface alone", () => {
-    const policy = servingPolicyOver({
-      "*": "allow",
-      external_directory: { "*": "ask" },
-      external_directory_read: { "/dev-root/*": "allow" },
-    });
-    try {
-      const forRead = policy.resolve(
-        makeForwardedAccessIntent({
-          surface: "external_directory_read",
-          matchValues: ["/dev-root/x"],
-          boundaryValue: "/dev-root/x",
-        }),
-      );
-      expect(forRead.state).toBe("allow");
-
-      const forWrite = policy.resolve(
-        makeForwardedAccessIntent({
-          surface: "external_directory_write",
-          matchValues: ["/dev-root/x"],
-          boundaryValue: "/dev-root/x",
-        }),
-      );
-      expect(forWrite.state).toBe("ask");
-    } finally {
-      policy.cleanup();
-    }
-  });
-
-  test("hard-denies a directional child request the parent's bare path config denies (#807)", () => {
-    // Since #807 a child's bash gate can prove a direction, so `path_read` is
-    // the first surface a *bash* child sends. The parent's config names only
-    // the bare family, and the deny must still reach it — here through
-    // load-time sugar expansion rather than through the resolver's fold, which
-    // a directional request bypasses entirely.
-    const policy = servingPolicyOver({
-      "*": "allow",
-      path: { "/secrets/*": "deny" },
-    });
-    try {
-      const result = policy.resolve(
-        makeForwardedAccessIntent({
-          surface: "path_read",
-          matchValues: secretMatchValues,
-          boundaryValue: "/secrets/id_rsa",
-        }),
-      );
-      expect(result.state).toBe("deny");
-      expect(result.matchedPattern).toBe("/secrets/*");
-    } finally {
-      policy.cleanup();
-    }
-  });
-
-  test("leaves an unmatched path request without a pattern, so no gate fires (#58)", () => {
-    const policy = servingPolicyOver({ "*": "allow", read: "allow" });
-    try {
-      const result = policy.resolve(
-        makeForwardedAccessIntent({
-          surface: "path",
-          matchValues: ["/some/file.ts"],
-          boundaryValue: "/some/file.ts",
-        }),
-      );
-      expect(result.matchedPattern).toBeUndefined();
-    } finally {
-      policy.cleanup();
-    }
   });
 });

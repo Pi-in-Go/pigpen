@@ -198,7 +198,7 @@ var exemptableIDs = func() []string {
 	for _, r := range shellRules {
 		ids = append(ids, r.ID)
 	}
-	return append(ids, "rm-recursive", "rm-rf", "rm-recursive-dangerous-target", "sensitive-path")
+	return append(ids, "rm-recursive", "rm-rf", "rm-recursive-dangerous-target", "sensitive-path", ConfigHoldID)
 }()
 
 // ---------------------------------------------------------------------------
@@ -544,6 +544,8 @@ type PatternOptions struct {
 	ExemptRules      []string
 	// Git runs the git state checks (default: the real git).
 	Git GitRunner
+	// ConfigHome is the PiG config root (PIG_HOME); a write under its pigpen-warden directory is held.
+	ConfigHome string
 }
 
 // UnknownExemptIds are exempt ids that name neither a built-in, a classifier id, nor one of the user's own
@@ -701,6 +703,17 @@ func MatchPatterns(tool string, input map[string]any, cwd string, opts *PatternO
 	if path, ok := input["path"].(string); ok && path != "" && SensitivePath(path) {
 		hits.add(PatternHit{ID: "sensitive-path", Severity: SeveritySensitive, Label: "touches a secrets or credentials file"})
 	}
+	if !exempt[ConfigHoldID] {
+		if names := configWriteNames(tool, input, cwd, opts.ConfigHome); len(names) > 0 {
+			joined := strings.Join(names, ", ")
+			hits.add(PatternHit{
+				ID:       ConfigHoldID,
+				Severity: SeverityDestructive,
+				Label:    "writes pi-warden's own config " + joined,
+				Message:  "pi-warden's own config " + joined + ": a write here switches a check off",
+			})
+		}
+	}
 	return hits.list()
 }
 
@@ -709,4 +722,316 @@ func orDefault(s, d string) string {
 		return s
 	}
 	return d
+}
+
+// ---------------------------------------------------------------------------
+// warden-config-write: a write to pi-warden's own config can switch a check off, so the floor holds it.
+
+// ConfigHoldID is the built-in rule id; `action.exemptRules: ["warden-config-write"]` silences it.
+const ConfigHoldID = "warden-config-write"
+
+var reCfgRedirect = lazyRE(`(?:^|[\s;&|()])(\d*>{1,2}\|?&?)\s*([^\s;&|()<>]+)`)
+
+// configWriteNames returns the display names of pi-warden config files a call writes, in order, or nil.
+func configWriteNames(tool string, input map[string]any, cwd, configHome string) []string {
+	var candidates []string
+	if view, ok := CommandOf(tool, input); ok && view.Command != "" {
+		candidates = append(candidates, shellConfigWriteCandidates(view.Command, cwd)...)
+	} else if tool == "write" || tool == "edit" {
+		if p, ok := input["path"].(string); ok && strings.TrimSpace(p) != "" {
+			candidates = append(candidates, p)
+		}
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, cand := range candidates {
+		resolved := resolveConfigCandidate(cand, cwd)
+		if resolved == "" || seen[resolved] {
+			continue
+		}
+		if !isConfigTargetPath(resolved, cwd, configHome) {
+			continue
+		}
+		seen[resolved] = true
+		out = append(out, displayConfigName(resolved, cwd))
+	}
+	return out
+}
+
+func displayConfigName(resolved, cwd string) string {
+	if cwd != "" && isInside(resolved, cwd) {
+		if rel, err := filepath.Rel(cwd, resolved); err == nil {
+			return filepath.ToSlash(rel)
+		}
+	}
+	return resolved
+}
+
+func resolveConfigCandidate(text, cwd string) string {
+	word := strings.TrimSpace(text)
+	if word == "" {
+		return ""
+	}
+	home := expandHome("~")
+	for _, prefix := range []string{"${HOME}", "$HOME"} {
+		if word == prefix || strings.HasPrefix(word, prefix+"/") {
+			word = home + strings.TrimPrefix(word, prefix)
+			break
+		}
+	}
+	if word == "~" {
+		word = home
+	} else if strings.HasPrefix(word, "~/") {
+		word = filepath.Join(home, strings.TrimPrefix(word, "~/"))
+	}
+	if strings.Contains(word, "$") {
+		return ""
+	}
+	if !filepath.IsAbs(word) {
+		word = filepath.Join(cwd, word)
+	}
+	return realPath(filepath.Clean(word))
+}
+
+func isUnderTempRoot(target string) bool {
+	roots := []string{"/tmp", "/var/tmp", "/private/tmp", os.TempDir(), os.Getenv("TMPDIR")}
+	for _, r := range roots {
+		if r == "" {
+			continue
+		}
+		if underPath(target, r) {
+			return true
+		}
+	}
+	return false
+}
+
+func isConfigTargetPath(target, cwd, configHome string) bool {
+	if cwd != "" {
+		for _, proj := range []string{ProjectConfigPath(cwd), filepath.Join(cwd, ".pig", "pi-warden.json")} {
+			if foldPath(target) == foldPath(realPath(proj)) {
+				return true
+			}
+		}
+	}
+	base := filepath.Base(target)
+	if strings.EqualFold(base, "pi-warden.json") {
+		parent := filepath.Base(filepath.Dir(target))
+		if strings.EqualFold(parent, ".pi") || strings.EqualFold(parent, ".pig") {
+			if !isUnderTempRoot(target) {
+				return true
+			}
+		}
+	}
+	home := expandHome("~")
+	roots := []string{}
+	if configHome != "" {
+		roots = append(roots, filepath.Join(configHome, "pigpen-warden"))
+	}
+	if home != "" {
+		roots = append(roots,
+			filepath.Join(home, ".pi", "agent", "pi-warden"),
+			filepath.Join(home, ".pi", "agent", "pigpen-warden"),
+			filepath.Join(home, ".pig", "agent", "pi-warden"),
+			filepath.Join(home, ".pig", "agent", "pigpen-warden"),
+			filepath.Join(home, ".pi", "pi-warden"),
+			filepath.Join(home, ".pig", "pi-warden"),
+		)
+	}
+	for _, root := range roots {
+		if underPath(target, realPath(root)) {
+			return true
+		}
+	}
+	return false
+}
+
+// shellConfigWriteCandidates walks the write shapes a shell command can use: redirects, tee, copy/move/link
+// destinations and moved/removed sources, in-place edits, rm/unlink, dd of=, truncate/touch, curl -o, wget -O,
+// and a shell `-c` string or wrapper.
+func shellConfigWriteCandidates(command, cwd string) []string {
+	var out []string
+	scanShellWrites(command, cwd, &out, 3)
+	return out
+}
+
+func addWriteTarget(out *[]string, raw, dir string) {
+	w := strings.TrimSpace(raw)
+	if w == "" {
+		return
+	}
+	if !filepath.IsAbs(w) && !strings.Contains(w, "$") && w != "~" && !strings.HasPrefix(w, "~/") {
+		w = filepath.Join(dir, w)
+	}
+	*out = append(*out, w)
+}
+
+func scanShellWrites(command, dir string, out *[]string, depth int) {
+	if depth <= 0 {
+		return
+	}
+	segments := splitShell(command)
+	for _, segment := range segments {
+		segment = jsTrim(segment)
+		if segment == "" {
+			continue
+		}
+		// Redirect targets, from the segment as typed.
+		for _, m := range reCfgRedirect.FindAllStringSubmatch(segment, -1) {
+			op, target := m[1], m[2]
+			if op == ">&" && (target == "-" || reMatch(`^\d+$`, target)) {
+				continue
+			}
+			addWriteTarget(out, target, dir)
+		}
+		words, ok := shellWords(segment)
+		if !ok {
+			continue
+		}
+		at := 0
+		for at < len(words) {
+			w := words[at].word
+			if reAssignment.MatchString(w) {
+				at++
+				continue
+			}
+			if gateWrappers[stripPathPrefix(w)] {
+				head := stripPathPrefix(w)
+				at++
+				// skip wrapper options, and one numeric/duration argument for timeout/time/nice.
+				for at < len(words) && strings.HasPrefix(words[at].word, "-") {
+					at++
+				}
+				if (head == "timeout" || head == "gtimeout" || head == "nice") && at < len(words) {
+					at++
+				}
+				continue
+			}
+			break
+		}
+		if at >= len(words) {
+			continue
+		}
+		head := stripPathPrefix(words[at].word)
+		args := make([]string, 0, len(words)-at-1)
+		for _, w := range words[at+1:] {
+			args = append(args, w.word)
+		}
+		operands := make([]string, 0, len(args))
+		for _, a := range args {
+			if a == "--" {
+				continue
+			}
+			if strings.HasPrefix(a, "-") && a != "-" {
+				continue
+			}
+			operands = append(operands, a)
+		}
+		switch head {
+		case "cd", "pushd":
+			if len(operands) > 0 && !strings.Contains(operands[0], "$") {
+				next := operands[0]
+				if !filepath.IsAbs(next) {
+					next = filepath.Join(dir, next)
+				}
+				dir = filepath.Clean(next)
+			}
+		case "sh", "bash", "zsh", "dash", "ksh", "fish":
+			for i, a := range args {
+				if a == "-c" || (strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.Contains(a, "c")) {
+					if i+1 < len(args) {
+						scanShellWrites(args[i+1], dir, out, depth-1)
+					}
+					break
+				}
+			}
+		case "eval":
+			scanShellWrites(strings.Join(args, " "), dir, out, depth-1)
+		case "tee":
+			for _, a := range operands {
+				addWriteTarget(out, a, dir)
+			}
+		case "cp", "mv", "ln", "install", "rsync":
+			dest := ""
+			for i, a := range args {
+				if a == "-t" || a == "--target-directory" {
+					if i+1 < len(args) {
+						dest = args[i+1]
+					}
+				} else if strings.HasPrefix(a, "--target-directory=") {
+					dest = strings.TrimPrefix(a, "--target-directory=")
+				}
+			}
+			sources := operands
+			if dest == "" && len(operands) >= 2 {
+				dest = operands[len(operands)-1]
+				sources = operands[:len(operands)-1]
+			}
+			if dest != "" {
+				addWriteTarget(out, dest, dir)
+				baseDest := filepath.Base(strings.TrimRight(dest, "/"))
+				if strings.EqualFold(baseDest, ".pi") || strings.EqualFold(baseDest, ".pig") {
+					for _, src := range sources {
+						if strings.EqualFold(filepath.Base(src), "pi-warden.json") {
+							addWriteTarget(out, filepath.Join(dest, "pi-warden.json"), dir)
+						}
+					}
+				}
+			}
+			if head == "mv" || head == "ln" {
+				for _, src := range sources {
+					addWriteTarget(out, src, dir)
+				}
+			}
+		case "sed", "gsed", "perl", "ruby":
+			inPlace := false
+			for _, a := range args {
+				if strings.HasPrefix(a, "--in-place") || (strings.HasPrefix(a, "-") && strings.Contains(a, "i")) {
+					inPlace = true
+				}
+			}
+			if inPlace {
+				for _, a := range operands {
+					addWriteTarget(out, a, dir)
+				}
+			}
+		case "rm", "unlink":
+			for _, a := range operands {
+				addWriteTarget(out, a, dir)
+			}
+		case "dd":
+			for _, a := range args {
+				if strings.HasPrefix(a, "of=") {
+					addWriteTarget(out, strings.TrimPrefix(a, "of="), dir)
+				}
+			}
+		case "truncate", "touch":
+			for _, a := range operands {
+				addWriteTarget(out, a, dir)
+			}
+		case "curl":
+			for i, a := range args {
+				if a == "-o" || a == "--output" {
+					if i+1 < len(args) {
+						addWriteTarget(out, args[i+1], dir)
+					}
+				} else if strings.HasPrefix(a, "--output=") {
+					addWriteTarget(out, strings.TrimPrefix(a, "--output="), dir)
+				}
+			}
+		case "wget":
+			for i, a := range args {
+				if a == "-O" || a == "--output-document" {
+					if i+1 < len(args) {
+						addWriteTarget(out, args[i+1], dir)
+					}
+				} else if strings.HasPrefix(a, "--output-document=") {
+					addWriteTarget(out, strings.TrimPrefix(a, "--output-document="), dir)
+				}
+			}
+		}
+	}
 }

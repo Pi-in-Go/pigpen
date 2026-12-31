@@ -239,11 +239,65 @@ func TestManagementEdges(t *testing.T) {
 	}
 }
 
-func TestToolSelection(t *testing.T) {
-	eq(t, nextSelection([]string{"read", "bash"}, true), []string{"read", "bash", "subagent", "subagents_enable"}, "enable adds the tool and the loader")
-	eq(t, nextSelection([]string{"read", "subagent", "subagents_enable"}, true), []string{"read", "subagent", "subagents_enable"}, "enabling twice does not duplicate")
-	eq(t, nextSelection([]string{"read", "subagent"}, false), []string{"read", "subagents_enable"}, "start removes the tool and keeps the loader")
-	eq(t, nextSelection([]string{"read", "subagents_enable", "read"}, false), []string{"read", "subagents_enable"}, "duplicates collapse")
+func TestFrontmatterListsIgnoreCommentsAndUnquote(t *testing.T) {
+	fm, _ := ParseFrontmatter("---\ntools:\n  - read\n  # note\n  - bash\n---\nbody")
+	eq(t, ParseFrontmatterList(new(fm.Get("tools"))), []string{"read", "bash"}, "comment lines are not list items")
+	fm, _ = ParseFrontmatter("---\ntools:\n  - read # why\n  - bash\n---\nbody")
+	eq(t, ParseFrontmatterList(new(fm.Get("tools"))), []string{"read", "bash"}, "a trailing comment is dropped")
+	fm, _ = ParseFrontmatter("---\ntools:\n  - \"a # b\"\n  - bash\n---\nbody")
+	eq(t, ParseFrontmatterList(new(fm.Get("tools"))), []string{`"a # b"`, "bash"}, "a # inside quotes survives")
+	fm, _ = ParseFrontmatter("---\ndefaultReads: \"notes #1.md\"\n---\nbody")
+	eq(t, ParseFrontmatterList(new(fm.Get("defaultReads"))), []string{"notes #1.md"}, "a quoted scalar keeps its #")
+
+	fm, _ = ParseFrontmatter("---\ntools: \"read\", \"bash\"\n---\nbody")
+	eq(t, ParseUnquotedList(new(fm.Get("tools"))), []string{"read", "bash"}, "quoted comma list")
+	fm, _ = ParseFrontmatter("---\ntools:\n  - \"read\"\n  - bash\n---\nbody")
+	eq(t, ParseUnquotedList(new(fm.Get("tools"))), []string{"read", "bash"}, "quoted block items")
+	fm, _ = ParseFrontmatter("---\ndescription: \"Review \\\"a\\\", then continue\"\n---\nbody")
+	eq(t, fm.Get("description"), `Review \"a\", then continue`, "a quoted scalar keeps inner escapes")
+}
+
+func TestFrontmatterNestedBlocksKeepBlankLines(t *testing.T) {
+	fm, _ := ParseFrontmatter("---\nrunner:\n  type: external-cli\n  command: python3\n  args:\n    - -c\n    - |\n      import hashlib\n\n      x = 1\nname: t\n---\nbody")
+	eq(t, fm.Get("runner"), "type: external-cli\ncommand: python3\nargs:\n  - -c\n  - |\n    import hashlib\n\n    x = 1", "nested block across an exactly-empty line")
+	eq(t, fm.Get("name"), "t", "the next key after the block")
+	fm, _ = ParseFrontmatter("---\ntools:\n  - read\n\n# note\n\n  - bash\nname: x\n---\nbody")
+	eq(t, ParseFrontmatterList(new(fm.Get("tools"))), []string{"read", "bash"}, "list items after an exactly-empty line and a comment")
+	fm, _ = ParseFrontmatter("---\nrunner:\n  type: x\n  \nname: z\n---\nbody")
+	eq(t, fm.Get("runner"), "type: x\n", "a whitespace-only trailing line stays")
+	fm, _ = ParseFrontmatter("---\nasync:\n  true\n\n  \nname: x\n---\nbody")
+	eq(t, fm.Get("async"), "true", "edge blank lines trim")
+	fm, _ = ParseFrontmatter("---\ndescription: |\n  first\n  # kept\nnotes: >\n  one\n  # two\n---\nbody")
+	eq(t, []string{fm.Get("description"), fm.Get("notes")}, []string{"first\n# kept", "one # two"}, "comments inside block scalars are content")
+}
+
+func TestToolModifierEntriesAreRejected(t *testing.T) {
+	msg := assertNoToolModifierEntries("worker", []string{"read", "+codemode"})
+	eq(t, msg, "Agent 'worker' lists Pi tool modifier entry in `tools`: +codemode. A child's `tools` list is the complete set of tools it gets, so +name and -name entries are not supported; name every tool the child needs, or omit `tools` and use `excludeTools` to drop one.", "modifier refused")
+	eq(t, assertNoToolModifierEntries("worker", []string{"read", "./ext.ts", "path/-x.js"}), "", "path-like entries are extension paths")
+}
+
+func TestExtensionConfig(t *testing.T) {
+	home := withTempHome(t)
+	path := filepath.Join(home, ".pi", "agent", "extensions", "subagent", "config.json")
+	eq(t, loadExtensionConfig(), extensionConfig{enableSlashCommands: true}, "missing config defaults on")
+	for body, want := range map[string]string{
+		`{"toolActivation":"auto"}`:       "config.toolActivation was removed: the core subagent tools are always declared and the rare ones load through tool search. Delete the key.",
+		`{"toolDescriptionMode":"full"}`:  "config.toolDescriptionMode was removed: tool descriptions are fixed. Delete the key.",
+		`{"waitTool":{"name":"bg_wait"}}`: "config.waitTool was removed: use subagent_wait. Delete the key.",
+	} {
+		writeFile(t, path, body)
+		got := loadExtensionConfig()
+		if !strings.Contains(got.issue, want) {
+			t.Errorf("%s: got %q, want %q", body, got.issue, want)
+		}
+	}
+	writeFile(t, path, `{"enableSlashCommands":"yes"}`)
+	eq(t, loadExtensionConfig(), extensionConfig{enableSlashCommands: true}, "an invalid value is ignored, as upstream's caught loadConfig does")
+	writeFile(t, path, `[]`)
+	eq(t, loadExtensionConfig(), extensionConfig{enableSlashCommands: true}, "a non-object is ignored")
+	writeFile(t, path, `{"enableSlashCommands":false}`)
+	eq(t, loadExtensionConfig(), extensionConfig{enableSlashCommands: false}, "enableSlashCommands: false")
 }
 
 func TestChainLookup(t *testing.T) {

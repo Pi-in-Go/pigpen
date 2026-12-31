@@ -10,6 +10,7 @@
  * full fuzzer (tree-sitter fuzzing is brittle); it pins A3 directly.
  */
 import { describe, expect, it } from "vitest";
+import { BashPathResolver } from "#src/access-intent/bash/bash-path-resolver";
 import { collectCommands } from "#src/access-intent/bash/command-enumeration";
 import { WordReader } from "#src/access-intent/bash/node-text";
 import { getParser } from "#src/access-intent/bash/parser";
@@ -44,6 +45,28 @@ function makeKeyedResolver(
       const rule = rules.find((r) => command.includes(r.match));
       const state: PermissionState = rule?.state ?? "allow";
       return makeCheckResult({ state, source: "bash", command });
+    },
+  };
+}
+
+/**
+ * Resolver modelling a `<prefix> *` rule: a command that *starts with* the
+ * prefix resolves to `state`, and anything else to allow (the permissive
+ * top-level `*`). Unlike a substring match, a wrapper's own text never matches
+ * the rule for the command it runs.
+ */
+function makePrefixResolver(
+  prefix: string,
+  state: PermissionState,
+): ScopedPermissionResolver {
+  return {
+    resolve: (intent) => {
+      const command = bashCommandOf(intent) ?? "";
+      return makeCheckResult({
+        state: command.startsWith(prefix) ? state : "allow",
+        source: "bash",
+        command,
+      });
     },
   };
 }
@@ -175,22 +198,6 @@ describe("bash command gate — nested execution hosts do not weaken", () => {
  * substring match would find `git` in `2>/dev/null git push` and prove nothing.
  */
 describe("bash command gate — a redirect's position does not weaken", () => {
-  function makePrefixResolver(
-    prefix: string,
-    state: PermissionState,
-  ): ScopedPermissionResolver {
-    return {
-      resolve: (intent) => {
-        const command = bashCommandOf(intent) ?? "";
-        return makeCheckResult({
-          state: command.startsWith(prefix) ? state : "allow",
-          source: "bash",
-          command,
-        });
-      },
-    };
-  }
-
   const placements: {
     label: string;
     place: (head: string, rest: string) => string;
@@ -344,6 +351,174 @@ describe("bash command gate — a transparent wrapper does not weaken", () => {
 });
 
 /**
+ * A wrapper that changes only *how* a command runs — `time`, `timeout`, `nice`,
+ * `stdbuf`, `setsid` — is decided exactly as the command it runs (#963).
+ *
+ * Stronger than the never-weaker property above: the wrapped decision must
+ * *equal* the bare one, in both directions, so an inner `deny` reaches through
+ * the wrapper and an inner `allow` is not floored.
+ */
+describe("bash command gate — an execution modifier inherits the verdict", () => {
+  const modifiers = [
+    (cmd: string) => `time ${cmd}`,
+    (cmd: string) => `timeout 5 ${cmd}`,
+    (cmd: string) => `nice -n 5 ${cmd}`,
+    (cmd: string) => `stdbuf -oL ${cmd}`,
+    (cmd: string) => `setsid ${cmd}`,
+    (cmd: string) => `time timeout 5 ${cmd}`,
+  ];
+
+  const cases: { bare: string; prefix: string; state: PermissionState }[] = [
+    { bare: "pnpm test", prefix: "pnpm", state: "allow" },
+    { bare: "pnpm test", prefix: "pnpm", state: "ask" },
+    { bare: "pnpm test", prefix: "pnpm", state: "deny" },
+    { bare: "git push --force", prefix: "git push", state: "deny" },
+  ];
+
+  for (const wrap of modifiers) {
+    for (const { bare, prefix, state } of cases) {
+      it(`decides "${wrap(bare)}" as "${bare}" at ${state}`, async () => {
+        const resolver = makePrefixResolver(prefix, state);
+
+        expect(await decide(bare, resolver)).toBe(state);
+        expect(await decide(wrap(bare), resolver)).toBe(state);
+      });
+    }
+  }
+
+  it("allows the timed lint run that prompted the issue", async () => {
+    const command =
+      'time pnpm run lint >/tmp/lintout.txt 2>&1; echo "lint rc=$?"; tail -3 /tmp/lintout.txt';
+
+    expect(await decide(command, makeKeyedResolver([]))).toBe("allow");
+  });
+
+  it("keeps an explicit ask on the wrapper", async () => {
+    const resolver = makePrefixResolver("time", "ask");
+
+    expect(await decide("time pnpm test", resolver)).toBe("ask");
+  });
+
+  // The wrapper's text never matches the `rm *` rule, so only the floor stands
+  // between these and a permissive `*`: each must ask, never allow.
+  it.each([
+    "timeout --sig KILL 5 rm -rf /",
+    "nice --adj 5 rm -rf /",
+    "time { rm -rf /tmp/x; }",
+    // `D="5 sudo"` splits into a duration and a wrapper the gate never sees.
+    "timeout $D pnpm test",
+    "nice -n $N pnpm test",
+  ])(
+    "floors %s rather than resolving a misread inner command",
+    async (command) => {
+      const resolver = makePrefixResolver("rm", "deny");
+
+      expect(await decide(command, resolver)).toBe("ask");
+    },
+  );
+
+  // The modifier's floor holds, but the command the wrapper runs is one the
+  // `rm` rule denies, and that deny reaches the wrapper.
+  it.each([
+    "time sudo rm -rf x",
+    "timeout 5 bash -c 'rm x'",
+    "timeout -- 5 sudo rm x",
+    "timeout -s KILL -- 5 bash -c 'rm x'",
+    "nice -n 1 -- timeout -- 5 sudo rm x",
+    "timeout {5,sudo} rm x",
+    "timeout $(echo 5 sudo) rm x",
+  ])("denies %s, whose executed command a rule denies", async (command) => {
+    const resolver = makePrefixResolver("rm", "deny");
+
+    expect(await decide(command, resolver)).toBe("deny");
+  });
+});
+
+/**
+ * A deny on a command reaches every wrapper that runs it (#1164).
+ *
+ * The wrapper's own text never matches the rule for the command it runs, so
+ * the deny can only arrive through the wrapper unit's executed command.
+ */
+describe("bash command gate — a wrapper never weakens a deny on the command it runs", () => {
+  const wrappers = [
+    (cmd: string) => `sudo ${cmd}`,
+    (cmd: string) => `xargs ${cmd}`,
+    (cmd: string) => `find . -exec ${cmd} \\;`,
+    (cmd: string) => `env FOO=1 ${cmd}`,
+    (cmd: string) => `nohup ${cmd}`,
+    (cmd: string) => `doas ${cmd}`,
+    (cmd: string) => `time ${cmd}`,
+    (cmd: string) => `timeout 5 ${cmd}`,
+    (cmd: string) => `bash -c '${cmd}'`,
+    (cmd: string) => `eval '${cmd}'`,
+    (cmd: string) => `sudo bash -c 'cd /tmp && ${cmd}'`,
+  ];
+
+  const cases = [
+    { bare: "rm -rf x", prefix: "rm" },
+    { bare: "git push --force", prefix: "git push" },
+  ];
+
+  for (const wrap of wrappers) {
+    for (const { bare, prefix } of cases) {
+      it(`denies "${wrap(bare)}" as "${bare}" is denied`, async () => {
+        const resolver = makePrefixResolver(prefix, "deny");
+
+        expect(await decide(bare, resolver)).toBe("deny");
+        expect(await decide(wrap(bare), resolver)).toBe("deny");
+      });
+    }
+  }
+});
+
+/**
+ * A subshell timed by `time` is decided exactly as the bare subshell (#1027).
+ *
+ * The grammar has no `time` keyword, so the enumerator reads `time ( … )`
+ * itself: the subshell's commands become units of their own, and the `time`
+ * unit resolves by the subshell's text, as the bare subshell's whole unit does.
+ */
+describe("bash command gate — a timed subshell decides as the bare subshell", () => {
+  const cases: { bare: string; prefix: string; state: PermissionState }[] = [
+    { bare: "pnpm test", prefix: "pnpm", state: "allow" },
+    { bare: "pnpm test", prefix: "pnpm", state: "ask" },
+    { bare: "pnpm test", prefix: "pnpm", state: "deny" },
+    { bare: "git push --force", prefix: "git push", state: "deny" },
+  ];
+
+  for (const { bare, prefix, state } of cases) {
+    it(`decides "time (${bare})" as "(${bare})" at ${state}`, async () => {
+      const resolver = makePrefixResolver(prefix, state);
+
+      expect(await decide(`(${bare})`, resolver)).toBe(state);
+      expect(await decide(`time (${bare})`, resolver)).toBe(state);
+    });
+  }
+
+  it("lets an inner deny reach a command inside the subshell", async () => {
+    const resolver = makePrefixResolver("rm", "deny");
+
+    expect(await decide("time (rm -rf /tmp/x)", resolver)).toBe("deny");
+  });
+
+  it("allows the timed lint run the review log asked about", async () => {
+    const command = "time (pnpm run lint >/tmp/l.log 2>&1)";
+
+    expect(await decide(command, makeKeyedResolver([]))).toBe("allow");
+  });
+
+  it.each(["ask", "deny"] as const)(
+    "keeps an explicit %s on the wrapper",
+    async (state) => {
+      const resolver = makePrefixResolver("time", state);
+
+      expect(await decide("time (pnpm test)", resolver)).toBe(state);
+    },
+  );
+});
+
+/**
  * The fail-closed property for a parse tree-sitter could not resolve (#840).
  *
  * ADR 0013 §10's last combinator clause — any unhandled node type fails closed
@@ -476,10 +651,15 @@ describe("bash command gate — a parse it could not resolve fails closed", () =
       const tree = parser.parse(command);
       if (!tree) throw new Error("parse returned null");
       try {
-        return collectCommands(
-          tree.rootNode,
-          new WordReader(ShellVariables.UNREBOUND),
-        );
+        // The primary parse alone, spelled as the program spells it: the
+        // resolver walking only the primary tree records the same argument
+        // spellings, since a salvaged fragment's tokens are never spelled.
+        const words = new WordReader(ShellVariables.UNREBOUND);
+        const { argumentSpellings } = new BashPathResolver(
+          normalizer,
+          words,
+        ).resolve(tree.rootNode, [], command);
+        return collectCommands(tree.rootNode, words, parser, argumentSpellings);
       } finally {
         tree.delete();
       }

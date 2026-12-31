@@ -1,12 +1,16 @@
 import { join } from "node:path";
 import type { ResolvedAccessIntent } from "#src/access-intent/access-intent";
 import {
+  type NormalizedInput,
   normalizeBashCommand,
   normalizeInput,
 } from "#src/access-intent/input-normalizer";
 import { surfaceFamilyOf } from "#src/access-intent/path-surfaces";
 import { classifyToolKind } from "#src/access-intent/tool-kind";
+import { ConfigFileReader } from "#src/config/config-file-reader";
+import type { ConfigFileSource } from "#src/config/config-loader";
 import {
+  getGlobalAgentsDir,
   getGlobalConfigPath,
   getProjectAgentsDir,
   getProjectConfigPath,
@@ -18,22 +22,22 @@ import {
   type ResolvedPolicyPaths,
 } from "#src/config/policy-loader";
 import { type PathFlavor, posixPathFlavor } from "#src/path/path-flavor";
-import type {
-  FlatPermissionConfig,
-  PermissionCheckResult,
-  PermissionState,
-} from "#src/types";
-import { isPermissionState } from "#src/types";
-import { normalizeFlatConfig, relocateMcpToolKeyRules } from "./normalize";
-import type { Rule, RuleOrigin, Ruleset } from "./rule";
+import type { PermissionCheckResult, PermissionState } from "#src/types";
 import {
+  denyPatternsCoveredBy,
   evaluate,
   evaluateAnyValue,
+  evaluateWithSessionLayer,
   floorAllowsToAsk,
   isSurfaceFullyDenied,
-  rewriteAsksToYolo,
+  type Rule,
+  type RuleMatch,
+  type Ruleset,
+  type ScopeName,
 } from "./rule";
-import { type MergedScopes, mergeScopesWithOrigins } from "./scope-merge";
+import { NO_SUSPENSION, type RuleSuspension } from "./rule-suspension";
+import { listRulesInEffect, type RuleInEffect } from "./rules-in-effect";
+import { type ComposedRule, composeScopes } from "./scope-composition";
 import {
   composeRuleset,
   synthesizeBaseline,
@@ -45,9 +49,6 @@ const SPECIAL_PERMISSION_KEYS = new Set(["external_directory", "path"]);
 /** Universal fallback when permission["*"] is absent from all scopes. */
 const DEFAULT_UNIVERSAL_FALLBACK: PermissionState = "ask";
 
-/** Default yolo reader — yolo disabled unless the composition root injects one. */
-const YOLO_DISABLED = (): boolean => false;
-
 type FileCacheEntry<TValue> = {
   stamp: string;
   value: TValue;
@@ -55,19 +56,29 @@ type FileCacheEntry<TValue> = {
 
 type ResolvedPermissions = {
   /**
-   * Fully composed ruleset: synthesized defaults → baseline → config.
-   * Session rules are appended at call-time inside check().
+   * Fully composed ruleset: synthesized defaults → baseline → config, without
+   * the suspended rules. Session rules are appended at call-time inside
+   * check().
    */
   composedRules: Ruleset;
+  /** What `composedRules` would be were nothing suspended. */
+  rulesAsWritten: Ruleset;
+  /** The composed ruleset with each suspended rule in its place, for listing. */
+  composedEntries: ComposedRule[];
   /**
    * Non-global scopes whose config file failed to load or validate. When
    * non-empty the composed ruleset has been floored allow→ask (#646); the
-   * names also drive the fail-closed notice in {@link getConfigIssues}.
+   * names also drive the fail-closed notice in {@link getPolicyIssues}.
    */
-  failClosedScopes: RuleOrigin[];
+  failClosedScopes: ScopeName[];
+  /**
+   * What is wrong with each scope's file that no other reporter delivers,
+   * each prefixed with the file's name, lowest precedence first.
+   */
+  scopeIssues: string[];
   /**
    * Top-level permission keys naming Pi MCP tools, relocated onto the `mcp`
-   * surface; they drive the port notice in {@link getConfigIssues}.
+   * surface; they drive the port notice in {@link getPolicyIssues}.
    */
   legacyMcpToolKeys: string[];
 };
@@ -90,12 +101,26 @@ export interface ScopedPermissionManager {
     intent: ResolvedAccessIntent,
     sessionRules?: Ruleset,
   ): PermissionCheckResult;
+  /**
+   * The rule that would decide `intent` were nothing suspended, and whether it
+   * is suspended.
+   */
+  ruleDecidingAsWritten(
+    intent: ResolvedAccessIntent,
+    sessionRules?: Ruleset,
+  ): ComposedRule;
   getToolPermission(toolName: string, agentName?: string): PermissionState;
   isToolFullyDenied(toolName: string, agentName?: string): boolean;
-  getConfigIssues(agentName?: string): string[];
+  denyPatternsCoveredBy(
+    surface: string,
+    spellings: readonly string[],
+    agentName?: string,
+  ): string[];
+  getPolicyIssues(agentName?: string): string[];
+  rulesInEffect(sessionRules: Ruleset, agentName?: string): RuleInEffect[];
 }
 
-export interface PermissionManagerOptions extends PolicyLoaderOptions {
+export interface PermissionManagerOptions {
   policyLoader?: PolicyLoader;
   /**
    * Pi agent directory.  When provided, the manager derives all loader paths
@@ -110,19 +135,19 @@ export interface PermissionManagerOptions extends PolicyLoaderOptions {
    */
   flavor?: PathFlavor;
   /**
-   * yolo-mode reader, injected from the composition root. When it reports
-   * true, {@link PermissionManager.check} rewrites every matched `ask` to a
-   * standing `allow` tagged `origin: "yolo"` (recorded authority, #526).
-   * Read per check so a mid-session config change takes effect; defaults to
-   * yolo disabled.
+   * Where the policy's config files are parsed, when the manager derives its
+   * loader from `agentDir`. Production passes the reader `ConfigStore` shares.
    */
-  isYoloEnabled?: () => boolean;
+  configFiles?: ConfigFileSource;
+  /** Which config rules the session suspended; none by default. */
+  suspension?: RuleSuspension;
 }
 
 export class PermissionManager implements ScopedPermissionManager {
   private readonly agentDir: string | undefined;
   private readonly flavor: PathFlavor;
-  private readonly isYoloEnabled: () => boolean;
+  private readonly configFiles: ConfigFileSource;
+  private readonly suspension: RuleSuspension;
   private loader: PolicyLoader;
   private readonly resolvedPermissionsCache = new Map<
     string,
@@ -132,13 +157,18 @@ export class PermissionManager implements ScopedPermissionManager {
   constructor(options: PermissionManagerOptions = {}) {
     this.agentDir = options.agentDir;
     this.flavor = options.flavor ?? posixPathFlavor;
-    this.isYoloEnabled = options.isYoloEnabled ?? YOLO_DISABLED;
+    this.configFiles = options.configFiles ?? new ConfigFileReader();
+    this.suspension = options.suspension ?? NO_SUSPENSION;
     this.loader =
       options.policyLoader ??
       new FilePolicyLoader(
         options.agentDir !== undefined
-          ? derivePolicyLoaderOptions(options.agentDir, undefined)
-          : options,
+          ? derivePolicyLoaderOptions(
+              options.agentDir,
+              undefined,
+              this.configFiles,
+            )
+          : { configFiles: this.configFiles },
       );
   }
 
@@ -146,23 +176,33 @@ export class PermissionManager implements ScopedPermissionManager {
    * Rebuild the policy loader for a new working directory and clear the
    * resolved-permissions cache.
    *
-   * When `agentDir` was not provided at construction (e.g. test managers
-   * built with explicit paths), only the cache is cleared.
+   * When `agentDir` was not provided at construction (a manager over an
+   * injected `policyLoader`), only the cache is cleared.
    */
   configureForCwd(cwd: string | undefined | null): void {
     if (this.agentDir !== undefined) {
       this.loader = new FilePolicyLoader(
-        derivePolicyLoaderOptions(this.agentDir, cwd),
+        derivePolicyLoaderOptions(this.agentDir, cwd, this.configFiles),
       );
     }
     this.resolvedPermissionsCache.clear();
   }
 
-  getConfigIssues(agentName?: string): string[] {
-    // Trigger a load/resolve to ensure issues are collected.
-    const { failClosedScopes, legacyMcpToolKeys } =
+  /**
+   * What composing `agentName`'s policy revealed: what is wrong with an agent
+   * definition file (`'<file>': <issue>`), then the fail-closed notice for a
+   * rejected non-global scope and the port notice for relocated MCP tool keys.
+   * Recomputed on every resolve, so a notice disappears once its cause is
+   * fixed.
+   *
+   * Constraint: a config file's own schema errors are not listed here.
+   * `ConfigStore` reads the same parse of the same files and owns reporting
+   * them, so listing them here too showed the operator each one twice (#953).
+   */
+  getPolicyIssues(agentName?: string): string[] {
+    const { failClosedScopes, scopeIssues, legacyMcpToolKeys } =
       this.resolvePermissions(agentName);
-    const issues = [...this.loader.getConfigIssues()];
+    const issues: string[] = [...scopeIssues];
     if (failClosedScopes.length > 0) {
       issues.push(
         `Invalid ${failClosedScopes.join(", ")} configuration detected — ` +
@@ -182,82 +222,89 @@ export class PermissionManager implements ScopedPermissionManager {
 
   private resolvePermissions(agentName?: string): ResolvedPermissions {
     const cacheKey = agentName ?? "__global__";
-    const stamp = this.loader.getCacheStamp(agentName);
+    // Constraint: the suspension's revision is part of the stamp. Without it a
+    // restored deny would stay lifted until a policy file next changed.
+    const stamp = JSON.stringify([
+      this.loader.getCacheStamp(agentName),
+      this.suspension.revision,
+    ]);
     const cached = this.resolvedPermissionsCache.get(cacheKey);
     if (cached?.stamp === stamp) {
       return cached.value;
     }
 
-    const globalConfig = this.loader.loadGlobalConfig();
-    const projectConfig = this.loader.loadProjectConfig();
-    const agentConfig = this.loader.loadAgentConfig(agentName);
-    const projectAgentConfig = this.loader.loadProjectAgentConfig(agentName);
+    const scopes = this.loader.loadScopes(agentName);
+    const composed = composeScopes(scopes, this.suspension);
+    const asWritten = composeScopes(scopes);
 
-    // Merge permission objects across scopes (lowest → highest precedence),
-    // building a parallel origin map that tracks which scope contributed each
-    // (surface, pattern) entry.
-    const { mergedPermission, origins } = mergeScopesWithOrigins([
-      ["global", globalConfig],
-      ["project", projectConfig],
-      ["agent", agentConfig],
-      ["project-agent", projectAgentConfig],
-    ]);
+    // The universal "*" feeds synthesizeDefaults() only — it is not a config
+    // rule, so extension tools fall through to source:"default".
+    const universalFallback = composed.universalFallback ?? {
+      action: DEFAULT_UNIVERSAL_FALLBACK,
+      origin: { layer: "default" },
+    };
 
-    // Extract the universal fallback from permission["*"].
-    // The "*" key feeds synthesizeDefaults() only — it is NOT included as a
-    // config rule so that extension tools fall through to source:"default".
-    const universalFallback = isPermissionState(mergedPermission["*"])
-      ? mergedPermission["*"]
-      : DEFAULT_UNIVERSAL_FALLBACK;
-    // Track which scope contributed the universal fallback.
-    const universalFallbackOrigin: RuleOrigin =
-      origins.get("*")?.get("*") ?? "builtin";
-
-    const configRules = buildConfigRules(mergedPermission, origins);
-    // A top-level `mcp__…` key now names an `mcp` candidate. The baseline reads
-    // the rules as written, so a relocated `allow` on one Pi MCP tool does not
-    // newly open the proxy's discovery targets.
-    const relocation = relocateMcpToolKeyRules(configRules);
-
-    const composedRules = composeRuleset(
-      synthesizeDefaults(universalFallback, universalFallbackOrigin),
-      synthesizeBaseline(configRules),
-      relocation.rules,
+    const defaults = synthesizeDefaults(
+      universalFallback.action,
+      universalFallback.origin,
     );
+    // The baseline reads the rules before relocation, so a relocated `allow` on
+    // one Pi MCP tool does not newly open the proxy's discovery targets.
+    const baseline = synthesizeBaseline(composed.writtenRules);
 
-    // Fail closed when a non-global scope's config is invalid: floor every
+    // Fail closed when a flooring scope's config is invalid: floor every
     // `allow` (including one inherited from a lower scope) to `ask` so a
     // higher scope meant to tighten policy cannot silently fail open (#646).
-    // Global is excluded — nothing more permissive is inherited when it fails.
-    const failClosedScopes: RuleOrigin[] = [];
-    if (projectConfig.invalid === true) failClosedScopes.push("project");
-    if (agentConfig.invalid === true) failClosedScopes.push("agent");
-    if (projectAgentConfig.invalid === true)
-      failClosedScopes.push("project-agent");
+    const failClosedScopes = scopes
+      .filter(
+        (scope) => scope.floorsWhenInvalid && scope.config.invalid === true,
+      )
+      .map((scope) => scope.name);
 
-    const effectiveRules =
-      failClosedScopes.length > 0
-        ? floorAllowsToAsk(composedRules)
-        : composedRules;
+    const floor = (rules: Ruleset): Ruleset =>
+      failClosedScopes.length > 0 ? floorAllowsToAsk(rules) : rules;
+    const composedEntries = [
+      ...[...defaults, ...baseline].map((rule) => ({ rule, suspended: false })),
+      ...composed.entries,
+    ].flatMap(({ rule, suspended }) =>
+      floor([rule]).map((floored) => ({ rule: floored, suspended })),
+    );
+
+    const scopeIssues = scopes.flatMap((scope) =>
+      scope.file === null
+        ? []
+        : (scope.config.issues ?? []).map(
+            (issue) => `'${scope.file}': ${issue}`,
+          ),
+    );
 
     const value: ResolvedPermissions = {
-      composedRules: effectiveRules,
+      composedRules: floor(composeRuleset(defaults, baseline, composed.rules)),
+      rulesAsWritten: floor(
+        composeRuleset(
+          defaults,
+          synthesizeBaseline(asWritten.writtenRules),
+          asWritten.rules,
+        ),
+      ),
+      composedEntries,
       failClosedScopes,
-      legacyMcpToolKeys: [...new Set(relocation.relocatedKeys)],
+      scopeIssues,
+      legacyMcpToolKeys: [...new Set(composed.relocatedMcpToolKeys)],
     };
     this.resolvedPermissionsCache.set(cacheKey, { stamp, value });
     return value;
   }
 
   /**
-   * Return the composed config-layer rules for the given agent scope.
-   * Used by the `/permission-system show` command to display effective rules
-   * with their origin annotations.
-   * Session rules are not included — they are runtime-only.
+   * Every rule in effect for `agentName` with `sessionRules`, in evaluation
+   * order: the composed rules (the fail-closed floor applied), a suspended one
+   * in the place it would hold, then the session rules (see
+   * {@link listRulesInEffect}).
    */
-  getComposedConfigRules(agentName?: string): Ruleset {
-    const { composedRules } = this.resolvePermissions(agentName);
-    return composedRules.filter((r) => r.layer === "config");
+  rulesInEffect(sessionRules: Ruleset, agentName?: string): RuleInEffect[] {
+    const { composedEntries } = this.resolvePermissions(agentName);
+    return listRulesInEffect(composedEntries, sessionRules, this.flavor);
   }
 
   /**
@@ -285,9 +332,8 @@ export class PermissionManager implements ScopedPermissionManager {
    * though `git status` would be asked about (#815).
    *
    * Reads the same composed rules the catch-all query does, so it inherits the
-   * fail-closed floor and not the yolo rewrite. Neither matters: one touches
-   * only `allow` and the other only `ask`, so neither can create or remove the
-   * `deny` this answer turns on.
+   * fail-closed floor. That does not matter: the floor touches only `allow`, so
+   * it cannot create or remove the `deny` this answer turns on.
    */
   isToolFullyDenied(toolName: string, agentName?: string): boolean {
     const { composedRules } = this.resolvePermissions(agentName);
@@ -296,6 +342,25 @@ export class PermissionManager implements ScopedPermissionManager {
       return this.resolvePiMcpTool(name, composedRules) === "deny";
     }
     return isSurfaceFullyDenied(name, composedRules, this.flavor);
+  }
+
+  /**
+   * The config `deny` patterns on `surface` that a session pattern, given its
+   * `spellings`, would cover, under the composed policy for `agentName` (see
+   * {@link denyPatternsCoveredBy}).
+   */
+  denyPatternsCoveredBy(
+    surface: string,
+    spellings: readonly string[],
+    agentName?: string,
+  ): string[] {
+    const { composedRules } = this.resolvePermissions(agentName);
+    return denyPatternsCoveredBy(
+      surface,
+      spellings,
+      composedRules,
+      this.flavor,
+    );
   }
 
   /**
@@ -327,9 +392,9 @@ export class PermissionManager implements ScopedPermissionManager {
    * `"bash-command"` → evaluates a bash command unit and its spellings as
    * aliases through `normalizeBashCommand`.
    *
-   * The manager stays string-based by design: it consumes `ResolvedAccessIntent`
-   * (`tool | path-values | bash-command`) and never imports `AccessPath`. This deliberate
-   * boundary is formalized in ADR-0002
+   * Constraint: the manager stays string-based. It consumes
+   * `ResolvedAccessIntent` (`tool | path-values | bash-command`) and never
+   * imports `AccessPath`. This deliberate boundary is formalized in ADR-0002
    * (`docs/decisions/0002-path-values-string-boundary.md`) and guarded by a
    * `no-restricted-imports` lint rule on this file.
    */
@@ -338,84 +403,90 @@ export class PermissionManager implements ScopedPermissionManager {
     sessionRules?: Ruleset,
   ): PermissionCheckResult {
     const { composedRules } = this.resolvePermissions(intent.agentName);
-    const composedWithSession: Ruleset = sessionRules?.length
-      ? [...composedRules, ...sessionRules]
-      : composedRules;
-    // Apply the yolo rewrite post-cache so the resolved-permissions cache and
-    // the display surfaces (getComposedConfigRules / getToolPermission) stay
-    // yolo-free — only the resolution path sees the ask→allow rewrite (#526).
-    const fullRules: Ruleset = this.isYoloEnabled()
-      ? rewriteAsksToYolo(composedWithSession)
-      : composedWithSession;
-
-    if (intent.kind === "path-values") {
-      const lookupValues =
-        intent.values.length > 0 ? [...intent.values] : ["*"];
-      return buildCheckResult(
-        intent.surface,
-        lookupValues,
-        {},
-        intent.surface,
-        intent.surface,
-        fullRules,
-        this.flavor,
-      );
-    }
-
-    if (intent.kind === "bash-command") {
-      const { surface, values, resultExtras } = normalizeBashCommand(
-        intent.command,
-        intent.spellings,
-      );
-      return buildCheckResult(
-        surface,
-        values,
-        resultExtras,
-        surface,
-        surface,
-        fullRules,
-        this.flavor,
-      );
-    }
-
-    // kind === "tool"
-    const toolName = intent.surface.trim();
-    const { surface, values, resultExtras } = normalizeInput(
-      toolName,
-      intent.input,
-      this.loader.getConfiguredMcpServerNames(),
-    );
-    return buildCheckResult(
+    const { surface, values, resultExtras } = this.lookupOf(intent);
+    const match = evaluateWithSessionLayer(
       surface,
       values,
-      resultExtras,
-      toolName,
-      intent.surface,
-      fullRules,
+      composedRules,
+      sessionRules ?? [],
       this.flavor,
     );
+    if (intent.kind === "tool") {
+      return shapeCheckResult(
+        match,
+        surface,
+        resultExtras,
+        intent.surface.trim(),
+        intent.surface,
+      );
+    }
+    const result = shapeCheckResult(
+      match,
+      surface,
+      resultExtras,
+      surface,
+      surface,
+    );
+    // `values[0]` is the unit as typed, and the evaluator reports the first
+    // value the winning rule matches, so any other value is a spelling the
+    // typed text did not match.
+    return intent.kind === "path-values" || match.value === values[0]
+      ? result
+      : { ...result, matchedSpelling: match.value };
+  }
+
+  ruleDecidingAsWritten(
+    intent: ResolvedAccessIntent,
+    sessionRules?: Ruleset,
+  ): ComposedRule {
+    const { rulesAsWritten } = this.resolvePermissions(intent.agentName);
+    const { surface, values } = this.lookupOf(intent);
+    const { rule } = evaluateWithSessionLayer(
+      surface,
+      values,
+      rulesAsWritten,
+      sessionRules ?? [],
+      this.flavor,
+    );
+    return { rule, suspended: this.suspension.isSuspended(rule) };
+  }
+
+  /** The surface and candidate values `intent` is evaluated with. */
+  private lookupOf(intent: ResolvedAccessIntent): NormalizedInput {
+    switch (intent.kind) {
+      case "path-values":
+        return {
+          surface: intent.surface,
+          values: intent.values.length > 0 ? [...intent.values] : ["*"],
+          resultExtras: {},
+        };
+      case "bash-command":
+        return normalizeBashCommand(intent.command, intent.spellings);
+      case "tool":
+        return normalizeInput(
+          intent.surface.trim(),
+          intent.input,
+          this.loader.getConfiguredMcpServerNames(),
+        );
+    }
   }
 }
 
 /**
- * Evaluate a normalized surface/values triple and shape the result.
+ * Shape the rule that decided a check into its result.
  *
- * Every surface resolves through {@link evaluateAnyValue}, so a rule's position
- * in the config decides and the candidate list only determines which name the
- * decision is reported under. Shared by the `"tool"` and `"path-values"`
- * branches of {@link PermissionManager.check}.
+ * Constraint: every surface resolves through {@link evaluateWithSessionLayer}.
+ * A composed `deny` is final, otherwise a rule's position decides, and the
+ * candidate list only determines which name the decision is reported under.
+ * Shared by every branch of {@link PermissionManager.check}.
  */
-function buildCheckResult(
+function shapeCheckResult(
+  { rule, value }: RuleMatch,
   surface: string,
-  values: string[],
   resultExtras: Record<string, unknown>,
   normalizedToolName: string,
   toolName: string,
-  fullRules: Ruleset,
-  flavor: PathFlavor,
 ): PermissionCheckResult {
-  const { rule, value } = evaluateAnyValue(surface, values, fullRules, flavor);
-
   // For MCP, replace the normalizer's fallback target with the actual
   // matched candidate value so PermissionCheckResult.target is accurate.
   const extras =
@@ -428,11 +499,12 @@ function buildCheckResult(
     state: rule.action,
     reason: rule.reason,
     matchedPattern:
-      rule.layer === "config" || rule.layer === "session"
+      rule.origin.layer === "config" || rule.origin.layer === "session"
         ? rule.pattern
         : undefined,
     source: deriveSource(rule, normalizedToolName),
     origin: rule.origin,
+    ...(rule.floor === undefined ? {} : { ruleFloor: rule.floor }),
     ...extras,
   };
 }
@@ -450,27 +522,6 @@ function formatMcpToolKeyPortNotice(keys: readonly string[]): string {
 }
 
 /**
- * Build the config-layer rules from the merged permission object: every key
- * except the universal `"*"` (which feeds `synthesizeDefaults` only), each
- * rule tagged with the `config` layer and the scope that contributed it.
- */
-function buildConfigRules(
-  mergedPermission: FlatPermissionConfig,
-  origins: MergedScopes["origins"],
-): Ruleset {
-  const permissionWithoutUniversal: FlatPermissionConfig = Object.fromEntries(
-    Object.entries(mergedPermission).filter(([k]) => k !== "*"),
-  );
-  return normalizeFlatConfig(permissionWithoutUniversal).map(
-    (r): Rule => ({
-      ...r,
-      layer: "config",
-      origin: origins.get(r.surface)?.get(r.pattern) ?? "builtin",
-    }),
-  );
-}
-
-/**
  * Derive `PolicyLoaderOptions` from an agentDir + an optional cwd.
  * Setting agentsDir explicitly from agentDir removes the hidden
  * `getAgentDir()` env-read that FilePolicyLoader's default would perform.
@@ -478,10 +529,12 @@ function buildConfigRules(
 function derivePolicyLoaderOptions(
   agentDir: string,
   cwd: string | undefined | null,
+  configFiles: ConfigFileSource,
 ): PolicyLoaderOptions {
   return {
+    configFiles,
     globalConfigPath: getGlobalConfigPath(agentDir),
-    agentsDir: join(agentDir, "agents"),
+    agentsDir: getGlobalAgentsDir(agentDir),
     projectGlobalConfigPath: cwd ? getProjectConfigPath(cwd) : undefined,
     projectAgentsDir: cwd ? getProjectAgentsDir(cwd) : undefined,
     // Pi's built-in MCP reads these two files (`extensions/mcp/config.ts`).
@@ -509,14 +562,14 @@ function deriveSource(
   rule: Rule,
   toolName: string,
 ): PermissionCheckResult["source"] {
-  if (rule.layer === "session") return "session";
+  if (rule.origin.layer === "session") return "session";
   // Family membership, so a directional surface keeps reporting "special".
   if (SPECIAL_PERMISSION_KEYS.has(surfaceFamilyOf(toolName))) return "special";
 
   switch (classifyToolKind(toolName)) {
     case "mcp":
     case "mcp-tool":
-      return rule.layer === "default" ? "default" : "mcp";
+      return rule.origin.layer === "default" ? "default" : "mcp";
     case "skill":
       return "skill";
     case "bash":
@@ -526,7 +579,7 @@ function deriveSource(
       return "tool";
     case "extension":
       // Extension tools distinguish a synthesized-default match from a rule.
-      return rule.layer === "default" ? "default" : "tool";
+      return rule.origin.layer === "default" ? "default" : "tool";
   }
 }
 

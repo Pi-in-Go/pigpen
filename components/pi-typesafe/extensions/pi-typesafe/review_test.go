@@ -60,24 +60,25 @@ func TestSampleSendsNothingWhenTheBackendChangedDuringConsent(t *testing.T) {
 	}
 }
 
-// The original reads the whole argument text as the action (`args.trim() || "status"`), so an action with
-// trailing words is not an action: it gets the usage text, and nothing runs. Only this port's `backend`
-// takes an argument.
+// The original now reads the first word as the action and the rest as its argument. Unknown actions still
+// get the usage text, and this port's `backend` takes its argument.
 func TestAnActionWithTrailingWordsGetsTheUsageText(t *testing.T) {
 	r := newRig(t)
 	t.Setenv("TYPESAFE_API_KEY", "offline-test-key")
-	for _, args := range []string{"status now", "enable yes", "disable all", "logout please", "test twice"} {
-		r.command(args)
-		if !strings.HasPrefix(r.lastNotice(), "Usage: /typesafe login | logout") {
-			t.Fatalf("/typesafe %s: %s", args, r.lastNotice())
-		}
-	}
-	if r.confirmations != 0 || r.network.Load() != 0 {
-		t.Fatalf("nothing runs: confirmations=%d network=%d", r.confirmations, r.network.Load())
-	}
 	r.command("  status  ")
 	if !strings.HasPrefix(r.lastNotice(), "TypeSafe: disabled.") {
 		t.Fatalf("surrounding space is trimmed: %s", r.lastNotice())
+	}
+	r.command("status now")
+	if !strings.HasPrefix(r.lastNotice(), "TypeSafe: disabled.") {
+		t.Fatalf("trailing words are arguments: %s", r.lastNotice())
+	}
+	r.command("bogus")
+	if !strings.HasPrefix(r.lastNotice(), "Usage: /typesafe login | logout") {
+		t.Fatalf("/typesafe bogus: %s", r.lastNotice())
+	}
+	if r.confirmations != 0 || r.network.Load() != 0 {
+		t.Fatalf("nothing runs: confirmations=%d network=%d", r.confirmations, r.network.Load())
 	}
 	r.command("backend ownmodel")
 	if !strings.Contains(r.lastNotice(), "Backend set to ownmodel") {

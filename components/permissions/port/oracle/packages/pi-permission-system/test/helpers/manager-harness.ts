@@ -12,55 +12,74 @@ import {
   getGlobalConfigPath,
   getProjectConfigPath,
 } from "#src/config/config-paths";
-import type { ResolvedPolicyPaths } from "#src/config/policy-loader";
+import {
+  FilePolicyLoader,
+  type PolicyLoaderOptions,
+  type PolicyScope,
+  type ResolvedPolicyPaths,
+} from "#src/config/policy-loader";
+import type { PathFlavor } from "#src/path/path-flavor";
 import {
   PermissionManager,
   type PolicyLoader,
 } from "#src/policy/permission-manager";
-import type { Rule } from "#src/policy/rule";
+import type { Rule, ScopeName } from "#src/policy/rule";
 import type { PermissionState, ScopeConfig } from "#src/types";
 
 /**
+ * A scope the in-memory loader delivers. One carrying an `agentName` is
+ * delivered only when that agent's policy is loaded, as agent frontmatter is.
+ * `file` defaults to {@link inMemoryScopeFile}; pass it when a test's claim
+ * names the file.
+ */
+export interface InMemoryScope {
+  readonly name: ScopeName;
+  readonly config: ScopeConfig;
+  readonly floorsWhenInvalid: boolean;
+  readonly file?: string;
+  readonly agentName?: string;
+}
+
+/** The file an in-memory scope names when its test gives none. */
+function inMemoryScopeFile(name: ScopeName): string {
+  return `/in-memory/${name}.json`;
+}
+
+/**
  * Minimal in-memory PolicyLoader for testing merge + evaluation logic
- * without touching the filesystem.
+ * without touching the filesystem. It delivers `scopes` in the order given,
+ * which is the precedence the manager composes them in.
  */
 export function createInMemoryPolicyLoader(
-  scopes: {
-    global?: ScopeConfig;
-    project?: ScopeConfig;
-    agent?: Record<string, ScopeConfig>;
-    projectAgent?: Record<string, ScopeConfig>;
-  } = {},
+  scopes: readonly InMemoryScope[] = [],
   mcpServerNames: readonly string[] = [],
 ): PolicyLoader {
-  const issues: string[] = [];
   return {
-    loadGlobalConfig: () => scopes.global ?? ({} as const),
-    loadProjectConfig: () => scopes.project ?? ({} as const),
-    // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- || is intentional: handles both falsy name and missing key
-    loadAgentConfig: (name?: string) => (name && scopes.agent?.[name]) || {},
-    loadProjectAgentConfig: (name?: string) =>
-      // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- || is intentional: handles both falsy name and missing key
-      (name && scopes.projectAgent?.[name]) || {},
+    loadScopes: (agentName?: string) =>
+      scopes
+        .filter(
+          (scope) =>
+            scope.agentName === undefined || scope.agentName === agentName,
+        )
+        .map(
+          ({ name, config, floorsWhenInvalid, file }): PolicyScope => ({
+            name,
+            config,
+            floorsWhenInvalid,
+            file: file ?? inMemoryScopeFile(name),
+          }),
+        ),
     getConfiguredMcpServerNames: () => mcpServerNames,
     getCacheStamp: () => "in-memory",
-    getConfigIssues: () => issues,
-    getResolvedPolicyPaths: (): ResolvedPolicyPaths => ({
-      globalConfigPath: "/in-memory/config.json",
-      globalConfigExists: true,
-      projectConfigPath: null,
-      projectConfigExists: false,
-      agentsDir: "/in-memory/agents",
-      agentsDirExists: false,
-      projectAgentsDir: null,
-      projectAgentsDirExists: false,
-    }),
+    getResolvedPolicyPaths: (): ResolvedPolicyPaths => [
+      { name: "global", path: "/in-memory/config.json", exists: true },
+    ],
   };
 }
 
 /** Manager backed by an in-memory PolicyLoader — no filesystem required. */
 export function createInMemoryManager(
-  scopes: Parameters<typeof createInMemoryPolicyLoader>[0] = {},
+  scopes: readonly InMemoryScope[] = [],
   mcpServerNames: readonly string[] = [],
 ): PermissionManager {
   return new PermissionManager({
@@ -68,11 +87,36 @@ export function createInMemoryManager(
   });
 }
 
+/** The common case: a manager over one global scope and nothing else. */
+export function createInMemoryGlobalManager(
+  global: ScopeConfig,
+  mcpServerNames: readonly string[] = [],
+): PermissionManager {
+  return createInMemoryManager(
+    [{ name: "global", config: global, floorsWhenInvalid: false }],
+    mcpServerNames,
+  );
+}
+
+/**
+ * Manager reading policy files at explicit paths, for tests that place config
+ * outside an agentDir layout. Production derives every path from an agentDir.
+ */
+export function createManagerFromPaths(
+  paths: PolicyLoaderOptions,
+  options: { flavor?: PathFlavor } = {},
+): PermissionManager {
+  return new PermissionManager({
+    policyLoader: new FilePolicyLoader(paths),
+    ...options,
+  });
+}
+
 /** Manager backed by nonexistent config paths — universal default is "ask". */
 export function createMissingConfigManager(
   mcpServerNames: readonly string[] = [],
 ): PermissionManager {
-  return new PermissionManager({
+  return createManagerFromPaths({
     globalConfigPath: "/nonexistent/config.json",
     agentsDir: "/nonexistent/agents",
     mcpServerNames: [...mcpServerNames],
@@ -85,7 +129,12 @@ export function sessionRule(
   pattern: string,
   action: PermissionState = "allow",
 ): Rule {
-  return { surface, pattern, action, layer: "session", origin: "session" };
+  return {
+    surface,
+    pattern,
+    action,
+    origin: { layer: "session", grantedBy: "prompt" },
+  };
 }
 
 export type CreateManagerOptions = {
@@ -117,7 +166,7 @@ export function createManager(
     writeFileSync(join(agentsDir, `${name}.md`), content, "utf8");
   }
 
-  const manager = new PermissionManager({
+  const manager = createManagerFromPaths({
     globalConfigPath,
     agentsDir,
     mcpServerNames: options.mcpServerNames,
@@ -188,7 +237,7 @@ export function createManagerWithProject(
     writeFileSync(join(projectAgentsDir, `${name}.md`), content, "utf8");
   }
 
-  const manager = new PermissionManager({
+  const manager = createManagerFromPaths({
     globalConfigPath,
     agentsDir,
     projectGlobalConfigPath,
@@ -202,26 +251,6 @@ export function createManagerWithProject(
       rmSync(baseDir, { recursive: true, force: true });
     },
   };
-}
-
-/**
- * Manager backed by a global permission map plus an optional project map.
- * Delegates to createManagerWithProject; returns the manager and its cleanup.
- */
-export function createManagerWithScopes(
-  globalPermission: Record<string, unknown>,
-  projectPermission?: Record<string, unknown>,
-): { manager: PermissionManager; cleanup: () => void } {
-  return createManagerWithProject(
-    { permission: globalPermission } as ScopeConfig,
-    {},
-    {
-      projectConfig:
-        projectPermission === undefined
-          ? undefined
-          : ({ permission: projectPermission } as ScopeConfig),
-    },
-  );
 }
 
 /**

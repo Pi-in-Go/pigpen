@@ -9,20 +9,20 @@
  * reflect real persisted state (§2.2).
  */
 
-import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { skipWhenRoot } from "../support/permissions.ts";
+import { mkdirSync, readdirSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import goalExtension from "../../extensions/goal.ts";
+import { createExtensionHarness } from "../support/extension-harness.ts";
 import { readGoalLedger } from "../../extensions/goal-ledger.ts";
 import type { GoalRecord } from "../../extensions/goal-record.ts";
-import { parseGoalFile, readActiveGoalFiles } from "../../extensions/storage/goal-files.ts";
+import { parseGoalFile, readActiveGoalPool } from "../../extensions/storage/goal-files.ts";
 import { deriveGoalDashboardModel } from "../../extensions/widgets/goal-dashboard-model.ts";
 import { renderCompactDashboard, renderExpandedDashboard } from "../../extensions/widgets/goal-dashboard-renderer.ts";
 import { deriveAuditorDashboardModel } from "../../extensions/widgets/auditor-dashboard-model.ts";
+import { activeGoalFiles, removeDir, tempDir } from "../support/fs.ts";
 
 const theme = {
 	fg: (_color: string, value: string) => value,
@@ -37,72 +37,22 @@ interface StageRecord {
 }
 
 function createHarness(cwd: string, opts: { runCompletionAuditor?: (...args: any[]) => Promise<any> } = {}) {
-	const handlers = new Map<string, Function>();
-	const commands = new Map<string, any>();
-	const tools = new Map<string, any>();
-	const notifications: string[] = [];
-	const entries: unknown[] = [];
-	let dialogResolve: ((result: any) => void) | null = null;
-	let hasDialogPending = false;
-	const pi = {
-		registerTool: (def: any) => { tools.set(def.name, def); },
-		registerCommand: (name: string, def: any) => { commands.set(name, def); },
-		on: (event: string, handler: Function) => { handlers.set(event, handler); },
-		appendEntry: (customType: string, data: unknown) => { entries.push({ type: "custom", customType, data }); },
-		registerMessageRenderer: () => {},
-		sendUserMessage: () => {},
-		sendMessage: () => {},
-		getActiveTools: () => ["read", "bash", "edit", "write"],
-		setActiveTools: () => {},
-		hasUI: true,
-	};
-	const ctx = {
+	const h = createExtensionHarness({
 		cwd,
 		hasUI: true,
-		sessionManager: {
-			getBranch: () => [...entries],
-			getCwd: () => cwd,
-			getSessionId: () => "lifecycle-e2e-session",
-			getRoot: () => cwd,
-		},
-		ui: {
-			notify: (message: string) => { notifications.push(message); },
-			setStatus: () => {},
-			setWidget: () => {},
-			onTerminalInput: () => () => {},
-			select: async () => undefined,
-			confirm: async () => true,
-			custom: async () => new Promise((resolve) => { dialogResolve = resolve; hasDialogPending = true; }),
-		},
-		getSystemPrompt: () => "base",
-		isIdle: () => true,
-		hasPendingMessages: () => false,
-		abort: () => {},
-	} as unknown as ExtensionContext;
-	goalExtension(pi as any, { runCompletionAuditor: opts.runCompletionAuditor });
-	return {
-		ctx,
-		commands,
-		tools,
-		handlers,
-		notifications,
-		get core() { return (pi as unknown as { _goalCore: any })._goalCore; },
-		dialogResult: (result: unknown) => { hasDialogPending = false; dialogResolve?.(result); },
-		hasDialog: () => hasDialogPending,
-		sessionStart: async () => { await handlers.get("session_start")?.({ reason: "start" }, ctx); },
-		beforeAgentStart: async () => { await handlers.get("before_agent_start")?.({ systemPrompt: "base", prompt: "go", systemPromptOptions: {} }, ctx); },
+		sessionId: "lifecycle-e2e-session",
+		systemPrompt: "base",
+		runCompletionAuditor: opts.runCompletionAuditor,
+		custom: "dialog",
+		ui: { confirm: async () => true },
+	});
+	return Object.assign(h, {
+		dialogResult: h.resolveDialog,
+		beforeAgentStart: async () => { await h.emit("before_agent_start", { systemPrompt: "base", prompt: "go", systemPromptOptions: {} }); },
 		turnEnd: async (message: unknown = { role: "assistant", stopReason: "stop", usage: { input: 0, output: 0 } }) => {
-			await handlers.get("turn_end")?.(message, ctx);
+			await h.emit("turn_end", message);
 		},
-	};
-}
-
-function activeGoalFiles(cwd: string): string[] {
-	try {
-		return readdirSync(path.join(cwd, ".pi", "goals")).filter((n) => n.startsWith("active_goal_"));
-	} catch {
-		return [];
-	}
+	});
 }
 
 function archivedGoalFiles(cwd: string): string[] {
@@ -138,7 +88,7 @@ function dashboardText(goal: GoalRecord, expanded: boolean, cwd: string): string
 }
 
 test("full guided lifecycle: create → focus → tasks → audit → archive (§19.9)", async () => {
-	const cwd = mkdtempSync(path.join(tmpdir(), "goal-lifecycle-e2e-"));
+	const cwd = tempDir("goal-lifecycle-e2e-");
 	mkdirSync(path.join(cwd, ".pi", "goals", "archived"), { recursive: true });
 	const staged: StageRecord[] = [];
 	const h = createHarness(cwd, {
@@ -168,9 +118,9 @@ test("full guided lifecycle: create → focus → tasks → audit → archive (�
 
 		// ── Step 2: clarification questions ─────────────────────────────────
 		const q = callTool(h, "goal_questionnaire", "q-1", {
-			questions: [{ id: "filters", question: "Which filters apply?", options: ["Active filters", "All rows"] }],
+			questions: [{ question: "Which filters apply?", options: ["Active filters", "All rows"] }],
 		});
-		assert.ok(h.hasDialog(), "questionnaire dialog opens");
+		assert.ok(await h.dialogOpened(), "questionnaire dialog opens");
 		h.dialogResult({
 			questions: [{ id: "filters", question: "Which filters apply?", options: ["Active filters", "All rows"], allowCustom: true }],
 			answers: [{ id: "filters", question: "Which filters apply?", answer: "Active filters", wasCustom: false }],
@@ -199,8 +149,8 @@ test("full guided lifecycle: create → focus → tasks → audit → archive (�
 			{ id: "t4", title: "Add documentation" },
 			{ id: "t5", title: "Add and run tests" },
 		];
-		const pending = callTool(h, "propose_goal_draft", "prop-1", { objective, sisyphus: false, tasks: flatTasks });
-		assert.ok(h.hasDialog(), "confirmation dialog opens");
+		const pending = callTool(h, "propose_goal_draft", "prop-1", { objective, tasks: flatTasks });
+		assert.ok(await h.dialogOpened(), "confirmation dialog opens");
 		h.dialogResult({ questions: [], answers: [{ id: "confirm", question: "Confirm Goal Draft", answer: CONFIRM_ANSWER, wasCustom: false }], cancelled: false });
 		await pending;
 		void tasks;
@@ -214,7 +164,7 @@ test("full guided lifecycle: create → focus → tasks → audit → archive (�
 		assert.equal(goal.taskList?.tasks.length, 5, "five top-level tasks");
 		const t3 = goal.taskList?.tasks.find((t) => t.id === "t3");
 		assert.deepEqual(t3?.subtasks?.map((s) => s.id), ["t3.1", "t3.2", "t3.3"], "nested tasks persisted");
-		assert.ok(h.core.focusedGoalId === goal.id, "goal is focused");
+		assert.ok(h.core.state.focusedGoalId === goal.id, "goal is focused");
 		assert.ok(ledgerEvents(cwd).some((e) => e.type === "goal_created"), "goal_created ledger event");
 
 		// ── Step 5: start the first task ────────────────────────────────────
@@ -235,34 +185,32 @@ test("full guided lifecycle: create → focus → tasks → audit → archive (�
 		// ── Step 7: compact dashboard shows header counts + bar + current + subtasks + contract ──
 		goal = currentGoal(cwd)!;
 		const compact = dashboardText(goal, false, cwd);
-		assert.match(compact, /Tasks · ✓3 done · 2 open/, "compact header shows done/open counts");
-		assert.match(compact, /Current  t3 · Add the download button/, "current task shown");
-		assert.match(compact, /· Sub 2\/3 \[.*\]/, "subtask bar sits beside the task bar in the header");
-		assert.match(compact, /Verify   Run npm test \(0 failures\)/, "verification contract shown");
-		assert.match(compact, /File     \.pi\/goals\/active_goal_/, "file path shown");
+		assert.match(compact, /3 of 5/, "compact footer shows the done count");
+		assert.match(compact, /▸ t3 +Add the download button/, "current task shown");
+		assert.match(compact, /Verify +Run npm test \(0 failures\)/, "verification contract shown");
 
 		// ── Steps 8-9: expanded dashboard shows the full tree + current block ──
 		const expanded = dashboardText(goal, true, cwd);
-		assert.match(expanded, /├─ Tasks /);
+		assert.match(expanded, /▌ Tasks/);
 		for (const id of ["t1", "t2", "t3", "t4", "t5", "t3.1", "t3.2", "t3.3"]) {
 			assert.ok(expanded.includes(id), `task tree contains ${id}`);
 		}
-		assert.match(expanded, /▸ t3  Add the download button/, "current task highlighted");
-		assert.match(expanded, /~ t5  Add and run tests/, "skipped task marked");
-		assert.match(expanded, /├─ Current task /);
-		assert.match(expanded, /Subtasks \[.*\] 2\/3 · 67%/);
+		assert.match(expanded, /▸ t3 +Add the download button/, "current task highlighted");
+		assert.match(expanded, /~ t5 +Add and run tests/, "skipped task marked");
+		assert.match(expanded, /▌ Current task/);
+		assert.match(expanded, /Subtasks .* 2\/3 · 67%/);
 		assert.match(expanded, /Contract: The button downloads a CSV/, "current-task contract shown");
-		assert.match(expanded, /├─ Verification /);
+		assert.match(expanded, /▌ Verification/);
 
 		// ── Step 10: complete all tasks ─────────────────────────────────────
 		await callTool(h, "update_goal_task", "comp-5", { task_id: "t3.3", status: "complete", evidence: "Error handling" });
 		await callTool(h, "update_goal_task", "comp-6", { task_id: "t3", status: "complete", evidence: "Button works" });
 		await callTool(h, "update_goal_task", "comp-7", { task_id: "t4", status: "complete", evidence: "Docs written" });
 		goal = currentGoal(cwd)!;
-		assert.match(dashboardText(goal, false, cwd), /✓5 done · 0 open/, "all tasks done");
+		assert.match(dashboardText(goal, false, cwd), /5 of 5/, "all tasks done");
 
 		// ── Step 11: request completion ─────────────────────────────────────
-		const completion = await callTool(h, "update_goal", "complete-1", { status: "complete" });
+		await callTool(h, "update_goal", "complete-1", { status: "complete" });
 		assert.ok(ledgerEvents(cwd).some((e) => e.type === "completion_requested"), "completion_requested ledger event");
 		assert.ok(ledgerEvents(cwd).some((e) => e.type === "audit_started"), "audit_started ledger event");
 
@@ -277,7 +225,7 @@ test("full guided lifecycle: create → focus → tasks → audit → archive (�
 			{ auditorLabel: "mock/auditor" },
 		);
 		assert.deepEqual(auditModel.checks.map((c) => c.state), ["passed", "passed", "passed", "running", "pending"]);
-		assert.equal(h.core.auditResult?.verdict, "approved", "approval sets the result card");
+		assert.equal(h.core.view.auditResult?.verdict, "approved", "approval sets the result card");
 
 		// ── Step 14: deferred completion ────────────────────────────────────
 		goal = currentGoal(cwd)!;
@@ -296,17 +244,17 @@ test("full guided lifecycle: create → focus → tasks → audit → archive (�
 		assert.equal(activeGoalFiles(cwd).length, 0, "active record retired");
 
 		// ── Step 17: reload — the goal is no longer active ──────────────────
-		const reloaded = readActiveGoalFiles({ cwd });
+		const reloaded = [...readActiveGoalPool({ cwd }).values()];
 		assert.equal(reloaded.length, 0, "no active goals after reload");
 		const archivedRecord = parseGoalFile(path.join(cwd, ".pi", "goals", "archived", archived[0]!));
 		assert.equal(archivedRecord?.status, "complete", "archived record is complete and durable");
 	} finally {
-		try { rmSync(cwd, { recursive: true, force: true }); } catch {}
+		removeDir(cwd);
 	}
 });
 
-test("archive failure never reports success; the complete record stays recoverable (§16.6)", async () => {
-	const cwd = mkdtempSync(path.join(tmpdir(), "goal-archive-fail-"));
+test("archive failure never reports success; the complete record stays recoverable (§16.6)", skipWhenRoot, async () => {
+	const cwd = tempDir("goal-archive-fail-");
 	mkdirSync(path.join(cwd, ".pi", "goals", "archived"), { recursive: true });
 	const h = createHarness(cwd, {
 		runCompletionAuditor: async () => ({ approved: true, disapproved: false, output: "ok\n<approved/>", model: "mock/auditor" }),
@@ -344,6 +292,6 @@ test("archive failure never reports success; the complete record stays recoverab
 		assert.equal(remaining.status, "complete");
 	} finally {
 				await import("node:fs/promises").then(async (fs) => { await fs.chmod(path.join(cwd, ".pi", "goals", "archived"), 0o755).catch(() => {}); });
-		try { rmSync(cwd, { recursive: true, force: true }); } catch {}
+		removeDir(cwd);
 	}
 });

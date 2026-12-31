@@ -6,11 +6,9 @@ import {
   accessFactsFromValue,
   buildDecisionEvent,
   deriveDecisionValue,
-  resolveYoloGrant,
 } from "#src/handlers/gates/helpers";
 import { posixPathFlavor } from "#src/path/path-flavor";
 import type { PermissionCheckResult } from "#src/types";
-import { makeCheckResult } from "#test/helpers/handler-fixtures";
 
 describe("deriveDecisionValue", () => {
   it("returns command for bash", () => {
@@ -60,7 +58,7 @@ describe("buildDecisionEvent", () => {
       state: "allow",
       toolName: "read",
       source: "tool",
-      origin: "builtin",
+      origin: { layer: "default" },
       matchedPattern: "*",
       ...overrides,
     };
@@ -69,20 +67,53 @@ describe("buildDecisionEvent", () => {
   it("builds a decision event with all fields populated", () => {
     const event = buildDecisionEvent(
       { surface: "read", value: "read" },
-      makeCheck({ origin: "global", matchedPattern: "read" }),
+      makeCheck({
+        origin: { layer: "config", scope: "global", file: "/global.json" },
+        matchedPattern: "read",
+      }),
       "test-agent",
-      "allow",
-      "policy_allow",
+      {
+        kind: "rule",
+        surface: "read",
+        pattern: "read",
+        origin: { layer: "config", scope: "global", file: "/global.json" },
+      },
+      { approved: true, forSession: false },
     );
     expect(event).toEqual({
       surface: "read",
       value: "read",
       result: "allow",
       resolution: "policy_allow",
-      origin: "global",
+      origin: { layer: "config", scope: "global", file: "/global.json" },
       agentName: "test-agent",
       matchedPattern: "read",
+      setter: null,
+      ruleFloor: null,
     });
+  });
+
+  it("names what turned on the auto-approve that decided", () => {
+    const event = buildDecisionEvent(
+      { surface: "bash", value: "npm test" },
+      makeCheck({ state: "ask" }),
+      null,
+      { kind: "auto_approve", setter: "flag", scope: "own" },
+      { approved: true, forSession: false },
+    );
+    expect(event.resolution).toBe("auto_approved");
+    expect(event.setter).toBe("flag");
+  });
+
+  it("names the floor that rewrote the winning rule", () => {
+    const event = buildDecisionEvent(
+      { surface: "bash", value: "git status" },
+      makeCheck({ state: "ask", ruleFloor: "fail-closed" }),
+      null,
+      { kind: "user", via: "dialog" },
+      { approved: true, forSession: false },
+    );
+    expect(event.ruleFloor).toBe("fail-closed");
   });
 
   it("normalises undefined origin to null", () => {
@@ -90,8 +121,8 @@ describe("buildDecisionEvent", () => {
       { surface: "bash", value: "git status" },
       makeCheck({ origin: undefined }),
       null,
-      "allow",
-      "user_approved",
+      { kind: "user", via: "dialog" },
+      { approved: true, forSession: false },
     );
     expect(event.origin).toBeNull();
   });
@@ -101,8 +132,13 @@ describe("buildDecisionEvent", () => {
       { surface: "read", value: "read" },
       makeCheck(),
       null,
-      "deny",
-      "policy_deny",
+      {
+        kind: "rule",
+        surface: "read",
+        pattern: "*",
+        origin: { layer: "default" },
+      },
+      { approved: false, forSession: false },
     );
     expect(event.agentName).toBeNull();
   });
@@ -112,72 +148,27 @@ describe("buildDecisionEvent", () => {
       { surface: "read", value: "read" },
       makeCheck({ matchedPattern: undefined }),
       null,
-      "deny",
-      "policy_deny",
+      {
+        kind: "rule",
+        surface: "read",
+        pattern: null,
+        origin: { layer: "default" },
+      },
+      { approved: false, forSession: false },
     );
     expect(event.matchedPattern).toBeNull();
   });
 
-  it("passes result and resolution through", () => {
+  it("derives the result and the resolution from the decider and the outcome", () => {
     const event = buildDecisionEvent(
       { surface: "bash", value: "rm -rf /" },
       makeCheck(),
       null,
-      "deny",
-      "user_denied",
+      { kind: "user", via: "dialog" },
+      { approved: false, forSession: false },
     );
     expect(event.result).toBe("deny");
     expect(event.resolution).toBe("user_denied");
-  });
-});
-
-describe("resolveYoloGrant", () => {
-  it("returns the check unchanged for a ruleset-granted yolo allow", () => {
-    const check = makeCheckResult({ origin: "yolo", matchedPattern: "*" });
-
-    expect(resolveYoloGrant(check, false)).toBe(check);
-  });
-
-  it("grants a residual ask under yolo, preserving the matched pattern", () => {
-    const check = makeCheckResult({
-      state: "ask",
-      source: "bash",
-      toolName: "bash",
-      matchedPattern: "<indirection-bash-wrapper>",
-    });
-
-    expect(resolveYoloGrant(check, true)).toEqual({
-      ...check,
-      state: "allow",
-      origin: "yolo",
-    });
-  });
-
-  it("returns null for a residual ask with yolo disabled", () => {
-    expect(
-      resolveYoloGrant(
-        makeCheckResult({ state: "ask", matchedPattern: "*" }),
-        false,
-      ),
-    ).toBeNull();
-  });
-
-  it("returns null for an allow granted by an ordinary rule", () => {
-    expect(
-      resolveYoloGrant(
-        makeCheckResult({ origin: "global", matchedPattern: "*" }),
-        true,
-      ),
-    ).toBeNull();
-  });
-
-  it("returns null for a deny, so an explicit deny survives yolo", () => {
-    expect(
-      resolveYoloGrant(
-        makeCheckResult({ state: "deny", matchedPattern: "rm *" }),
-        true,
-      ),
-    ).toBeNull();
   });
 });
 

@@ -1,7 +1,4 @@
-import {
-  type DecisionSource,
-  effectiveDecider,
-} from "#src/authority/decision-source";
+import { type Decider, effectiveDecider } from "#src/authority/decider";
 import { EXTENSION_ID } from "#src/config/extension-config";
 import type { BashCommandContext } from "#src/types";
 import { DEFAULT_RENDER_BUDGET } from "./dialog-renderer";
@@ -29,12 +26,13 @@ import {
  * verdict: which surface gated the call, which rule matched, which of the
  * call's operands tripped it, and what the human said.
  *
- * The command is the one value never rendered — it is the payload that took
- * over the viewport in #710 and the context window on every denial. The
- * flagged element (a path, an MCP target, a skill) *is* rendered, because
+ * Constraint: the command is the one value never rendered — it is the payload
+ * that took over the viewport in #710 and the context window on every denial.
+ *
+ * The flagged element (a path, an MCP target, a skill) *is* rendered, because
  * which operand a rule fired on is below tool-call granularity and the agent
- * cannot recover it from its own arguments; being agent input, it is capped
- * rather than structurally bounded.
+ * cannot recover it from its own arguments. Constraint: being agent input, it
+ * is capped rather than structurally bounded.
  */
 
 /** Attribution tag on every block reason this extension produces. */
@@ -49,22 +47,27 @@ export interface AgentRenderBudget {
 /**
  * The agent-facing render a refused ask earns, chosen by what refused it.
  *
- * The single dispatch point for the refusal renderers below, so which sentence
- * the agent gets is decided once from the decider stamped on the decision
- * (#726) rather than re-derived from a marker at each caller. Being told a
- * policy extension refused the call, rather than the operator, is what lets an
- * agent read a link's corrective reason as policy instead of as the user's
- * instruction (ADR 0011 §7).
+ * Constraint: the single dispatch point for rendering a refused ask, so which
+ * sentence the agent gets is decided once from the decider stamped on the
+ * decision (#726) rather than re-derived from a marker at each caller. Being
+ * told a policy extension refused the call, rather than the operator, is what
+ * lets an agent read a link's corrective reason as policy instead of as the
+ * user's instruction (ADR 0011 §7).
  *
- * A `forwarded` decision is dispatched on the decider inside the responding
- * session: the hop says *where*, and the agent is told *what*.
+ * Constraint: a `forwarded` decision is dispatched on the decider inside the
+ * responding session: the hop says *where*, and the agent is told *what*.
  *
- * Exhaustive with no `default`, so a new {@link DecisionSource} variant is a
- * compile error here rather than a silent user attribution.
+ * Constraint: when another session's rule or failed escalation refused the ask,
+ * the rule's pattern, its deny reason, and the escalation's error text may
+ * reach the agent. The rule's `origin` may not: it would reveal which of the
+ * operator's config scopes the serving node runs under (ADR 0011 §10).
+ *
+ * Constraint: exhaustive with no `default`, so a new {@link Decider} variant is
+ * a compile error here rather than a silent user attribution.
  */
 export function renderRefusal(
   payload: PromptPayload,
-  decidedBy: DecisionSource,
+  decidedBy: Decider,
   denialReason: string | null,
   budget: AgentRenderBudget = DEFAULT_RENDER_BUDGET,
 ): string {
@@ -82,6 +85,13 @@ export function renderRefusal(
       );
     case "unavailable":
       return renderUnavailableDenial(payload, denialReason, budget);
+    case "unanswered":
+      return renderUnansweredDenial(
+        payload,
+        { timeoutMs: decider.timeoutMs, decidedElsewhere },
+        denialReason,
+        budget,
+      );
     case "rule":
       return renderEscalatedPolicyDenial(
         payload,
@@ -95,16 +105,17 @@ export function renderRefusal(
         decidedElsewhere,
       });
     // Three different reasons share this arm. `user` is the render's true
-    // subject: a human refused, and the sentence says so. The three below it
-    // never refuse at all — a session grant, an infrastructure read, and yolo
-    // only ever allow — so they are unreachable here and listed only to keep
-    // the switch exhaustive. A `forwarded` reaching this far named no inner
-    // decider (an older responder), so the hop is all that is known, and the
-    // user render is the fail-soft answer rather than the accurate one.
+    // subject: a human refused, and the sentence says so. The ones below it
+    // never refuse at all — a session grant, an infrastructure read,
+    // auto-approve, and unrestricted only ever allow — so they are unreachable here and listed
+    // only to keep the switch exhaustive. A `forwarded` reaching this far named
+    // no inner decider (an older responder), so the hop is all that is known,
+    // and the user render is the fail-soft answer rather than the accurate one.
     case "user":
     case "session_approval":
     case "infrastructure_read":
-    case "yolo":
+    case "auto_approve":
+    case "unrestricted":
     case "forwarded":
       return renderUserDenial(payload, denialReason, budget);
   }
@@ -139,8 +150,9 @@ export function renderUserDenial(
  *
  * Names the link, because "a policy extension the operator configured refused
  * this" and "the operator refused this" are different facts and only one of
- * them was true (#772). The name is operator configuration rather than agent
- * input, so it is not capped — the same treatment the matched rule gets.
+ * them was true (#772). Constraint: the name is operator configuration rather
+ * than agent input, so it is not capped — the same treatment the matched rule
+ * gets.
  */
 export function renderAuthorizerDenial(
   payload: PromptPayload,
@@ -167,10 +179,10 @@ export interface EscalatedRule {
  *
  * Distinct from {@link renderPolicyDenial} in which rule it names. That one
  * renders the rule on this session's payload, which is the rule that decided
- * when recorded authority answered locally. Here the ask was escalated, so the
- * payload's rule is the one that raised the *ask* and the rule that *denied*
- * lives on the decision — naming the payload's would name the wrong rule while
- * looking correct (ADR 0011 §10, #844).
+ * when recorded authority answered locally. Constraint: here the ask was
+ * escalated, so the payload's rule is the one that raised the *ask* and the
+ * rule that *denied* lives on the decision — naming the payload's would name
+ * the wrong rule while looking correct (ADR 0011 §10, #844).
  */
 export function renderEscalatedPolicyDenial(
   payload: PromptPayload,
@@ -231,14 +243,43 @@ export function renderUnavailableDenial(
   );
 }
 
+/** The prompt window that expired, and where the prompt was shown. */
+export interface UnansweredPrompt {
+  /** How long the prompt stayed open unanswered, in milliseconds. */
+  readonly timeoutMs: number;
+  /** Whether the prompt was shown in a session reached through a forwarding hop. */
+  readonly decidedElsewhere: boolean;
+}
+
+/**
+ * The agent-facing render of a prompt nobody answered within its window.
+ *
+ * Unlike {@link renderUnavailableDenial}, a prompt *was* shown, so the sentence
+ * says nobody answered rather than that no UI exists; unlike
+ * {@link renderUserDenial}, it never claims the user refused. Like the
+ * unavailable render, it omits the escaped boundary: no rule ruled, so no
+ * retry shape would change the outcome.
+ */
+export function renderUnansweredDenial(
+  payload: PromptPayload,
+  prompt: UnansweredPrompt,
+  denialReason: string | null,
+  budget: AgentRenderBudget = DEFAULT_RENDER_BUDGET,
+): string {
+  return tagged(
+    `Nobody${servingClause(prompt.decidedElsewhere)} answered the approval prompt for this ${identification(payload, budget, "call", askRuleClause(payload))} within ${prompt.timeoutMs / 1000}s.`,
+    denialReason,
+  );
+}
+
 // ── Sentence assembly ──────────────────────────────────────────────────────
 
 /**
  * Where the deciding authority sat, when it was not this session.
  *
- * Says that another session decided and never which one: the responder's
- * identity answers a question the requesting agent cannot act on, and §6 keeps
- * it off the render (ADR 0011 §10).
+ * Constraint: this says that another session decided and never which one: the
+ * responder's identity answers a question the requesting agent cannot act on,
+ * and §6 keeps it off the render (ADR 0011 §10).
  */
 function servingClause(decidedElsewhere: boolean): string {
   return decidedElsewhere ? " in the session serving this request" : "";

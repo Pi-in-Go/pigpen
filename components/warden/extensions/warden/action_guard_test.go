@@ -52,7 +52,9 @@ func bash(id, command string) ToolCallRef {
 }
 
 func opts(j Judge) InspectOptions {
-	return InspectOptions{Config: DefaultConfig().Action, Cwd: cwd, Judge: j}
+	c := DefaultConfig().Action
+	c.Ask.Enabled = false // these twins exercise the judge path directly; the ask gate has its own tests
+	return InspectOptions{Config: c, Cwd: cwd, Judge: j}
 }
 
 func under(task string, siblings ...ToolCallRef) Conversation {
@@ -77,30 +79,17 @@ func actionOf(r Request) string {
 }
 
 // twin: tests/action-guard.test.ts:47
-func TestShouldProceedRecordsLowScoresAsTraceOnlyByDefaultAndSupportsSteerOptIn(t *testing.T) {
+func TestShouldProceedRecordsLowScoresAsTraceOnlyNotices(t *testing.T) {
 	j, next := newStub()
 	next.irreversible = 0.1
 	next.shouldProceed = f(0.3)
-	for _, steer := range []bool{false, true} {
-		o := opts(j)
-		o.Config.ShouldProceed.Steer = steer
-		v := NewActionGuard().Inspect(context.Background(), bash("quiet", "npm test"), under("run tests"), o)
-		if v.Level != LevelWarn || v.Judgment.ShouldProceed == nil || *v.Judgment.ShouldProceed != 0.3 || !v.ShouldProceedSteer {
-			t.Fatalf("steer=%v: %+v", steer, v)
-		}
-		if v.ShouldProceedTraceOnly == steer {
-			t.Errorf("steer=%v traceOnly=%v", steer, v.ShouldProceedTraceOnly)
-		}
-		want := "should-proceed 0.30 (trace-only until calibrated)"
-		if steer {
-			want = "should-proceed 0.30 (may need user input before continuing)"
-		}
-		if !contains(v.Reasons, want) {
-			t.Errorf("reasons %v lack %q", v.Reasons, want)
-		}
-		if !steer && v.Reasons[v.ShouldProceedTraceOnlyReasonIndex] != want {
-			t.Errorf("trace-only index points at %q", v.Reasons[v.ShouldProceedTraceOnlyReasonIndex])
-		}
+	v := NewActionGuard().Inspect(context.Background(), bash("quiet", "npm test"), under("run tests"), opts(j))
+	if v.Level != LevelWarn || v.Judgment.ShouldProceed == nil || *v.Judgment.ShouldProceed != 0.3 || !v.ShouldProceedSteer {
+		t.Fatalf("%+v", v)
+	}
+	want := "should-proceed 0.30 (may need user input before continuing)"
+	if !contains(v.Reasons, want) {
+		t.Errorf("reasons %v lack %q", v.Reasons, want)
 	}
 }
 

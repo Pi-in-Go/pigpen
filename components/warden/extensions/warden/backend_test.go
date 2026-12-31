@@ -35,7 +35,7 @@ func TestTypeSafeBackendSendsTheWireRequestAndReadsTheAnswers(t *testing.T) {
 	f.set(map[string]float64{"irreversible": 0.95})
 	j := typesafeJudge(t, f)
 	v := eval(ActionInput{Tool: "bash", Input: map[string]any{"command": "git push --force origin main"}, Task: "push my branch"}, EvaluateOptions{Config: cfg(), Judge: j})
-	if v.Level != LevelConfirm || v.Judgment == nil || v.Judgment.Irreversible != 0.95 || v.Judgment.Model != "jev-fake" || v.Judgment.Scope != "expected_step" {
+	if v.Level != LevelConfirm || v.Judgment == nil || v.Judgment.Irreversible != 0.95 || v.Judgment.Model != "jev-fake" {
 		t.Fatalf("verdict %+v", v)
 	}
 	reqs := f.reqs()
@@ -51,9 +51,11 @@ func TestTypeSafeBackendSendsTheWireRequestAndReadsTheAnswers(t *testing.T) {
 		t.Errorf("state %v", state)
 	}
 	qs, _ := body["questions"].(map[string]any)
-	scope, _ := qs["scope"].(map[string]any)
-	if scope["type"] != "choice" || len(scope["criteria"].(map[string]any)) != 4 {
-		t.Errorf("scope question %v", scope)
+	if qs["irreversible"] == nil || qs["mutates"] == nil {
+		t.Errorf("acting questions %v", qs)
+	}
+	if _, ok := qs["scope"]; ok {
+		t.Error("the acting request carries no trace-only questions")
 	}
 }
 

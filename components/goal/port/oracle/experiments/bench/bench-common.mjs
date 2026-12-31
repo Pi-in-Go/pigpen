@@ -16,11 +16,12 @@ import { performance } from "node:perf_hooks";
 
 import { beginFsCount, endFsCount, setLatency, withLatency, sleepMs } from "./guard-state.mjs";
 
-import goalExtension from "../../extensions/goal.ts";
+// A tree from before goal-shell.ts has the whole extension in goal.ts.
+const { default: goalExtension } = await import((await import("node:fs")).existsSync(new URL("../../extensions/goal-shell.ts", import.meta.url)) ? "../../extensions/goal-shell.ts" : "../../extensions/goal.ts");
 import { createGoal, goalFocusDetails } from "../../extensions/goal-record.ts";
 import { writeActiveGoalFile } from "../../extensions/storage/goal-files.ts";
 import { appendGoalEvent, goalLedgerPath, readGoalLedger } from "../../extensions/goal-ledger.ts";
-import { loadGoalSettings } from "../../extensions/goal-settings.ts";
+import { loadGoalSettings } from "../../extensions/settings/resolve.ts";
 import { acquireGoalLock } from "../../extensions/storage/goal-lock.ts";
 import { readActiveGoalPool } from "../../extensions/storage/goal-files.ts";
 import { createGoalCore } from "../../extensions/goal-state.ts";

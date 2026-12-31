@@ -120,8 +120,11 @@ func loadAgent(f definitionFile, source AgentSource, priority int) (*AgentConfig
 	}
 	a := &AgentConfig{Name: runtime, LocalName: local, PackageName: pkg, Description: fm.Get("description"), Runner: runner,
 		SystemPrompt: body, Source: source, FilePath: f.path, discoveryPriority: priority}
-	if raw := ParseFrontmatterList(optional(fm, "tools")); raw != nil {
+	if raw := ParseUnquotedList(optional(fm, "tools")); raw != nil {
 		a.Tools, a.McpDirectTools = splitTools(raw)
+	}
+	if raw := ParseUnquotedList(optional(fm, "excludeTools")); raw != nil {
+		a.ExcludeTools = raw
 	}
 	aliasKey := "aliases"
 	if !fm.Has("aliases") {
@@ -137,8 +140,8 @@ func loadAgent(f definitionFile, source AgentSource, priority int) (*AgentConfig
 			a.Skills = s
 		}
 	}
-	a.Extensions = agentRelativePaths(ParseFrontmatterList(optional(fm, "extensions")), f.path)
-	a.SubagentOnlyExtensions = agentRelativePaths(ParseFrontmatterList(optional(fm, "subagentOnlyExtensions")), f.path)
+	a.Extensions = agentRelativePaths(ParseUnquotedList(optional(fm, "extensions")), f.path)
+	a.SubagentOnlyExtensions = agentRelativePaths(ParseUnquotedList(optional(fm, "subagentOnlyExtensions")), f.path)
 	if fm.Has("model") {
 		a.Model = fm.Get("model")
 	}
@@ -227,6 +230,35 @@ func builtinAgents() ([]AgentConfig, []Diagnostic) {
 	}
 	sort.Slice(files, func(i, j int) bool { return localeLess(files[i].path, files[j].path) })
 	return loadAgents(files, SourceBuiltin, 0)
+}
+
+// isToolExtensionPath: a path-like entry loads an extension instead of naming a tool, so Pi never reads it as a
+// tool modifier (child-tool-plan.ts isToolExtensionPath).
+func isToolExtensionPath(entry string) bool {
+	return strings.Contains(entry, "/") || strings.HasSuffix(entry, ".ts") || strings.HasSuffix(entry, ".js")
+}
+
+// assertNoToolModifierEntries is the original's child tool-plan check: a child's `tools` list is a complete allowlist,
+// so Pi's +name / -name modifier entries are rejected before launch.
+func assertNoToolModifierEntries(agentName string, tools []string) string {
+	var entries []string
+	for _, entry := range tools {
+		if (strings.HasPrefix(entry, "+") || strings.HasPrefix(entry, "-")) && !isToolExtensionPath(entry) {
+			entries = append(entries, entry)
+		}
+	}
+	if len(entries) == 0 {
+		return ""
+	}
+	subject := "Subagent"
+	if agentName != "" {
+		subject = "Agent '" + agentName + "'"
+	}
+	noun := "entries"
+	if len(entries) == 1 {
+		noun = "entry"
+	}
+	return fmt.Sprintf("%s lists Pi tool modifier %s in `tools`: %s. A child's `tools` list is the complete set of tools it gets, so +name and -name entries are not supported; name every tool the child needs, or omit `tools` and use `excludeTools` to drop one.", subject, noun, strings.Join(entries, ", "))
 }
 
 // localeLess approximates String.prototype.localeCompare for file and agent names: case-insensitive first,

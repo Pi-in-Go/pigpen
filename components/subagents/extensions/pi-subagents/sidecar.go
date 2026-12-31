@@ -46,6 +46,7 @@ type sidecarRun struct {
 	ID          string        `json:"id"`
 	Mode        string        `json:"mode"`
 	Name        string        `json:"name"`
+	Label       string        `json:"label,omitempty"`
 	Task        string        `json:"task"`
 	Cwd         string        `json:"cwd"`
 	StartedAt   *time.Time    `json:"startedAt,omitempty"`
@@ -70,6 +71,7 @@ type sidecarChild struct {
 // sidecarStep is one child step: its identity, its state and what the transcript views read.
 type sidecarStep struct {
 	Agent        string     `json:"agent"`
+	Label        string     `json:"label,omitempty"`
 	Task         string     `json:"task,omitempty"`
 	Thinking     string     `json:"thinking,omitempty"`
 	State        string     `json:"state"`
@@ -148,6 +150,7 @@ func (f *fleetState) sidecarLocked(liveToPaused bool, now time.Time) sidecarFile
 			ID:          r.id,
 			Mode:        r.mode,
 			Name:        r.name,
+			Label:       r.label,
 			Task:        r.task,
 			Cwd:         r.cwd,
 			StartedAt:   timePtr(r.startedAt),
@@ -167,6 +170,7 @@ func (f *fleetState) sidecarLocked(liveToPaused bool, now time.Time) sidecarFile
 		for _, s := range r.steps {
 			ss := sidecarStep{
 				Agent:        s.agent,
+				Label:        s.label,
 				Task:         s.task,
 				Thinking:     s.thinking,
 				State:        string(s.state),
@@ -296,6 +300,7 @@ func runFromSidecar(sr sidecarRun, now time.Time) *runRecord {
 		id:          sr.ID,
 		mode:        mode,
 		name:        sr.Name,
+		label:       sr.Label,
 		task:        sr.Task,
 		cwd:         sr.Cwd,
 		startedAt:   timeVal(sr.StartedAt),
@@ -321,6 +326,7 @@ func runFromSidecar(sr sidecarRun, now time.Time) *runRecord {
 	for _, ss := range sr.Steps {
 		s := &stepRecord{
 			agent:        ss.Agent,
+			label:        ss.Label,
 			task:         ss.Task,
 			thinking:     ss.Thinking,
 			state:        runState(ss.State),

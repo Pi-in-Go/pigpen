@@ -400,18 +400,48 @@ func goalPromptParts(goal *jsObject, settings *goalSettings, contextUsage *goalC
 		runsLimit = jsNumber(*limit)
 	}
 	limits := "Limits: lifetime tokens=" + budget + "; runs=" + runsLimit + "."
+	own := ""
+	if settings != nil {
+		own = settings.instructions.goal
+	}
 	var stateParts []string
-	for _, p := range []string{fixed, instructions, limits, "Usage spans goal turns, not context. Latest snapshot supersedes earlier snapshots."} {
+	for _, p := range []string{fixed, ownInstructionsLine(own), instructions, limits, "Usage spans goal turns, not context. Latest snapshot supersedes earlier snapshots."} {
 		if p != "" {
 			stateParts = append(stateParts, p)
 		}
 	}
-	counters := "Goal snapshot: " + formatUsage(goal) + "\n" + contextUsageLine(contextUsage) + "\n" + runs
-	return goalPromptPartsResult{state: strings.Join(stateParts, "\n"), counters: counters}
+	showContext := false
+	if settings != nil {
+		showContext = settings.showContextUsage
+	}
+	var counterParts []string
+	snapshot := "Goal snapshot: " + formatUsage(goal)
+	if showContext {
+		snapshot += "\n" + contextUsageLine(contextUsage)
+	}
+	counterParts = append(counterParts, snapshot)
+	if runs != "" {
+		counterParts = append(counterParts, runs)
+	}
+	out := strings.Join(counterParts, "\n")
+	if !showContext && runs == "" {
+		out += "\n"
+	}
+	return goalPromptPartsResult{state: strings.Join(stateParts, "\n"), counters: out}
+}
+
+func ownInstructionsLine(own string) string {
+	if own == "" {
+		return ""
+	}
+	return "Additional instructions from the user:\n" + own
 }
 
 func goalPrompt(goal *jsObject, settings *goalSettings) string {
 	parts := goalPromptParts(goal, settings, nil)
+	if parts.counters == "" {
+		return parts.state
+	}
 	return parts.state + "\n" + parts.counters
 }
 

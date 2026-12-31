@@ -4,22 +4,70 @@ import {
   getSettingsListTheme,
 } from "@earendil-works/pi-coding-agent";
 import { type SettingItem, SettingsList } from "@earendil-works/pi-tui";
-import type { Ruleset } from "#src/policy/rule";
 import type { CommandConfigStore } from "./config-store";
 import {
   DEFAULT_EXTENSION_CONFIG,
-  type PermissionSystemExtensionConfig,
+  isRuntimeKnob,
+  RUNTIME_KNOB_KEYS,
+  type RuntimeKnob,
+  type RuntimeKnobValues,
+  runtimeKnobValues,
 } from "./extension-config";
+
+/**
+ * This session's auto-approve, as the modal drives it: on means this session's
+ * own asks and every forwarded ask, off means none. Constraint: in memory only;
+ * the modal never writes it to a file (ADR 0016 §5).
+ *
+ * Constraint: declared here for `AutoApproval` to implement, since `config/`
+ * may not import `authority/`.
+ */
+export interface SessionAutoApproveToggle {
+  isActive(): boolean;
+  /** The scopes that are on and what set each, for `show`. */
+  describe(): string;
+  setAll(on: boolean, ctx: ExtensionCommandContext): void;
+}
 
 interface PermissionSystemConfigController {
   config: CommandConfigStore;
   /** Precomputed global config file path. */
   configPath: string;
-  /** Returns the composed config-layer ruleset for the active agent scope. */
-  getActiveAgentConfigRules(): Ruleset;
+  /** The global machine-local file the modal's settings are saved to. */
+  localConfigPath: string;
+  /** This session's auto-approve, shown and toggled beside the knobs. */
+  autoApprove: SessionAutoApproveToggle;
 }
 
+/** The modal row for this session's auto-approve; not a config knob. */
+const AUTO_APPROVE_ITEM = "autoApprove";
+
 const ON_OFF = ["on", "off"];
+const KNOB_PRESENTATION: Record<
+  RuntimeKnob,
+  { label: string; description: string }
+> = {
+  permissionReviewLog: {
+    label: "Permission review log",
+    description:
+      "Write permission request and decision audit events to the extension logs directory",
+  },
+  debugLog: {
+    label: "Debug logging",
+    description:
+      "Write verbose permission-system diagnostics to the extension logs directory",
+  },
+  doublePressToConfirm: {
+    label: "Double-press to confirm",
+    description:
+      "Require a confirming second press of a decision hotkey in the inline TUI permission dialog",
+  },
+  projectSaveSummary: {
+    label: "Project save summary",
+    description:
+      "Show the summary before saving a rule into this project from the permission prompt; a global save always shows it",
+  },
+};
 const COMMAND_ARGUMENTS = [
   {
     value: "show",
@@ -29,12 +77,14 @@ const COMMAND_ARGUMENTS = [
   {
     value: "path",
     label: "Show config path",
-    description: "Display the config.json path used by pi-permission-system",
+    description:
+      "Display the global config.json path and the config.local.json the settings are saved to",
   },
   {
     value: "reset",
     label: "Reset defaults",
-    description: "Restore default yolo/logging settings and persist them",
+    description:
+      "Restore the default logging and dialog settings and persist them",
   },
   {
     value: "help",
@@ -42,121 +92,60 @@ const COMMAND_ARGUMENTS = [
     description: "Display command usage",
   },
 ] as const;
-const USAGE_TEXT =
-  "Usage: /permission-system [show|path|reset|help] (or run /permission-system with no args to open settings modal)";
+/** The command's name, inside the package's `/permission-system:` namespace. */
+const SETTINGS_COMMAND = "permission-system:settings";
+const SYNTAX = "[show|path|reset|help]";
+const USAGE_TEXT = `Usage: /${SETTINGS_COMMAND} ${SYNTAX} (or run /${SETTINGS_COMMAND} with no arguments to open the settings modal)`;
 
-function cloneDefaultConfig(): PermissionSystemExtensionConfig {
-  return {
-    debugLog: DEFAULT_EXTENSION_CONFIG.debugLog,
-    permissionReviewLog: DEFAULT_EXTENSION_CONFIG.permissionReviewLog,
-    yoloMode: DEFAULT_EXTENSION_CONFIG.yoloMode,
-    doublePressToConfirm: DEFAULT_EXTENSION_CONFIG.doublePressToConfirm,
-  };
+function defaultKnobValues(): RuntimeKnobValues {
+  return runtimeKnobValues(DEFAULT_EXTENSION_CONFIG);
 }
 
 function toOnOff(value: boolean): string {
   return value ? "on" : "off";
 }
 
-function formatRulesSummary(rules: Ruleset): string {
-  // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- origin may be absent despite its type
-  const configRules = rules.filter((r) => r.layer === "config" && r.origin);
-  if (configRules.length === 0) return "";
-  const formatted = configRules
-    .map((r) => {
-      const key =
-        r.pattern === "*" ? r.surface : `${r.surface}["${r.pattern}"]`;
-      return `${key}=${r.action} (${r.origin})`;
-    })
-    .join(", ");
-  return `\n  rules: ${formatted}`;
-}
-
 function summarizeConfig(
-  config: PermissionSystemExtensionConfig,
-  rules?: Ruleset,
+  knobs: RuntimeKnobValues,
+  autoApprove: SessionAutoApproveToggle,
 ): string {
-  const knobs = [
-    `yoloMode=${toOnOff(config.yoloMode)}`,
-    `permissionReviewLog=${toOnOff(config.permissionReviewLog)}`,
-    `debugLog=${toOnOff(config.debugLog)}`,
-  ].join(", ");
-  const rulesSuffix = rules ? formatRulesSummary(rules) : "";
-  return `${knobs}${rulesSuffix}`;
+  const knobSummary = RUNTIME_KNOB_KEYS.map(
+    (id) => `${id}=${toOnOff(knobs[id])}`,
+  ).join(", ");
+  return `${knobSummary}, autoApprove=${autoApprove.describe()}`;
 }
 
 function buildSettingItems(
-  config: PermissionSystemExtensionConfig,
+  knobs: RuntimeKnobValues,
+  autoApprove: SessionAutoApproveToggle,
 ): SettingItem[] {
   return [
     {
-      id: "yoloMode",
-      label: "YOLO mode",
+      id: AUTO_APPROVE_ITEM,
+      label: "Auto-approve (this session)",
       description:
-        "Auto-approve ask-state permission checks, including subagent approval forwarding",
-      currentValue: toOnOff(config.yoloMode),
+        "Allow asks every authorizer link defers, for this session and its subagents; a deny still denies. Never saved to a file",
+      currentValue: toOnOff(autoApprove.isActive()),
       values: ON_OFF,
     },
-    {
-      id: "permissionReviewLog",
-      label: "Permission review log",
-      description:
-        "Write permission request and decision audit events to the extension logs directory",
-      currentValue: toOnOff(config.permissionReviewLog),
+    ...RUNTIME_KNOB_KEYS.map((id) => ({
+      id,
+      ...KNOB_PRESENTATION[id],
+      currentValue: toOnOff(knobs[id]),
       values: ON_OFF,
-    },
-    {
-      id: "debugLog",
-      label: "Debug logging",
-      description:
-        "Write verbose permission-system diagnostics to the extension logs directory",
-      currentValue: toOnOff(config.debugLog),
-      values: ON_OFF,
-    },
-    {
-      id: "doublePressToConfirm",
-      label: "Double-press to confirm",
-      description:
-        "Require a confirming second press of a decision hotkey in the inline TUI permission dialog",
-      currentValue: toOnOff(config.doublePressToConfirm),
-      values: ON_OFF,
-    },
+    })),
   ];
-}
-
-function applySetting(
-  config: PermissionSystemExtensionConfig,
-  id: string,
-  value: string,
-): PermissionSystemExtensionConfig {
-  switch (id) {
-    case "yoloMode":
-      return { ...config, yoloMode: value === "on" };
-    case "permissionReviewLog":
-      return { ...config, permissionReviewLog: value === "on" };
-    case "debugLog":
-      return { ...config, debugLog: value === "on" };
-    case "doublePressToConfirm":
-      return { ...config, doublePressToConfirm: value === "on" };
-    default:
-      return config;
-  }
 }
 
 function syncSettingValues(
   settingsList: SettingsList,
-  config: PermissionSystemExtensionConfig,
+  knobs: RuntimeKnobValues,
+  autoApprove: SessionAutoApproveToggle,
 ): void {
-  settingsList.updateValue("yoloMode", toOnOff(config.yoloMode));
-  settingsList.updateValue(
-    "permissionReviewLog",
-    toOnOff(config.permissionReviewLog),
-  );
-  settingsList.updateValue("debugLog", toOnOff(config.debugLog));
-  settingsList.updateValue(
-    "doublePressToConfirm",
-    toOnOff(config.doublePressToConfirm),
-  );
+  settingsList.updateValue(AUTO_APPROVE_ITEM, toOnOff(autoApprove.isActive()));
+  for (const id of RUNTIME_KNOB_KEYS) {
+    settingsList.updateValue(id, toOnOff(knobs[id]));
+  }
 }
 
 function getArgumentCompletions(
@@ -187,16 +176,17 @@ async function openSettingsModal(
   // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- ctx.ui.custom<void> is valid; rule does not allow void in generic fn call type args
   await ctx.ui.custom<void>(
     (_tui, _theme, _keybindings, done) => {
-      let current = controller.config.current();
       const settingsList = new SettingsList(
-        buildSettingItems(current),
+        buildSettingItems(controller.config.current(), controller.autoApprove),
         10,
         getSettingsListTheme(),
         (id, newValue) => {
-          current = applySetting(current, id, newValue);
-          controller.config.save(current, ctx);
-          current = controller.config.current();
-          syncSettingValues(settingsList, current);
+          applyChange(controller, ctx, id, newValue);
+          syncSettingValues(
+            settingsList,
+            controller.config.current(),
+            controller.autoApprove,
+          );
         },
         () => done(),
       );
@@ -205,6 +195,26 @@ async function openSettingsModal(
     },
     { overlay: true, overlayOptions },
   );
+}
+
+/**
+ * Carry out one modal toggle: this session's auto-approve stays in memory, and
+ * a knob is saved to the global `config.local.json`. Constraint: the knob is
+ * saved alone. The store's current config is merged, so saving the other knobs
+ * from it would copy a trusted project's values into the global file.
+ */
+function applyChange(
+  controller: PermissionSystemConfigController,
+  ctx: ExtensionCommandContext,
+  id: string,
+  newValue: string,
+): void {
+  if (id === AUTO_APPROVE_ITEM) {
+    controller.autoApprove.setAll(newValue === "on", ctx);
+    return;
+  }
+  if (!isRuntimeKnob(id)) return;
+  controller.config.save({ [id]: newValue === "on" }, ctx);
 }
 
 function handleArgs(
@@ -218,22 +228,25 @@ function handleArgs(
   }
 
   if (normalized === "show") {
-    const rules = controller.getActiveAgentConfigRules();
     ctx.ui.notify(
-      `permission-system: ${summarizeConfig(controller.config.current(), rules)}`,
+      `permission-system: ${summarizeConfig(controller.config.current(), controller.autoApprove)}`,
       "info",
     );
     return true;
   }
 
   if (normalized === "path") {
-    ctx.ui.notify(`permission-system config: ${controller.configPath}`, "info");
+    ctx.ui.notify(
+      `permission-system config: ${controller.configPath}\nsettings saved to: ${controller.localConfigPath}`,
+      "info",
+    );
     return true;
   }
 
   if (normalized === "reset") {
-    controller.config.save(cloneDefaultConfig(), ctx);
-    ctx.ui.notify("Permission system settings reset to defaults.", "info");
+    if (controller.config.save(defaultKnobValues(), ctx)) {
+      ctx.ui.notify("Permission system settings reset to defaults.", "info");
+    }
     return true;
   }
 
@@ -246,13 +259,13 @@ function handleArgs(
   return true;
 }
 
+/** Register `/permission-system:settings`. */
 export function registerPermissionSystemCommand(
-  pi: ExtensionAPI,
+  pi: Pick<ExtensionAPI, "registerCommand">,
   controller: PermissionSystemConfigController,
 ): void {
-  pi.registerCommand("permission-system", {
-    description:
-      "Configure pi-permission-system logging and yolo-mode behavior",
+  pi.registerCommand(SETTINGS_COMMAND, {
+    description: `${SYNTAX} — configure logging, the permission dialog, and this session's auto-approve`,
     getArgumentCompletions,
     handler: async (args, ctx) => {
       if (handleArgs(args, ctx, controller)) {
@@ -261,7 +274,7 @@ export function registerPermissionSystemCommand(
 
       if (!ctx.hasUI) {
         ctx.ui.notify(
-          "/permission-system requires interactive TUI mode.",
+          `/${SETTINGS_COMMAND} requires interactive TUI mode.`,
           "warning",
         );
         return;

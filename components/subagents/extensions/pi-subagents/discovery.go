@@ -132,6 +132,78 @@ type subagentSettings struct {
 	herdrPanes, rexPanes          *bool
 }
 
+var knownThinkingLevels = []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"}
+
+func validThinkingLevel(value string) bool {
+	for _, level := range knownThinkingLevels {
+		if value == level {
+			return true
+		}
+	}
+	return false
+}
+
+// The fields an agentOverrides entry may set in v0.91 (agents.ts BUILTIN_OVERRIDE_FIELDS). The port applies only
+// model and thinking; the other known fields are accepted and ignored, while an unknown field (a typo) is refused
+// with the closest known name.
+var knownOverrideFieldNames = []string{
+	"description", "machine", "output", "outputMode", "defaultReads", "model", "defaultProvider", "fast", "thinking",
+	"systemPromptMode", "inheritProjectContext", "inheritGlobalContext", "inheritSkills", "defaultContext",
+	"acceptanceRole", "disabled", "systemPrompt", "skills", "tools", "excludeTools", "allowNestedSubagents",
+	"allowedAgents", "extensions", "subagentOnlyExtensions", "mutationTools", "toolBudget",
+}
+
+var knownOverrideFields = func() map[string]bool {
+	m := make(map[string]bool, len(knownOverrideFieldNames))
+	for _, name := range knownOverrideFieldNames {
+		m[name] = true
+	}
+	return m
+}()
+
+// parseOverrideEntry validates one agentOverrides entry and returns the model/thinking it sets. Every known field is
+// accepted (only model and thinking are read), a removed field or an unknown field fails with the original's text,
+// and thinking must be one of the known levels or false.
+func parseOverrideEntry(name string, entry *jsObject, path string) (model, thinking any, hasModel, hasThinking bool, err error) {
+	for _, key := range entry.order() {
+		switch key {
+		case "fallbackModels":
+			return nil, nil, false, false, fmt.Errorf("Builtin override '%s' in '%s' uses removed field 'fallbackModels'; configure one model instead.", name, path)
+		case "advertise":
+			return nil, nil, false, false, fmt.Errorf("Builtin override '%s' in '%s' uses removed field 'advertise'; subagent_agents lists every enabled agent, so remove it.", name, path)
+		case "launcher":
+			return nil, nil, false, false, fmt.Errorf("Builtin override '%s' in '%s' sets 'launcher', which settings overrides do not support; set 'launcher' in a user agent file instead.", name, path)
+		}
+		if !knownOverrideFields[key] {
+			suggestion := closestMatch(key, knownOverrideFieldNames)
+			suffix := ""
+			if suggestion != "" {
+				suffix = fmt.Sprintf(" Did you mean '%s'?", suggestion)
+			}
+			return nil, nil, false, false, fmt.Errorf("Builtin override '%s' in '%s' has unknown field '%s'.%s", name, path, key, suffix)
+		}
+	}
+	if raw, ok := entry.get("model"); ok {
+		if _, isStr := raw.(string); !isStr && raw != false {
+			return nil, nil, false, false, fmt.Errorf("Builtin override '%s' in '%s' has invalid 'model'; expected a string or false.", name, path)
+		}
+		model, hasModel = raw, true
+	}
+	if raw, ok := entry.get("thinking"); ok {
+		if s, isStr := raw.(string); isStr {
+			if !validThinkingLevel(s) {
+				return nil, nil, false, false, fmt.Errorf("Builtin override '%s' in '%s' has invalid 'thinking'; expected one of %s, or false.", name, path, strings.Join(knownThinkingLevels, ", "))
+			}
+			thinking, hasThinking = s, true
+		} else if raw == false {
+			thinking, hasThinking = false, true
+		} else {
+			return nil, nil, false, false, fmt.Errorf("Builtin override '%s' in '%s' has invalid 'thinking'; expected one of %s, or false.", name, path, strings.Join(knownThinkingLevels, ", "))
+		}
+	}
+	return model, thinking, hasModel, hasThinking, nil
+}
+
 // readSubagentSettings is the original's readSubagentSettings for the fields above: a missing file sets nothing; an
 // unreadable or malformed file, or a field of the wrong type, is an error with the original's message.
 func readSubagentSettings(path string) (subagentSettings, error) {
@@ -204,7 +276,7 @@ func readSubagentSettings(path string) (subagentSettings, error) {
 		*f.dst = &b
 	}
 	// The original ignores an agentOverrides that is not an object, and reads every field of each entry; only model and
-	// thinking are ported.
+	// thinking are applied, the other known fields are validated and left as they are.
 	if overrides := s.obj("agentOverrides"); overrides != nil {
 		for _, name := range overrides.order() {
 			v, _ := overrides.get(name)
@@ -212,21 +284,45 @@ func readSubagentSettings(path string) (subagentSettings, error) {
 			if entry == nil {
 				return d, fmt.Errorf("Builtin override '%s' in '%s' must be an object.", name, path)
 			}
-			for _, f := range []struct {
-				key string
-				dst *map[string]any
-			}{{"model", &d.model}, {"thinking", &d.thinking}} {
-				raw, ok := entry.get(f.key)
-				if !ok {
-					continue
+			model, thinking, hasModel, hasThinking, err := parseOverrideEntry(name, entry, path)
+			if err != nil {
+				return d, err
+			}
+			if hasModel {
+				if d.model == nil {
+					d.model = map[string]any{}
 				}
-				if _, isStr := raw.(string); !isStr && raw != false {
-					return d, fmt.Errorf("Builtin override '%s' in '%s' has invalid '%s'; expected a string or false.", name, path, f.key)
+				d.model[name] = model
+			}
+			if hasThinking {
+				if d.thinking == nil {
+					d.thinking = map[string]any{}
 				}
-				if *f.dst == nil {
-					*f.dst = map[string]any{}
+				d.thinking[name] = thinking
+			}
+		}
+	}
+	if raw, ok := s.get("agentOverridesByProvider"); ok {
+		providers, isObj := raw.(*jsObject)
+		if !isObj {
+			return d, fmt.Errorf("Subagent settings in '%s' have invalid 'agentOverridesByProvider'; expected an object keyed by provider.", path)
+		}
+		for _, provider := range providers.order() {
+			pv, _ := providers.get(provider)
+			entries, isObj := pv.(*jsObject)
+			if !isObj {
+				return d, fmt.Errorf("Subagent settings in '%s' have invalid 'agentOverridesByProvider.%s'; expected an object keyed by agent.", path, provider)
+			}
+			for _, agentName := range entries.order() {
+				av, _ := entries.get(agentName)
+				entry, isObj := av.(*jsObject)
+				overrideName := "agentOverridesByProvider." + provider + "." + agentName
+				if !isObj {
+					return d, fmt.Errorf("Builtin override '%s' in '%s' must be an object.", overrideName, path)
 				}
-				(*f.dst)[name] = raw
+				if _, _, _, _, err := parseOverrideEntry(overrideName, entry, path); err != nil {
+					return d, err
+				}
 			}
 		}
 	}
@@ -239,9 +335,15 @@ func readSubagentSettings(path string) (subagentSettings, error) {
 // model and thinking, comes from the first file that sets it. Scope "project" reads no user settings, "user" no project
 // settings.
 func subagentSettingsFor(cwd string, scope AgentScope) (subagentSettings, error) {
+	return subagentSettingsForTrusted(cwd, scope, true)
+}
+
+// subagentSettingsForTrusted is subagentSettingsFor with the session's project trust: an untrusted project contributes
+// no settings files, so its project and user-selected defaults and overrides are ignored.
+func subagentSettingsForTrusted(cwd string, scope AgentScope, projectTrusted bool) (subagentSettings, error) {
 	hostProject, hostUser := hostSettingsFiles(cwd)
 	var files []string
-	if scope != ScopeUser {
+	if scope != ScopeUser && projectTrusted {
 		files = append(files, hostProject)
 		if root := FindConfiguredProjectRoot(cwd); root != "" {
 			files = append(files, filepath.Join(projectConfigDir(root), "settings.json"))
@@ -495,8 +597,13 @@ func extraUserAgentDirs() []string {
 }
 
 // DiscoverAgentsAll finds every agent and chain definition: the builtin ones, the user's (the agent directory's
-// agents and ~/.agents) and the project's (.agents and .pi/agents of the project root).
+// agents and ~/.agents) and the project's (.agents and .pi/agents of the project root). A session that declined project
+// trust reads no project directory, chain or setting (agents.ts buildAgentDiscoverySources with projectTrusted false).
 func DiscoverAgentsAll(cwd string) DiscoveryAll {
+	return DiscoverAgentsAllTrusted(cwd, true)
+}
+
+func DiscoverAgentsAllTrusted(cwd string, projectTrusted bool) DiscoveryAll {
 	cwd, _ = filepath.Abs(cwd)
 	r := DiscoveryAll{}
 	var d []Diagnostic
@@ -520,6 +627,9 @@ func DiscoverAgentsAll(cwd string) DiscoveryAll {
 	r.Chains = append(r.Chains, chains...)
 	r.ChainDiagnostics = append(r.ChainDiagnostics, cd...)
 
+	if !projectTrusted {
+		return r
+	}
 	if root := FindConfiguredProjectRoot(cwd); root != "" {
 		legacy, preferred := filepath.Join(root, ".agents"), filepath.Join(projectConfigDir(root), "agents")
 		r.ProjectDir = preferred
@@ -553,7 +663,12 @@ func DiscoverAgentsAll(cwd string) DiscoveryAll {
 
 // DiscoverAgents is the effective set of agents for a scope: project over user over builtin.
 func DiscoverAgents(cwd string, scope AgentScope) Discovery {
-	all := DiscoverAgentsAll(cwd)
+	return DiscoverAgentsTrusted(cwd, scope, true)
+}
+
+// DiscoverAgentsTrusted is DiscoverAgents with the session's project trust: an untrusted project contributes no agents.
+func DiscoverAgentsTrusted(cwd string, scope AgentScope, projectTrusted bool) Discovery {
+	all := DiscoverAgentsAllTrusted(cwd, projectTrusted)
 	d := Discovery{Agents: MergeAgentsForScope(scope, all.User, all.Project, all.Builtin, all.Package), Diagnostics: all.Diagnostics, ProjectAgentsDir: all.ProjectDir, UserDir: all.UserDir}
 	return d
 }

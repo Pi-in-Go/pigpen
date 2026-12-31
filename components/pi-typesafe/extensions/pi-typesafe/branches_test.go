@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	pitypesafe "github.com/MichaelKinsy/pigpen/components/pi-typesafe-api"
 	pi_typesafe "github.com/MichaelKinsy/pigpen/components/pi-typesafe/extensions/pi-typesafe"
 )
 
@@ -42,7 +43,7 @@ func TestStartupCalloutWithoutUIIsAStatusMessage(t *testing.T) {
 		return nil, ""
 	}})
 	host.Fire("session_start", map[string]any{"reason": "startup"})
-	if len(notices) != 0 || len(messages) != 1 || types[0] != "typesafe-status" || !strings.Contains(messages[0], "judgments are skipped") {
+	if len(notices) != 0 || len(messages) != 1 || types[0] != "typesafe-status" || !strings.Contains(messages[0], "judgments will fail") {
 		t.Fatalf("notices=%v messages=%v", notices, messages)
 	}
 }
@@ -52,14 +53,25 @@ func TestForbiddenKeyIsCalledOutLikeARejectedOne(t *testing.T) {
 	t.Setenv("TYPESAFE_API_KEY", "offline-test-key")
 	t.Setenv("PI_TYPESAFE_ENABLED", "1")
 	r.startSession("startup")
-	r.respond = func(*http.Request) *http.Response { return jsonResponse(403, map[string]any{"error": "no"}) }
+	// The key was accepted before this session met the refusal.
+	if _, failure := r.tool(nil); failure != "" {
+		t.Fatal(failure)
+	}
+	r.respond = func(*http.Request) *http.Response { return jsonResponse(403, map[string]any{"error": "daily cap"}) }
 	before := r.noticeCount()
 	if _, failure := r.tool(nil); !strings.Contains(failure, "HTTP 403") {
 		t.Fatalf("failure = %q", failure)
 	}
-	said := strings.Join(r.noticesSince(before), "\n")
-	if !strings.Contains(said, "TypeSafe is not authenticated (TypeSafe returned HTTP 403.") || !strings.Contains(said, "Judgments will fail until the key is fixed.") {
-		t.Fatalf("said = %q", said)
+	if said := r.noticesSince(before); len(said) != 0 {
+		t.Fatalf("one refused request is not a session-level degradation: %v", said)
+	}
+	auth, err := pitypesafe.GetAuthState(pitypesafe.AuthOptions{Backend: "typesafe"})
+	if err != nil || !auth.Usable || !auth.Verified || auth.LastFailure == nil || auth.LastFailure.Status != 403 {
+		t.Fatalf("state = %+v %v", auth, err)
+	}
+	r.command("status")
+	if !strings.Contains(r.lastNotice(), "HTTP 403") || strings.Contains(r.lastNotice(), "was rejected") {
+		t.Fatalf("status = %s", r.lastNotice())
 	}
 	// A busy service is not an authentication problem: no callout.
 	r.respond = func(*http.Request) *http.Response { return jsonResponse(503, map[string]any{}) }

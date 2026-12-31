@@ -10,7 +10,7 @@ function makeSkillCheck(state: "allow" | "deny" | "ask") {
     state,
     toolName: "skill",
     source: "skill",
-    origin: "global",
+    origin: { layer: "config", scope: "global", file: "/global.json" },
     matchedPattern: "*",
   });
 }
@@ -134,13 +134,12 @@ describe("describeSkillInputGate", () => {
     });
   });
 
-  it("does not set preResolved or sessionApproval", () => {
+  it("offers no session approval", () => {
     const descriptor = describeSkillInputGate(
       "librarian",
       null,
       makeSkillCheck("allow"),
     );
-    expect(descriptor.preResolved).toBeUndefined();
     expect(descriptor.sessionApproval).toBeUndefined();
   });
 });

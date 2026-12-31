@@ -44,6 +44,9 @@ type rig struct {
 	onConfirm func()
 	// modelInfo answers getModelInfo (the model PiG is configured with); nil answers {} (none selected).
 	modelInfo map[string]any
+	// urls and bodies record what reached the injected transport.
+	urls   []string
+	bodies []string
 }
 
 func isolate(t *testing.T) string {
@@ -55,7 +58,8 @@ func isolate(t *testing.T) string {
 	t.Setenv("PIG_CODING_AGENT_DIR", agent)
 	t.Setenv("PI_CODING_AGENT_DIR", filepath.Join(dir, "pi-agent"))
 	t.Setenv("PIG_USE_PI_DIRS", "")
-	for _, name := range []string{"TYPESAFE_API_KEY", "OPENROUTER_API_KEY", "PI_TYPESAFE_ENABLED", "PI_TYPESAFE_BACKEND",
+	for _, name := range []string{"TYPESAFE_API_KEY", "OPENROUTER_API_KEY", "COMMANDCODE_API_KEY", "LIQUID_API_KEY", "SUBQ_API_KEY", "NACE_API_KEY",
+		"PI_WARDEN_CACHE_DIR", "PI_WARDEN_S1_MOCK_WEIGHTS", "PI_TYPESAFE_ENABLED", "PI_TYPESAFE_BACKEND", "PI_TYPESAFE_MODEL",
 		"PI_TYPESAFE_MAX_REQUESTS_PER_DAY", "PI_TYPESAFE_MAX_INPUT_TOKENS_PER_DAY", "PI_TYPESAFE_MAX_USD_PER_DAY", "TYPESAFE_BASE_URL", "TYPESAFE_LOG_LEVEL"} {
 		t.Setenv(name, "")
 	}
@@ -75,6 +79,14 @@ func newRig(t *testing.T, opts ...func(*pi_typesafe.Options)) *rig {
 	t.Helper()
 	r := &rig{t: t, agentDir: isolate(t), confirmResult: true}
 	options := pi_typesafe.Options{HTTPClient: doerFunc(func(req *http.Request) (*http.Response, error) {
+		r.mu.Lock()
+		r.urls = append(r.urls, req.URL.String())
+		if req.Body != nil {
+			data, _ := io.ReadAll(req.Body)
+			req.Body = io.NopCloser(bytes.NewReader(data))
+			r.bodies = append(r.bodies, string(data))
+		}
+		r.mu.Unlock()
 		if strings.HasSuffix(req.URL.Path, "/v1/models") {
 			r.modelList.Add(1)
 			return jsonResponse(200, map[string]any{"models": []any{map[string]any{"name": "jev-latest", "description": "", "release_date": "2026-01-01"}}}), nil

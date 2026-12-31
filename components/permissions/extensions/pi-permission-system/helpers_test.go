@@ -39,9 +39,29 @@ func jo(t *testing.T, s string) *jsObject {
 
 func sp(s string) *string { return &s }
 
-// rule builds a Rule; layer "" is no layer.
+// rule builds a Rule with a structured origin: layer "config" carries the scope in origin, "session" the
+// grantedBy, "default" the scope (or "builtin" for no scope), and "" carries origin as the scope.
 func rule(surface, pattern, action, layer, origin string) Rule {
-	return Rule{Surface: surface, Pattern: pattern, Action: action, Layer: layer, Origin: origin}
+	r := Rule{Surface: surface, Pattern: pattern, Action: action}
+	switch layer {
+	case "config":
+		r.Origin = RuleOrigin{Layer: "config", Scope: origin}
+	case "session":
+		r.Origin = RuleOrigin{Layer: "session", GrantedBy: origin}
+	case "default":
+		if origin != "" && origin != "builtin" {
+			r.Origin = RuleOrigin{Layer: "default", Scope: origin}
+		} else {
+			r.Origin = RuleOrigin{Layer: "default"}
+		}
+	case "":
+		if origin != "" && origin != "builtin" {
+			r.Origin = RuleOrigin{Scope: origin}
+		}
+	default:
+		r.Origin = RuleOrigin{Layer: layer, Scope: origin}
+	}
+	return r
 }
 
 const fakeHome = "/home/testuser"

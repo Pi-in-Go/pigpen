@@ -8,7 +8,9 @@
  * removed or renamed without a semver-major version bump.
  */
 
+import type { RuntimeModeSetter } from "#src/authority/decider";
 import type { PromptRequestFacts } from "#src/presentation/prompt-payload";
+import type { RuleFloor, RuleOrigin } from "#src/types";
 
 /** Minimal event bus interface required by the emit helpers. */
 export interface PermissionEventBus {
@@ -22,9 +24,9 @@ export interface PermissionEventBus {
  * Emitted at `session_start` after the emitting node published its service, and
  * again at that node's first `before_agent_start` (ADR 0012 decision 3).
  *
- * Fires at least once per session and may repeat, so a handler must be
- * idempotent — registering on every emission hits the duplicate-registration
- * throw.
+ * Constraint: this fires at least once per session and may repeat, so a handler
+ * must be idempotent — registering on every emission hits the
+ * duplicate-registration throw.
  */
 export const PERMISSIONS_READY_CHANNEL = "permissions:ready";
 
@@ -40,9 +42,9 @@ export const PERMISSIONS_DECISION_CHANNEL = "permissions:decision";
  * Payload emitted on `permissions:ready`: plain facts about the node that
  * emitted it (ADR 0012 decision 2).
  *
- * The bus announces; the locator provides. The payload carries data a consumer
- * can log, serialize, and replay — never a live capability — so the service
- * itself is fetched with `getPermissionsService(sessionId)`.
+ * Constraint: the bus announces; the locator provides. The payload carries data
+ * a consumer can log, serialize, and replay — never a live capability — so the
+ * service itself is fetched with `getPermissionsService(sessionId)`.
  *
  * There is no `protocolVersion` — the published types plus package semver
  * define the broadcast contract.
@@ -114,12 +116,12 @@ export interface PermissionUiPromptEvent {
    *
    * Nested rather than flattened so the event and the payload share one shape:
    * a fact added to `PromptRequestFacts` reaches the bus without a second
-   * hand-maintained declaration. Carries no evidence and no annotations — the
-   * bus is the narrowest renderer (ADR 0011 §6), observable by any loaded
-   * extension without the operator having named it.
+   * hand-maintained declaration. Constraint: it carries no evidence and no
+   * annotations — the bus is the narrowest renderer (ADR 0011 §6), observable
+   * by any loaded extension without the operator having named it.
    *
-   * `request.surface` is the *gate* surface the rule fired on; the top-level
-   * `surface` is the display projection. Both are here on purpose.
+   * Constraint: `request.surface` is the *gate* surface the rule fired on; the
+   * top-level `surface` is the display projection. Both are here on purpose.
    */
   request: PromptRequestFacts;
   /** Forwarding context, or null for a direct prompt. */
@@ -138,7 +140,17 @@ export type PermissionDecisionResolution =
   | "user_approved_for_session"
   | "user_denied"
   | "auto_approved"
+  /**
+   * Unrestricted mode allowed a check that resolved `deny` or `ask`; no rule
+   * held and nobody was asked.
+   */
+  | "unrestricted"
   | "confirmation_unavailable"
+  /**
+   * A human was shown the prompt and nobody answered within the configured
+   * `promptTimeoutMs`, so the request was denied.
+   */
+  | "prompt_unanswered"
   /** A registered `authorizerChain` link granted the ask; no human was asked. */
   | "authorizer_allowed"
   /** A registered `authorizerChain` link refused the ask; no human was asked. */
@@ -162,12 +174,25 @@ export interface PermissionDecisionEvent {
   result: "allow" | "deny";
   /** How the decision was reached. */
   resolution: PermissionDecisionResolution;
-  /** Which config scope contributed the winning rule (when available). */
-  origin: string | null;
+  /**
+   * The rule origin of the winning rule: its layer and, for a config rule, the
+   * scope and policy file that wrote it. `null` when no rule of this session
+   * produced the decision (a gate error, a served forwarded ask).
+   */
+  origin: RuleOrigin | null;
+  /** `"fail-closed"` when the fail-closed floor rewrote the winning rule. */
+  ruleFloor: RuleFloor | null;
   /** Agent name (when known). */
   agentName: string | null;
   /** Matched pattern from the winning rule (when available). */
   matchedPattern: string | null;
+  /**
+   * What turned on the runtime mode that decided (auto-approve or
+   * unrestricted): its launch flag or its session command, read from the
+   * decider inside the session that decided. `null` when no runtime mode decided. The decider itself stays off
+   * the bus (ADR 0011 §6); this is the one fact of it the event carries.
+   */
+  setter: RuntimeModeSetter | null;
   /**
    * Forwarding context for a decision this session made while serving another
    * session's forwarded request; absent on an ordinary local decision.

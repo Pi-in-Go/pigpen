@@ -26,7 +26,7 @@ describe("handleToolCall decision events — policy_allow", () => {
         checkPermission: vi.fn().mockReturnValue(
           makeCheckResult({
             state: "allow",
-            origin: "global",
+            origin: { layer: "config", scope: "global", file: "/global.json" },
             matchedPattern: "*",
           }),
         ),
@@ -41,7 +41,7 @@ describe("handleToolCall decision events — policy_allow", () => {
       surface: "read",
       result: "allow",
       resolution: "policy_allow",
-      origin: "global",
+      origin: { layer: "config", scope: "global", file: "/global.json" },
       matchedPattern: "*",
     });
   });
@@ -56,7 +56,11 @@ describe("handleToolCall decision events — policy_deny", () => {
         checkPermission: vi.fn().mockReturnValue(
           makeCheckResult({
             state: "deny",
-            origin: "project",
+            origin: {
+              layer: "config",
+              scope: "project",
+              file: "/project.json",
+            },
             matchedPattern: "read",
           }),
         ),
@@ -257,10 +261,10 @@ describe("handleToolCall decision events — infrastructure_auto_allowed", () =>
   });
 });
 
-// ── auto_approved path (yolo mode) ───────────────────────────────────
+// ── auto_approved path (auto-approve) ────────────────────────────────
 
 describe("handleToolCall decision events — auto_approved", () => {
-  it("emits allow with auto_approved when yolo decided the escalated ask", async () => {
+  it("emits allow with auto_approved when auto-approve decided the escalated ask", async () => {
     const { handler, events } = makeHandler({
       session: {
         checkPermission: vi
@@ -271,7 +275,7 @@ describe("handleToolCall decision events — auto_approved", () => {
         escalate: vi.fn<AskEscalator["escalate"]>().mockResolvedValue({
           approved: true,
           state: "approved",
-          decidedBy: { kind: "yolo", pattern: "*" },
+          decidedBy: { kind: "auto_approve", setter: "flag", scope: "own" },
         }),
       },
     });

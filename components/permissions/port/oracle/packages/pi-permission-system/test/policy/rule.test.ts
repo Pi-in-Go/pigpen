@@ -1,51 +1,71 @@
+import { homedir } from "node:os";
 import { describe, expect, test } from "vitest";
 import { posixPathFlavor, win32PathFlavor } from "#src/path/path-flavor";
-import type { Rule, RuleOrigin, Ruleset } from "#src/policy/rule";
+import type { Rule, Ruleset } from "#src/policy/rule";
 import {
+  denyPatternsCoveredBy,
   evaluate,
   evaluateAnyValue,
   evaluateMostRestrictive,
+  evaluateWithSessionLayer,
   floorAllowsToAsk,
   isSurfaceFullyDenied,
-  rewriteAsksToYolo,
 } from "#src/policy/rule";
+
+/**
+ * The provenance of a fixture rule whose test asserts only its action or
+ * pattern: the evaluators never read a rule's origin to match it.
+ */
+const ANY_CONFIG_ORIGIN = {
+  origin: { layer: "config", scope: "global", file: "/global.json" },
+} as const satisfies Pick<Rule, "origin">;
+
+/** A fixture rule; a config rule unless `origin` says otherwise. */
+function rule(
+  surface: string,
+  pattern: string,
+  action: Rule["action"],
+  origin: Rule["origin"] = ANY_CONFIG_ORIGIN.origin,
+): Rule {
+  return { surface, pattern, action, origin };
+}
 
 describe("evaluate", () => {
   const allowBashGit: Rule = {
     surface: "bash",
     pattern: "git *",
     action: "allow",
-    origin: "global",
+    ...ANY_CONFIG_ORIGIN,
   };
   const denyBashGitPush: Rule = {
     surface: "bash",
     pattern: "git push *",
     action: "deny",
-    origin: "global",
+    ...ANY_CONFIG_ORIGIN,
   };
   const allowRead: Rule = {
     surface: "read",
     pattern: "*",
     action: "allow",
-    origin: "global",
+    ...ANY_CONFIG_ORIGIN,
   };
   const askMcp: Rule = {
     surface: "mcp",
     pattern: "*",
     action: "ask",
-    origin: "global",
+    ...ANY_CONFIG_ORIGIN,
   };
   const allowSkillLibrarian: Rule = {
     surface: "skill",
     pattern: "librarian",
     action: "allow",
-    origin: "global",
+    ...ANY_CONFIG_ORIGIN,
   };
   const askSpecialExtDir: Rule = {
     surface: "special",
     pattern: "external_directory",
     action: "ask",
-    origin: "global",
+    ...ANY_CONFIG_ORIGIN,
   };
 
   test("returns matching rule when a rule matches", () => {
@@ -134,13 +154,13 @@ describe("evaluate", () => {
       surface: "bash",
       pattern: "*",
       action: "deny",
-      origin: "global",
+      ...ANY_CONFIG_ORIGIN,
     };
     const allowStatus: Rule = {
       surface: "bash",
       pattern: "git status",
       action: "allow",
-      origin: "global",
+      ...ANY_CONFIG_ORIGIN,
     };
     const result = evaluate(
       "bash",
@@ -156,7 +176,7 @@ describe("evaluate", () => {
       surface: "*",
       pattern: "*",
       action: "allow",
-      origin: "global",
+      ...ANY_CONFIG_ORIGIN,
     };
     expect(
       evaluate("bash", "anything", [universalAllow], posixPathFlavor).action,
@@ -178,10 +198,20 @@ describe("evaluate", () => {
 
   test("merged rulesets: rules from later scope take priority", () => {
     const globalRules: Ruleset = [
-      { surface: "bash", pattern: "git *", action: "ask", origin: "global" },
+      {
+        surface: "bash",
+        pattern: "git *",
+        action: "ask",
+        origin: { layer: "config", scope: "global", file: "/global.json" },
+      },
     ];
     const agentRules: Ruleset = [
-      { surface: "bash", pattern: "git *", action: "allow", origin: "agent" },
+      {
+        surface: "bash",
+        pattern: "git *",
+        action: "allow",
+        origin: { layer: "config", scope: "agent", file: "/agents/coder.md" },
+      },
     ];
     const merged = [...globalRules, ...agentRules];
     const result = evaluate("bash", "git status", merged, posixPathFlavor);
@@ -190,10 +220,20 @@ describe("evaluate", () => {
 
   test("merged rulesets: earlier scope used when later scope has no match", () => {
     const globalRules: Ruleset = [
-      { surface: "bash", pattern: "git *", action: "allow", origin: "global" },
+      {
+        surface: "bash",
+        pattern: "git *",
+        action: "allow",
+        origin: { layer: "config", scope: "global", file: "/global.json" },
+      },
     ];
     const agentRules: Ruleset = [
-      { surface: "bash", pattern: "npm *", action: "deny", origin: "agent" },
+      {
+        surface: "bash",
+        pattern: "npm *",
+        action: "deny",
+        origin: { layer: "config", scope: "agent", file: "/agents/coder.md" },
+      },
     ];
     // git status matches global but not agent rule
     const merged = [...globalRules, ...agentRules];
@@ -208,34 +248,19 @@ describe("evaluate", () => {
     expect(result.action).toBe("ask");
   });
 
-  test("rule.layer is ignored by evaluate() — matching is identical with or without it", () => {
+  test("a rule's layer is ignored by evaluate() — position alone decides", () => {
     const withLayer: Rule = {
       surface: "bash",
       pattern: "git *",
       action: "allow",
-      layer: "config",
-      origin: "global",
-    };
-    const withoutLayer: Rule = {
-      surface: "bash",
-      pattern: "git *",
-      action: "allow",
-      origin: "global",
+      origin: { layer: "config", scope: "global", file: "/global.json" },
     };
     const withDefault: Rule = {
       surface: "bash",
       pattern: "*",
       action: "ask",
-      layer: "default",
-      origin: "builtin",
+      origin: { layer: "default" },
     };
-    // Both rules with and without layer field produce the same match.
-    expect(
-      evaluate("bash", "git status", [withLayer], posixPathFlavor).action,
-    ).toBe("allow");
-    expect(
-      evaluate("bash", "git status", [withoutLayer], posixPathFlavor).action,
-    ).toBe("allow");
     // Layer metadata does not affect last-match-wins ordering.
     const ruleset: Rule[] = [withDefault, withLayer];
     expect(evaluate("bash", "git status", ruleset, posixPathFlavor)).toEqual(
@@ -249,21 +274,23 @@ describe("evaluate", () => {
   });
 
   test("evaluate() preserves origin on a matched rule", () => {
-    const origin: RuleOrigin = "project";
     const rule: Rule = {
       surface: "bash",
       pattern: "git *",
       action: "allow",
-      layer: "config",
-      origin,
+      origin: { layer: "config", scope: "project", file: "/project.json" },
     };
     const result = evaluate("bash", "git status", [rule], posixPathFlavor);
-    expect(result.origin).toBe("project");
+    expect(result.origin).toEqual({
+      layer: "config",
+      scope: "project",
+      file: "/project.json",
+    });
   });
 
-  test("evaluate() synthetic fallback rule has origin 'builtin'", () => {
+  test("evaluate() synthetic fallback rule is in the default layer, set by no file", () => {
     const result = evaluate("bash", "npm install", [], posixPathFlavor);
-    expect(result.origin).toBe("builtin");
+    expect(result.origin).toEqual({ layer: "default" });
   });
 
   test("evaluate() propagates reason from the matched deny rule", () => {
@@ -272,8 +299,7 @@ describe("evaluate", () => {
       pattern: "npm *",
       action: "deny",
       reason: "Use pnpm instead",
-      layer: "config",
-      origin: "global",
+      ...ANY_CONFIG_ORIGIN,
     };
     const result = evaluate("bash", "npm install", [rule], posixPathFlavor);
     expect(result.action).toBe("deny");
@@ -285,16 +311,14 @@ describe("evaluate", () => {
       surface: "bash",
       pattern: "*",
       action: "allow",
-      layer: "config",
-      origin: "global",
+      ...ANY_CONFIG_ORIGIN,
     };
     const denyNpm: Rule = {
       surface: "bash",
       pattern: "npm *",
       action: "deny",
       reason: "Use pnpm",
-      layer: "config",
-      origin: "global",
+      ...ANY_CONFIG_ORIGIN,
     };
     const result = evaluate(
       "bash",
@@ -312,15 +336,13 @@ describe("evaluate", () => {
       pattern: "npm *",
       action: "deny",
       reason: "Use pnpm",
-      layer: "config",
-      origin: "global",
+      ...ANY_CONFIG_ORIGIN,
     };
     const allowInstall: Rule = {
       surface: "bash",
       pattern: "npm install",
       action: "allow",
-      layer: "config",
-      origin: "global",
+      ...ANY_CONFIG_ORIGIN,
     };
     const result = evaluate(
       "bash",
@@ -337,45 +359,19 @@ describe("evaluate", () => {
     expect(result.reason).toBeUndefined();
   });
 
-  test("RuleOrigin covers all seven provenance values", () => {
-    const origins: RuleOrigin[] = [
-      "global",
-      "project",
-      "agent",
-      "project-agent",
-      "builtin",
-      "baseline",
-      "session",
-    ];
-    for (const origin of origins) {
-      const rule: Rule = {
-        surface: "read",
-        pattern: "*",
-        action: "allow",
-        layer: "config",
-        origin,
-      };
-      expect(evaluate("read", "*", [rule], posixPathFlavor).origin).toBe(
-        origin,
-      );
-    }
-  });
-
   // ── Windows: path-surface patterns fold case (last-match-wins) ──────────
 
   const denyExternalAll: Rule = {
     surface: "external_directory",
     pattern: "*",
     action: "deny",
-    layer: "config",
-    origin: "global",
+    ...ANY_CONFIG_ORIGIN,
   };
   const allowExternalPi: Rule = {
     surface: "external_directory",
     pattern: "C:\\Users\\Foo\\pi\\*",
     action: "allow",
-    layer: "config",
-    origin: "global",
+    ...ANY_CONFIG_ORIGIN,
   };
 
   test("win32: external_directory allow override matches a lowercased path over a preceding deny", () => {
@@ -403,8 +399,7 @@ describe("evaluate", () => {
       surface: "external_directory",
       pattern: "C:/Users/Foo/pi/*",
       action: "allow",
-      layer: "config",
-      origin: "global",
+      ...ANY_CONFIG_ORIGIN,
     };
     const result = evaluate(
       "external_directory",
@@ -422,15 +417,13 @@ describe("evaluate", () => {
       surface: "path",
       pattern: "*",
       action: "ask",
-      layer: "config",
-      origin: "global",
+      ...ANY_CONFIG_ORIGIN,
     };
     const allowDevice: Rule = {
       surface: "path",
       pattern: "/dev/null",
       action: "allow",
-      layer: "config",
-      origin: "global",
+      ...ANY_CONFIG_ORIGIN,
     };
     const result = evaluate(
       "path",
@@ -450,7 +443,7 @@ describe("evaluate", () => {
           surface: "bash",
           pattern: "cat /tmp/x",
           action: "allow",
-          origin: "global",
+          ...ANY_CONFIG_ORIGIN,
         },
       ],
       win32PathFlavor,
@@ -467,7 +460,7 @@ describe("evaluate", () => {
           surface: "bash",
           pattern: "git *",
           action: "allow",
-          origin: "global",
+          ...ANY_CONFIG_ORIGIN,
         },
       ],
       win32PathFlavor,
@@ -481,29 +474,25 @@ describe("evaluateAnyValue", () => {
     surface: "path",
     pattern: "*",
     action: "allow",
-    layer: "config",
-    origin: "global",
+    ...ANY_CONFIG_ORIGIN,
   };
   const catchAllAsk: Rule = {
     surface: "path",
     pattern: "*",
     action: "ask",
-    layer: "config",
-    origin: "global",
+    ...ANY_CONFIG_ORIGIN,
   };
   const relativeDeny: Rule = {
     surface: "path",
     pattern: "src/*",
     action: "deny",
-    layer: "config",
-    origin: "global",
+    ...ANY_CONFIG_ORIGIN,
   };
   const absoluteAllow: Rule = {
     surface: "path",
     pattern: "/proj/*",
     action: "allow",
-    layer: "config",
-    origin: "global",
+    ...ANY_CONFIG_ORIGIN,
   };
 
   test("a later relative rule wins over a catch-all matched by another alias", () => {
@@ -538,8 +527,7 @@ describe("evaluateAnyValue", () => {
       surface: "*",
       pattern: "*",
       action: "ask",
-      layer: "default",
-      origin: "builtin",
+      origin: { layer: "default" },
     };
     const result = evaluateAnyValue(
       "path",
@@ -547,7 +535,7 @@ describe("evaluateAnyValue", () => {
       [universalDefault],
       posixPathFlavor,
     );
-    expect(result.rule.layer).toBe("default");
+    expect(result.rule.origin.layer).toBe("default");
     expect(result.value).toBe("a");
   });
 
@@ -568,27 +556,304 @@ describe("evaluateAnyValue", () => {
   });
 });
 
+describe("evaluateWithSessionLayer", () => {
+  const SESSION = { layer: "session", grantedBy: "prompt" } as const;
+  const bashAsk = rule("bash", "*", "ask");
+  const traderDeny = rule("bash", "systemctl restart trader", "deny");
+  const restartSession = rule("bash", "systemctl restart *", "allow", SESSION);
+
+  test("a deny the composed rules resolve to outranks a session rule covering it", () => {
+    expect(
+      evaluateWithSessionLayer(
+        "bash",
+        ["systemctl restart trader"],
+        [bashAsk, traderDeny],
+        [restartSession],
+        posixPathFlavor,
+      ),
+    ).toEqual({ rule: traderDeny, value: "systemctl restart trader" });
+  });
+
+  test("a session rule overrides a composed ask", () => {
+    expect(
+      evaluateWithSessionLayer(
+        "bash",
+        ["systemctl restart nginx"],
+        [bashAsk, traderDeny],
+        [restartSession],
+        posixPathFlavor,
+      ),
+    ).toEqual({ rule: restartSession, value: "systemctl restart nginx" });
+  });
+
+  test("a deny matched on a later candidate outranks a session rule matching the first", () => {
+    const spelledDeny = rule("bash", "rm /srv/*", "deny");
+    const rmSession = rule("bash", "rm *", "allow", SESSION);
+    expect(
+      evaluateWithSessionLayer(
+        "bash",
+        ["rm ~/x", "rm /srv/x"],
+        [bashAsk, spelledDeny],
+        [rmSession],
+        posixPathFlavor,
+      ),
+    ).toEqual({ rule: spelledDeny, value: "rm /srv/x" });
+  });
+
+  test("a universal deny in the default layer is final", () => {
+    const universalDeny = rule("*", "*", "deny", {
+      layer: "default",
+      scope: "global",
+      file: "/global.json",
+    });
+    const readSession = rule("read", "*", "allow", SESSION);
+    expect(
+      evaluateWithSessionLayer(
+        "read",
+        ["/x"],
+        [universalDeny],
+        [readSession],
+        posixPathFlavor,
+      ),
+    ).toEqual({ rule: universalDeny, value: "/x" });
+  });
+
+  test("a session rule overrides an allow the fail-closed floor turned into an ask", () => {
+    const flooredAsk: Rule = {
+      ...rule("bash", "git *", "ask"),
+      floor: "fail-closed",
+    };
+    const gitSession = rule("bash", "git *", "allow", SESSION);
+    expect(
+      evaluateWithSessionLayer(
+        "bash",
+        ["git status"],
+        [flooredAsk],
+        [gitSession],
+        posixPathFlavor,
+      ),
+    ).toEqual({ rule: gitSession, value: "git status" });
+  });
+
+  describe("a session rule that does not allow", () => {
+    const bashAllow = rule("bash", "*", "allow");
+    const COMMAND = { layer: "session", grantedBy: "command" } as const;
+
+    test("a session deny overrides a composed allow", () => {
+      const npmDeny = rule("bash", "npm *", "deny", COMMAND);
+      expect(
+        evaluateWithSessionLayer(
+          "bash",
+          ["npm publish"],
+          [bashAllow],
+          [npmDeny],
+          posixPathFlavor,
+        ),
+      ).toEqual({ rule: npmDeny, value: "npm publish" });
+    });
+
+    test("a session ask overrides a composed allow", () => {
+      const npmAsk = rule("bash", "npm *", "ask", COMMAND);
+      expect(
+        evaluateWithSessionLayer(
+          "bash",
+          ["npm publish"],
+          [bashAllow],
+          [npmAsk],
+          posixPathFlavor,
+        ),
+      ).toEqual({ rule: npmAsk, value: "npm publish" });
+    });
+
+    test("a composed deny stays final over a session ask", () => {
+      const restartAsk = rule("bash", "systemctl restart *", "ask", COMMAND);
+      expect(
+        evaluateWithSessionLayer(
+          "bash",
+          ["systemctl restart trader"],
+          [bashAsk, traderDeny],
+          [restartAsk],
+          posixPathFlavor,
+        ),
+      ).toEqual({ rule: traderDeny, value: "systemctl restart trader" });
+    });
+  });
+
+  test("an empty session layer answers what the composed rules answer", () => {
+    const values = ["systemctl restart nginx"];
+    const composed = [bashAsk, traderDeny];
+    expect(
+      evaluateWithSessionLayer("bash", values, composed, [], posixPathFlavor),
+    ).toEqual(evaluateAnyValue("bash", values, composed, posixPathFlavor));
+  });
+});
+
+describe("denyPatternsCoveredBy", () => {
+  const bashAsk = rule("bash", "*", "ask");
+
+  describe("a session pattern against one config deny", () => {
+    test.each([
+      ["systemctl restart *", "systemctl restart trader", true],
+      ["rm *", "rm -rf /srv/*", true],
+      ["git push *", "git push --force *", true],
+      ["docker rm *", "docker rm db", true],
+      ["sudo systemctl restart *", "sudo systemctl restart trader", true],
+      ["git push *", "* --force *", false],
+      ["npm run build*", "npm publish", false],
+    ])("%s against deny %s covers it: %s", (pattern, deny, covered) => {
+      expect(
+        denyPatternsCoveredBy(
+          "bash",
+          [pattern],
+          [bashAsk, rule("bash", deny, "deny")],
+          posixPathFlavor,
+        ),
+      ).toEqual(covered ? [deny] : []);
+    });
+  });
+
+  test("does not report a deny a later allow shadows", () => {
+    expect(
+      denyPatternsCoveredBy(
+        "bash",
+        ["git push *"],
+        [
+          bashAsk,
+          rule("bash", "git push --force *", "deny"),
+          rule("bash", "git push *", "allow"),
+        ],
+        posixPathFlavor,
+      ),
+    ).toEqual([]);
+  });
+
+  test("probes a home-prefixed deny by its expanded value", () => {
+    expect(
+      denyPatternsCoveredBy(
+        "path_write",
+        [`${homedir()}/*`],
+        [rule("path_write", "~/secrets/*", "deny")],
+        posixPathFlavor,
+      ),
+    ).toEqual(["~/secrets/*"]);
+  });
+
+  test("does not report a deny on another surface", () => {
+    expect(
+      denyPatternsCoveredBy(
+        "bash",
+        ["rm *"],
+        [bashAsk, rule("read", "rm -rf /srv/*", "deny")],
+        posixPathFlavor,
+      ),
+    ).toEqual([]);
+  });
+
+  test("does not report a covered rule that is not a deny", () => {
+    expect(
+      denyPatternsCoveredBy(
+        "bash",
+        ["rm *"],
+        [bashAsk, rule("bash", "rm -rf /srv/*", "ask")],
+        posixPathFlavor,
+      ),
+    ).toEqual([]);
+  });
+
+  test("reports every covered deny once, in rule order", () => {
+    expect(
+      denyPatternsCoveredBy(
+        "bash",
+        ["rm *"],
+        [
+          bashAsk,
+          rule("bash", "rm -rf /srv/*", "deny"),
+          rule("bash", "rm -rf /", "deny"),
+          rule("bash", "rm -rf /srv/*", "deny"),
+        ],
+        posixPathFlavor,
+      ),
+    ).toEqual(["rm -rf /srv/*", "rm -rf /"]);
+  });
+
+  describe("on a path surface", () => {
+    const writeAsk = rule("path_write", "*", "ask");
+
+    test("a cwd-relative spelling reports a relative deny", () => {
+      expect(
+        denyPatternsCoveredBy(
+          "path_write",
+          ["/proj/src/*", "src/*"],
+          [
+            writeAsk,
+            rule("path_write", "src/secrets/*", "deny"),
+            rule("path_write", "/proj/src/keys/*", "deny"),
+          ],
+          posixPathFlavor,
+        ),
+      ).toEqual(["src/secrets/*", "/proj/src/keys/*"]);
+    });
+
+    test("the absolute spelling alone does not report a relative deny", () => {
+      expect(
+        denyPatternsCoveredBy(
+          "path_write",
+          ["/proj/src/*"],
+          [writeAsk, rule("path_write", "src/secrets/*", "deny")],
+          posixPathFlavor,
+        ),
+      ).toEqual([]);
+    });
+
+    test("a relative spelling reports no absolute or home-led deny", () => {
+      expect(
+        denyPatternsCoveredBy(
+          "path_write",
+          ["/proj/*", "*"],
+          [
+            writeAsk,
+            rule("path_write", "/etc/*", "deny"),
+            rule("path_write", "~/.ssh/*", "deny"),
+            rule("path_write", "*.env", "deny"),
+          ],
+          posixPathFlavor,
+        ),
+      ).toEqual(["*.env"]);
+    });
+  });
+
+  describe("on the bash surface", () => {
+    test("a relative-looking pattern still reports a home-led deny", () => {
+      expect(
+        denyPatternsCoveredBy(
+          "bash",
+          ["~/bin/tool *"],
+          [rule("bash", "*", "ask"), rule("bash", "~/bin/tool *", "deny")],
+          posixPathFlavor,
+        ),
+      ).toEqual(["~/bin/tool *"]);
+    });
+  });
+});
+
 describe("evaluateMostRestrictive", () => {
   const denyEnv: Rule = {
     surface: "path",
     pattern: "*.env",
     action: "deny",
-    layer: "config",
-    origin: "global",
+    ...ANY_CONFIG_ORIGIN,
   };
   const askSsh: Rule = {
     surface: "path",
     pattern: "/home/user/.ssh/*",
     action: "ask",
-    layer: "config",
-    origin: "global",
+    ...ANY_CONFIG_ORIGIN,
   };
   const allowAll: Rule = {
     surface: "path",
     pattern: "*",
     action: "allow",
-    layer: "config",
-    origin: "global",
+    ...ANY_CONFIG_ORIGIN,
   };
 
   test("deny short-circuits: returns immediately without evaluating remaining values", () => {
@@ -648,133 +913,45 @@ describe("evaluateMostRestrictive", () => {
   });
 });
 
-// Shared Rule fixtures for the composition-stage overlay blocks
-// (rewriteAsksToYolo and floorAllowsToAsk), which mirror each other.
+// Shared Rule fixtures for the composition-stage overlay block
+// (floorAllowsToAsk).
 const overlayAskBash: Rule = {
   surface: "bash",
   pattern: "*",
   action: "ask",
-  layer: "config",
-  origin: "global",
+  origin: { layer: "config", scope: "global", file: "/global.json" },
 };
 const overlayDenyEnv: Rule = {
   surface: "path",
   pattern: ".env",
   action: "deny",
-  layer: "config",
-  origin: "project",
+  origin: { layer: "config", scope: "project", file: "/project.json" },
 };
 const overlayAllowRead: Rule = {
   surface: "read",
   pattern: "*",
   action: "allow",
-  layer: "config",
-  origin: "agent",
+  origin: { layer: "config", scope: "agent", file: "/agents/coder.md" },
 };
 const overlayAskDefault: Rule = {
   surface: "*",
   pattern: "*",
   action: "ask",
-  layer: "default",
-  origin: "builtin",
+  origin: { layer: "default" },
 };
 
-describe("rewriteAsksToYolo", () => {
-  test("rewrites an ask rule to allow tagged origin 'yolo'", () => {
-    const result = rewriteAsksToYolo([overlayAskBash]);
-    expect(result).toEqual([
-      {
-        surface: "bash",
-        pattern: "*",
-        action: "allow",
-        layer: "config",
-        origin: "yolo",
-      },
-    ]);
-  });
-
-  test("preserves surface, pattern, and layer while flipping ask", () => {
-    const [rewritten] = rewriteAsksToYolo([overlayAskBash]);
-    expect(rewritten.surface).toBe("bash");
-    expect(rewritten.pattern).toBe("*");
-    expect(rewritten.layer).toBe("config");
-    expect(rewritten.action).toBe("allow");
-    expect(rewritten.origin).toBe("yolo");
-  });
-
-  test("rewrites the synthesized universal default ask rule", () => {
-    const result = rewriteAsksToYolo([overlayAskDefault]);
-    expect(result[0]?.action).toBe("allow");
-    expect(result[0]?.origin).toBe("yolo");
-    expect(result[0]?.layer).toBe("default");
-  });
-
-  test("passes deny rules through untouched (preserves hard denies)", () => {
-    const result = rewriteAsksToYolo([overlayDenyEnv]);
-    expect(result).toEqual([overlayDenyEnv]);
-  });
-
-  test("passes allow rules through untouched", () => {
-    const result = rewriteAsksToYolo([overlayAllowRead]);
-    expect(result).toEqual([overlayAllowRead]);
-  });
-
-  test("rewrites only ask rules in a mixed ruleset, preserving order", () => {
-    const ruleset: Ruleset = [
-      overlayAskDefault,
-      overlayAllowRead,
-      overlayAskBash,
-      overlayDenyEnv,
-    ];
-    const result = rewriteAsksToYolo(ruleset);
-    expect(result.map((r) => r.action)).toEqual([
-      "allow",
-      "allow",
-      "allow",
-      "deny",
-    ]);
-    expect(result.map((r) => r.origin)).toEqual([
-      "yolo",
-      "agent",
-      "yolo",
-      "project",
-    ]);
-  });
-
-  test("does not mutate the input ruleset", () => {
-    const ruleset: Ruleset = [overlayAskBash];
-    rewriteAsksToYolo(ruleset);
-    expect(ruleset[0]?.action).toBe("ask");
-    expect(ruleset[0]?.origin).toBe("global");
-  });
-
-  test("'yolo' is a valid RuleOrigin", () => {
-    const origin: RuleOrigin = "yolo";
-    expect(origin).toBe("yolo");
-  });
-});
-
 describe("floorAllowsToAsk", () => {
-  test("floors an allow rule to ask tagged origin 'fail-closed'", () => {
+  test("floors an allow rule to ask, marked fail-closed, keeping its origin", () => {
     const result = floorAllowsToAsk([overlayAllowRead]);
     expect(result).toEqual([
       {
         surface: "read",
         pattern: "*",
         action: "ask",
-        layer: "config",
-        origin: "fail-closed",
+        origin: { layer: "config", scope: "agent", file: "/agents/coder.md" },
+        floor: "fail-closed",
       },
     ]);
-  });
-
-  test("preserves surface, pattern, and layer while flooring allow", () => {
-    const [floored] = floorAllowsToAsk([overlayAllowRead]);
-    expect(floored.surface).toBe("read");
-    expect(floored.pattern).toBe("*");
-    expect(floored.layer).toBe("config");
-    expect(floored.action).toBe("ask");
-    expect(floored.origin).toBe("fail-closed");
   });
 
   test("passes deny rules through untouched (preserves hard denies)", () => {
@@ -795,47 +972,30 @@ describe("floorAllowsToAsk", () => {
       overlayDenyEnv,
     ];
     const result = floorAllowsToAsk(ruleset);
-    expect(result.map((r) => r.action)).toEqual(["ask", "ask", "ask", "deny"]);
-    expect(result.map((r) => r.origin)).toEqual([
-      "builtin",
-      "fail-closed",
-      "global",
-      "project",
+    expect(result.map((r) => [r.action, r.floor])).toEqual([
+      ["ask", undefined],
+      ["ask", "fail-closed"],
+      ["ask", undefined],
+      ["deny", undefined],
     ]);
   });
 
   test("does not mutate the input ruleset", () => {
     const ruleset: Ruleset = [overlayAllowRead];
     floorAllowsToAsk(ruleset);
-    expect(ruleset[0]?.action).toBe("allow");
-    expect(ruleset[0]?.origin).toBe("agent");
-  });
-
-  test("'fail-closed' is a valid RuleOrigin", () => {
-    const origin: RuleOrigin = "fail-closed";
-    expect(origin).toBe("fail-closed");
+    expect(ruleset[0]).toEqual({
+      surface: "read",
+      pattern: "*",
+      action: "allow",
+      origin: { layer: "config", scope: "agent", file: "/agents/coder.md" },
+    });
   });
 });
 
 describe("isSurfaceFullyDenied", () => {
-  function rule(
-    surface: string,
-    pattern: string,
-    action: Rule["action"],
-    layer?: Rule["layer"],
-  ): Rule {
-    return {
-      surface,
-      pattern,
-      action,
-      origin: "global",
-      ...(layer && { layer }),
-    };
-  }
-
   const denyBashAll = rule("bash", "*", "deny");
   const askBashGit = rule("bash", "git *", "ask");
-  const universalDeny = rule("*", "*", "deny", "default");
+  const universalDeny = rule("*", "*", "deny");
 
   describe("surfaces with no reachable exception", () => {
     test("a bare deny catch-all denies the whole surface", () => {

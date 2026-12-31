@@ -6,7 +6,8 @@ import type { PathFlavor } from "#src/path/path-flavor";
  * Representation derivation backing {@link AccessPath}: turn an accessed path
  * into the lexical / canonical / policy-value forms the resolver matches
  * against rules. Pure (no filesystem access except `canonicalizePath`'s
- * best-effort symlink resolution); the platform's path semantics arrive as an
+ * best-effort resolution of symlinks and the on-disk spelling); the platform's
+ * path semantics arrive as an
  * injected {@link PathFlavor}, never read ambiently.
  */
 export function normalizePathForComparison(
@@ -38,6 +39,8 @@ export interface PathPolicyValueOptions {
  * while applying the lexical cleanup {@link normalizePathForComparison} shares:
  * trim, strip simple wrapping quotes, strip the OpenCode-style leading `@`, and
  * expand `~` / `$HOME`.
+ *
+ * Constraint: see constraints.md, "A value's producer spells the home directory".
  */
 export function normalizePathPolicyLiteral(pathValue: string): string {
   const trimmed = pathValue.trim().replace(/^['"]|['"]$/g, "");
@@ -50,8 +53,13 @@ export function normalizePathPolicyLiteral(pathValue: string): string {
  * Return equivalent lookup values for path-policy matching.
  *
  * The first value is the cwd/effective-base normalized absolute path when a
- * base is available. The later values preserve project-relative and raw
- * relative forms so existing rules like `src/*` and `*.env` continue to match.
+ * base is available. The later values are the project-relative form and the
+ * typed form, so existing rules like `src/*` and `*.env` continue to match.
+ *
+ * Constraint: the typed form has its `..` segments resolved, so an allow on
+ * `/tmp/*` does not cover `/tmp/../etc/passwd`. It is resolved rather than
+ * dropped, because for a relative path outside the cwd it is the only form a
+ * deny on `../other/*` can match.
  */
 export function getPathPolicyValues(
   pathValue: string,
@@ -65,7 +73,7 @@ export function getPathPolicyValues(
   return [
     ...new Set([
       ...getAbsolutePathPolicyValues(pathValue, options, flavor),
-      literal,
+      flavor.resolveParentSegments(literal),
     ]),
   ];
 }
@@ -110,9 +118,10 @@ export function cwdRelativePolicyValues(
 }
 
 /**
- * Like {@link normalizePathForComparison} but also resolves symlinks via
- * `realpathSync` (best-effort). Use this for containment decisions where the
- * OS-followed path matters, not for pattern matching.
+ * Like {@link normalizePathForComparison} but also resolves symlinks and, on
+ * POSIX, the spelling the filesystem stores, via `canonicalizePath`
+ * (best-effort). Use this for containment decisions where the OS-followed path
+ * matters, not for pattern matching.
  */
 export function canonicalNormalizePathForComparison(
   pathValue: string,

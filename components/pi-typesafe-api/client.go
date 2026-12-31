@@ -3,6 +3,7 @@ package pitypesafe
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"math"
@@ -22,6 +23,8 @@ const (
 	DefaultMaxRequests = 20
 	// DefaultTimeout is the default per-request timeout.
 	DefaultTimeout = 15 * time.Second
+	// LocalDefaultTimeout is the default per-request timeout for a local backend (warden-s1 cold start).
+	LocalDefaultTimeout = 30 * time.Second
 )
 
 // backendDoer sends the SDK's fixed paths to the backend's own, preserving any caller-supplied transport. A
@@ -36,7 +39,7 @@ func (d backendDoer) Do(req *http.Request) (*http.Response, error) {
 	if inner == nil {
 		inner = http.DefaultClient
 	}
-	models := d.backend.ModelsPath != "" && strings.Contains(req.URL.Path, sdkModelsPath)
+	models := (d.backend.ModelsPath != "" || d.backend.ModelsField != "") && strings.Contains(req.URL.Path, sdkModelsPath)
 	rewrite := d.backend.Path
 	from := sdkPath
 	if models {
@@ -45,8 +48,12 @@ func (d backendDoer) Do(req *http.Request) (*http.Response, error) {
 	if rewrite != "" {
 		clone := req.Clone(req.Context())
 		u := *req.URL
-		u.Path = strings.Replace(u.Path, from, rewrite, 1)
+		pathPart, rawQuery, hasQuery := strings.Cut(rewrite, "?")
+		u.Path = strings.Replace(u.Path, from, pathPart, 1)
 		u.RawPath = ""
+		if hasQuery {
+			u.RawQuery = rawQuery
+		}
 		clone.URL = &u
 		req = clone
 	}
@@ -113,17 +120,17 @@ func translateModels(resp *http.Response, backend ResolvedBackend) (*http.Respon
 
 // Options configure New.
 type Options struct {
-	// APIKey defaults to the backend's key (TYPESAFE_API_KEY, then the key saved by /typesafe login for the
-	// TypeSafe backend); it is never returned.
+	// APIKey defaults to the backend's key (its own environment variable, then the key saved by /typesafe login
+	// for that backend); it is never returned.
 	APIKey string
 	// Backend is the judgment backend: a registry name or a caller-supplied endpoint. Nil routes to the default TypeSafe host.
 	Backend any
 	// Model defaults to the backend's own default (jev-latest, typesafe/jev-1.13 on OpenRouter); a bare Jev id is
 	// mapped to the backend's id form before sending. No model is inferred from submitted content.
 	Model string
-	// Timeout is per request. Default: 15 seconds. There are no automatic retries.
+	// Timeout is per request. Default: 15 seconds (30 on a local backend). There are no automatic retries.
 	Timeout time.Duration
-	// MaxInputBytes is the UTF-8 JSON bytes including model and questions. Default: 64 KiB. Not a token limit.
+	// MaxInputBytes is the UTF-8 JSON bytes including model and questions. Default: 64 KiB (2 MiB on a local backend). Not a token limit.
 	MaxInputBytes int
 	// MaxRequests is the attempts per client instance, including failed network requests. Default: 20.
 	MaxRequests int
@@ -133,8 +140,10 @@ type Options struct {
 	MaxInputTokensPerDay int
 	// MaxUSDPerDay is estimated spend per local day, in US dollars. Unlimited by default.
 	MaxUSDPerDay float64
-	// UsdPerMTok is the price used for the cost estimate and the USD cap. Default: DefaultUSDPerMTok.
-	UsdPerMTok float64
+	// UsdPerMTok is USD per million input tokens used for a request's cost and the USD cap when the backend
+	// reports no cost; nil means the backend's price for the model sent, else DefaultUSDPerMTok. A pointer to 0
+	// means free.
+	UsdPerMTok *float64
 	// Ledger is the usage ledger; it defaults to the store next to the key. Injected by tests.
 	Ledger UsageLedger
 	// HTTPClient is a transport injection for extension authors and offline tests.
@@ -142,6 +151,9 @@ type Options struct {
 	// Evaluator answers the questions instead of a TypeSafe client. The own-model backend requires one (an
 	// ownmodel.Backend on the model PiG is configured with); on any other backend it replaces the HTTP client.
 	Evaluator typesafe.Evaluator
+	// Attribution names the app in OpenRouter's app-attribution headers; sent only to the openrouter backend.
+	// Nil uses pi-typesafe's own attribution. Validated on every backend.
+	Attribution *Attribution
 }
 
 // Evaluation is a typed result plus the time it took and the question ids in request order.
@@ -150,9 +162,15 @@ type Evaluation struct {
 	ElapsedMs int64
 	// Order lists the answer ids in the order the questions were asked; Go maps have none.
 	Order []string
+	// ID is the backend's id for this response, when it reported a valid one.
+	ID string
+	// Provider is the provider that served the request, when the backend reported a valid one.
+	Provider string
+	// RawUsage is the usage object as the backend sent it, preserving fields such as cost.
+	RawUsage *Object
 }
 
-// UsageSnapshot holds session counters for one client instance, plus the cost estimate they add up to.
+// UsageSnapshot holds session counters for one client instance, plus the cost they add up to.
 type UsageSnapshot struct {
 	RequestsStarted   int
 	RequestsSucceeded int
@@ -162,6 +180,26 @@ type UsageSnapshot struct {
 	EstimatedUSD      float64
 }
 
+// BudgetStatus is the explicit budget machine status.
+type BudgetStatus string
+
+// The budget states.
+const (
+	BudgetWithin     BudgetStatus = "within_budget"
+	BudgetSessionCap BudgetStatus = "session_cap_reached"
+	BudgetDailyCap   BudgetStatus = "daily_cap_reached"
+)
+
+// BudgetState says whether the next request fits the remaining budget. A daily cap takes precedence over a
+// session cap because it persists across client instances.
+type BudgetState struct {
+	Status            BudgetStatus
+	RemainingRequests int
+	Used              int
+	Limit             int
+	Blocked           *BlockedCap
+}
+
 // SpendReport holds session counters, today's persisted counters, the caps in force, and the cap that is currently reached.
 type SpendReport struct {
 	Session    UsageSnapshot
@@ -169,6 +207,7 @@ type SpendReport struct {
 	Caps       SpendCaps
 	UsdPerMTok float64
 	Blocked    *BlockedCap
+	Budget     BudgetState
 }
 
 // TypeSafe is a bounded client independent of PiG's runtime.
@@ -177,18 +216,21 @@ type TypeSafe struct {
 	evaluator     typesafe.Evaluator
 	client        *typesafe.Client
 	local         bool
+	ownModel      bool
 	model         string
 	timeout       time.Duration
 	maxInputBytes int
 	maxRequests   int
+	callerRate    *float64
 	usdPerMTok    float64
 	caps          SpendCaps
 	ledger        UsageLedger
+	authBackend   any
+	authSync      string
 
-	mu                   sync.Mutex
-	usage                UsageSnapshot
-	verificationRecorded bool
-	lastFailureRecorded  string
+	mu             sync.Mutex
+	usage          UsageSnapshot
+	sessionCostUSD float64
 }
 
 func positiveInt(v int, def int, label string) (int, error) {
@@ -211,15 +253,36 @@ func positiveNumber(v, def float64, label string) (float64, error) {
 	return v, nil
 }
 
+func durationOrDefault(v, def time.Duration, label string) (time.Duration, error) {
+	if v == 0 {
+		return def, nil
+	}
+	if v < 0 {
+		return 0, errorf(CodeConfiguration, "%s must be a positive safe integer.", label)
+	}
+	return v, nil
+}
+
 // New builds a client. It reads the key, validates every option, and never sends anything.
 func New(opts Options) (*TypeSafe, error) {
 	backend, err := ResolveBackend(opts.Backend)
 	if err != nil {
 		return nil, err
 	}
-	c := &TypeSafe{backend: backend, local: backend.Local, evaluator: opts.Evaluator}
+	c := &TypeSafe{backend: backend, local: backend.Local, ownModel: backend.Local && backend.Host == "", evaluator: opts.Evaluator, authSync: "unsynced"}
+	if opts.Backend != nil {
+		c.authBackend = opts.Backend
+	}
 	apiKey := strings.TrimSpace(opts.APIKey)
-	if !c.local {
+	if c.local {
+		if c.ownModel {
+			if opts.Evaluator == nil {
+				return nil, newError(CodeConfiguration, `The "ownmodel" backend answers with the model PiG is configured with; pass Evaluator (an ownmodel.Backend).`)
+			}
+		} else if apiKey == "" {
+			apiKey = "warden-s1-local"
+		}
+	} else {
 		if apiKey == "" {
 			// The same resolution that GetAuthState reports, so the status line and the request agree.
 			situation, err := KeySituationFor(opts.Backend)
@@ -234,26 +297,34 @@ func New(opts Options) (*TypeSafe, error) {
 			}
 		}
 		if apiKey == "" {
-			how := "Set " + backend.KeyEnv
-			if UsesTypeSafeKey(backend.BackendConfig) {
-				how = "Run /typesafe login in PiG, or set " + typesafeKeyEnv
+			login := "/typesafe login"
+			if backend.Name != "" {
+				login += " " + backend.Name
 			}
-			return nil, newError(CodeConfiguration, "No API key. "+how+" in the environment.")
+			return nil, errorf(CodeConfiguration, "No API key. Run %s in PiG, or set %s in the environment.", login, backend.KeyEnv)
 		}
-	} else if opts.Evaluator == nil {
-		return nil, newError(CodeConfiguration, `The "ownmodel" backend answers with the model PiG is configured with; pass Evaluator (an ownmodel.Backend).`)
 	}
-	if c.timeout, err = durationOrDefault(opts.Timeout, DefaultTimeout, "timeoutMs"); err != nil {
+	defaultTimeout := DefaultTimeout
+	defaultMaxInputBytes := DefaultMaxInputBytes
+	if c.local {
+		defaultTimeout = LocalDefaultTimeout
+		defaultMaxInputBytes = LocalMaxInputBytes
+	}
+	if c.timeout, err = durationOrDefault(opts.Timeout, defaultTimeout, "timeoutMs"); err != nil {
 		return nil, err
 	}
-	if c.maxInputBytes, err = positiveInt(opts.MaxInputBytes, DefaultMaxInputBytes, "maxInputBytes"); err != nil {
+	if c.maxInputBytes, err = positiveInt(opts.MaxInputBytes, defaultMaxInputBytes, "maxInputBytes"); err != nil {
 		return nil, err
 	}
 	if c.maxRequests, err = positiveInt(opts.MaxRequests, DefaultMaxRequests, "maxRequests"); err != nil {
 		return nil, err
 	}
-	if c.usdPerMTok, err = positiveNumber(opts.UsdPerMTok, DefaultUSDPerMTok, "usdPerMTok"); err != nil {
-		return nil, err
+	if opts.UsdPerMTok != nil {
+		if math.IsNaN(*opts.UsdPerMTok) || math.IsInf(*opts.UsdPerMTok, 0) || *opts.UsdPerMTok < 0 {
+			return nil, newError(CodeConfiguration, "usdPerMTok must be a non-negative number.")
+		}
+		rate := *opts.UsdPerMTok
+		c.callerRate = &rate
 	}
 	explicit := SpendCaps{MaxRequests: c.maxRequests}
 	if explicit.MaxRequestsPerDay, err = positiveInt(opts.MaxRequestsPerDay, 0, "maxRequestsPerDay"); err != nil {
@@ -279,42 +350,41 @@ func New(opts Options) (*TypeSafe, error) {
 		return nil, newError(CodeConfiguration, "model must be a nonempty string of at most 100 characters.")
 	}
 	c.model = c.mapModel(requested)
+	// Checked on every backend, so a bad value fails where it is written rather than only once a user picks OpenRouter.
+	attributionHeaders, err := checkAttribution(opts.Attribution)
+	if err != nil {
+		return nil, err
+	}
+	c.usdPerMTok = c.rateFor(c.model)
 	c.ledger = opts.Ledger
 	if c.ledger == nil {
-		c.ledger = OpenUsageLedger(LedgerOptions{UsdPerMTok: c.usdPerMTok})
+		c.ledger = OpenUsageLedger(LedgerOptions{UsdPerMTok: c.callerRate})
 	}
-	if c.evaluator == nil {
+	if c.evaluator == nil && !c.ownModel {
 		transport := opts.HTTPClient
-		if backend.Path != "" || backend.ModelsPath != "" {
+		if backend.Path != "" || backend.ModelsPath != "" || backend.ModelsField != "" {
 			transport = backendDoer{inner: opts.HTTPClient, backend: backend}
 		}
-		// Do not inherit SDK debug logging or alternate destinations from the environment.
-		client, err := typesafe.NewClient(typesafe.Config{
+		config := typesafe.Config{
 			APIKey:       apiKey,
 			BaseURL:      backend.Host,
 			DefaultModel: c.model,
 			LogLevel:     typesafe.LogOff,
-			Retry:        typesafe.RetryOverrides{MaxRetries: typesafe.Ptr(0)},
+			Retry:        typesafe.RetryOverrides{MaxRetries: new(0)},
 			Timeout:      c.timeout,
 			HTTPClient:   transport,
 			Getenv:       func(string) string { return "" },
-		})
+		}
+		if backend.Name == BackendOpenRouter {
+			config.DefaultHeaders = attributionHeaders
+		}
+		client, err := typesafe.NewClient(config)
 		if err != nil {
 			return nil, SafeError(err, opts.Backend)
 		}
 		c.client, c.evaluator = client, client
 	}
 	return c, nil
-}
-
-func durationOrDefault(v, def time.Duration, label string) (time.Duration, error) {
-	if v == 0 {
-		return def, nil
-	}
-	if v < 0 {
-		return 0, errorf(CodeConfiguration, "%s must be a positive safe integer.", label)
-	}
-	return v, nil
 }
 
 // mapModel maps a model to the backend's id form. Only a registry backend maps ids; a caller-supplied
@@ -326,15 +396,38 @@ func (c *TypeSafe) mapModel(model string) string {
 	return BackendModelID(c.backend.Name, model)
 }
 
+// rateFor is the per-million-input-token price for a model sent on this client: the caller's price wins, else
+// the backend's price for the model, else the default.
+func (c *TypeSafe) rateFor(sent string) float64 {
+	if c.callerRate != nil {
+		return *c.callerRate
+	}
+	if price, ok := BackendPrice(c.backend, sent); ok {
+		return price
+	}
+	return DefaultUSDPerMTok
+}
+
+// subject is the backend's label for messages about its requests.
+func (c *TypeSafe) subject() string {
+	if c.ownModel {
+		return "The configured model"
+	}
+	return c.backend.Label
+}
+
 // Backend is the resolved backend this client sends to.
 func (c *TypeSafe) Backend() ResolvedBackend { return c.backend }
 
 // Model is the model id sent when a request names none.
 func (c *TypeSafe) Model() string { return c.model }
 
+// Limits is what one request may ask on this client's backend, known without a request.
+func (c *TypeSafe) Limits() BackendLimits { return c.backend.Limits }
+
 func (c *TypeSafe) snapshotLocked() UsageSnapshot {
 	s := c.usage
-	s.EstimatedUSD = EstimateUSD(s.InputTokens, c.usdPerMTok)
+	s.EstimatedUSD = math.Round(c.sessionCostUSD*1e6) / 1e6
 	return s
 }
 
@@ -345,18 +438,29 @@ func (c *TypeSafe) GetUsage() UsageSnapshot {
 	return c.snapshotLocked()
 }
 
-func (c *TypeSafe) blockedLocked() *BlockedCap {
-	if c.usage.RequestsStarted >= c.maxRequests {
-		return nil
+func evaluateBudget(requestsStarted, maxRequests int, dailyBlocked *BlockedCap) BudgetState {
+	if dailyBlocked != nil {
+		return BudgetState{Status: BudgetDailyCap, Blocked: dailyBlocked}
 	}
-	return c.ledger.Blocked(c.caps)
+	if requestsStarted >= maxRequests {
+		return BudgetState{Status: BudgetSessionCap, Used: requestsStarted, Limit: maxRequests}
+	}
+	return BudgetState{Status: BudgetWithin, RemainingRequests: maxRequests - requestsStarted}
 }
 
 // GetSpend returns session counters, today's persisted totals, and the caps that stop the next request.
 func (c *TypeSafe) GetSpend() SpendReport {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return SpendReport{Session: c.snapshotLocked(), Today: c.ledger.Today(), Caps: c.caps, UsdPerMTok: c.usdPerMTok, Blocked: c.blockedLocked()}
+	reached := c.ledger.Blocked(c.caps)
+	return SpendReport{
+		Session:    c.snapshotLocked(),
+		Today:      c.ledger.Today(),
+		Caps:       c.caps,
+		UsdPerMTok: c.usdPerMTok,
+		Blocked:    reached,
+		Budget:     evaluateBudget(c.usage.RequestsStarted, c.maxRequests, reached),
+	}
 }
 
 var capLabels = map[BlockedCapName]string{
@@ -405,11 +509,11 @@ func (c *TypeSafe) ListModels(ctx context.Context) ([]string, error) {
 	}
 	entries, isList := list.([]any)
 	if !isList {
-		return nil, newError(CodeResponse, "TypeSafe returned an unexpected model list.")
+		return nil, errorf(CodeResponse, "%s returned an unexpected model list.", c.subject())
 	}
 	// A backend that serves its list publicly accepts any key, so a success there proves nothing about one.
 	if c.backend.ModelsVerifyKey {
-		c.recordVerifiedOnce()
+		c.syncAuth("verified", nil)
 	}
 	names := []string{}
 	for _, e := range entries {
@@ -432,28 +536,49 @@ func (c *TypeSafe) specForErrors() any {
 	return map[string]any{"label": c.backend.Label, "host": c.backend.Host, "keyEnv": c.backend.KeyEnv}
 }
 
-func (c *TypeSafe) recordVerifiedOnce() {
-	if c.local {
+// syncAuth records verification or failure for this client's backend. A verification skip is safe only while
+// already verified; every failure writes because its timestamp anchors the rejection window.
+func (c *TypeSafe) syncAuth(event string, failure *IntegrationError) {
+	c.mu.Lock()
+	state := c.authSync
+	c.authSync = event
+	c.mu.Unlock()
+	if event == "verified" && state == "verified" {
 		return
 	}
-	c.mu.Lock()
-	first := !c.verificationRecorded
-	c.verificationRecorded = true
-	c.mu.Unlock()
-	if first {
-		RecordAuthVerified(time.Now())
+	opts := AuthWriteOptions{Backend: c.authBackend}
+	if event == "verified" {
+		RecordAuthVerified(time.Now(), opts)
+	} else if failure != nil {
+		RecordAuthFailure(failure, time.Now(), opts)
 	}
 }
 
 // Evaluate sends one typed request through the admission rule and the caps.
 func (c *TypeSafe) Evaluate(ctx context.Context, request typesafe.SystemOneRequest) (*Evaluation, error) {
-	return c.EvaluateRaw(ctx, request)
+	return c.EvaluateOptions(ctx, request, EvaluationOptions{})
+}
+
+// EvaluateOptions is Evaluate with per-evaluation options (OpenRouter's session and trace).
+func (c *TypeSafe) EvaluateOptions(ctx context.Context, request typesafe.SystemOneRequest, opts EvaluationOptions) (*Evaluation, error) {
+	return c.EvaluateRawOptions(ctx, request, opts)
 }
 
 // EvaluateRaw is Evaluate for a request that arrives as untyped JSON (a decoded map, an *Object, a
 // json.RawMessage): the tool call and the playground. It admits the same near-miss aliases as the tool.
 func (c *TypeSafe) EvaluateRaw(ctx context.Context, input any) (*Evaluation, error) {
-	validated, err := PrepareEvaluationRequest(input, PrepareOptions{MaxInputBytes: c.maxInputBytes})
+	return c.EvaluateRawOptions(ctx, input, EvaluationOptions{})
+}
+
+// EvaluateRawOptions is EvaluateRaw with per-evaluation options.
+func (c *TypeSafe) EvaluateRawOptions(ctx context.Context, input any, opts EvaluationOptions) (*Evaluation, error) {
+	limits := c.backend.Limits
+	validated, err := PrepareEvaluationRequest(input, PrepareOptions{MaxInputBytes: c.maxInputBytes, Limits: &limits})
+	if err != nil {
+		return nil, err
+	}
+	// Checked on every backend, and sent only to OpenRouter, whose request defines them.
+	extras, err := traceFields(opts.SessionID, opts.Trace)
 	if err != nil {
 		return nil, err
 	}
@@ -467,27 +592,46 @@ func (c *TypeSafe) EvaluateRaw(ctx context.Context, input any) (*Evaluation, err
 	if err != nil {
 		return nil, errorf(CodeValidation, "Invalid evaluation request: %s", jsonSafetyMessage)
 	}
+	if c.backend.Name == BackendOpenRouter && len(extras) > 0 {
+		tree, _ := ParseJSON(body)
+		if obj, ok := tree.(*Object); ok {
+			if sid, ok := extras["session_id"]; ok {
+				obj.Set("session_id", sid)
+			}
+			if tr, ok := extras["trace"]; ok {
+				obj.Set("trace", traceObject(tr))
+			}
+			if encoded, err := EncodeJSON(obj); err == nil {
+				body = encoded
+			}
+		}
+	}
 	if err := AssertWithinByteLimit(body, c.maxInputBytes); err != nil {
 		return nil, err
 	}
 	if ctx.Err() != nil {
-		return nil, newError(CodeAborted, "TypeSafe request cancelled before submission.")
+		return nil, errorf(CodeAborted, "%s request cancelled before submission.", c.subject())
 	}
 	// Snapshot before awaiting so later mutations cannot change the request or validation.
 	typed, err := sent.Typed()
 	if err != nil {
 		return nil, errorf(CodeValidation, "Invalid evaluation request: %s", jsonSafetyMessage)
 	}
-	c.mu.Lock()
-	if c.usage.RequestsStarted >= c.maxRequests {
-		c.mu.Unlock()
-		return nil, errorf(CodeBudget, "TypeSafe request limit reached (%d attempts per client instance). %s", c.maxRequests, capsDescription(c.caps))
+	if c.backend.Name == BackendOpenRouter && len(extras) > 0 {
+		typed = withRequestExtras(typed, extras)
 	}
-	if reached := c.ledger.Blocked(c.caps); reached != nil {
+	c.mu.Lock()
+	budget := evaluateBudget(c.usage.RequestsStarted, c.maxRequests, c.ledger.Blocked(c.caps))
+	if budget.Status == BudgetDailyCap {
 		c.mu.Unlock()
+		reached := budget.Blocked
 		// Name the cap, the used amount, and the day, so a long run stops loudly instead of burning tokens unnoticed.
-		return nil, errorf(CodeBudget, "TypeSafe %s reached (%s of %s on %s); no request was submitted. Requests resume after the local day rolls over, or raise the cap deliberately.",
-			capLabels[reached.Cap], jsNumber(reached.Used), jsNumber(reached.Limit), reached.Day)
+		return nil, errorf(CodeBudget, "%s %s reached (%s of %s on %s); no request was submitted. Requests resume after the local day rolls over, or raise the cap deliberately.",
+			c.subject(), capLabels[reached.Cap], jsNumber(reached.Used), jsNumber(reached.Limit), reached.Day)
+	}
+	if budget.Status == BudgetSessionCap {
+		c.mu.Unlock()
+		return nil, errorf(CodeBudget, "%s request limit reached (%d attempts per client instance). %s", c.subject(), budget.Limit, capsDescription(c.caps))
 	}
 	c.usage.RequestsStarted++
 	c.ledger.RecordStart()
@@ -500,20 +644,35 @@ func (c *TypeSafe) EvaluateRaw(ctx context.Context, input any) (*Evaluation, err
 		callCtx, cancel = context.WithTimeout(ctx, c.timeout)
 		defer cancel()
 	}
-	result, err := c.evaluator.SystemOne(callCtx, typed, nil)
+	result, rawBody, err := c.call(callCtx, typed)
 	if err == nil {
 		order := sent.Questions.Keys()
 		if !validResult(result, sent.Questions) {
-			err = newError(CodeResponse, "TypeSafe returned an unexpected answer or usage format.")
+			err = errorf(CodeResponse, "%s returned an unexpected answer or usage format.", c.subject())
 		} else {
+			rawUsage, id, provider := parseRawEvaluation(rawBody)
+			inputTokens := max(result.Usage.InputTokens, 0)
+			outputTokens := max(result.Usage.OutputTokens, 0)
+			var cost float64
+			recorded := false
+			if c.backend.ReportsCost {
+				if reported, ok := reportedUSD(rawUsage); ok {
+					cost = reported
+					recorded = true
+				}
+			}
+			if !recorded {
+				cost = float64(inputTokens) * c.rateFor(model) / 1e6
+			}
 			c.mu.Lock()
 			c.usage.RequestsSucceeded++
-			c.usage.InputTokens += result.Usage.InputTokens
-			c.usage.OutputTokens += result.Usage.OutputTokens
-			c.ledger.RecordSuccess(result.Usage.InputTokens, result.Usage.OutputTokens)
+			c.usage.InputTokens += inputTokens
+			c.usage.OutputTokens += outputTokens
+			c.sessionCostUSD += cost
+			c.ledger.RecordSuccess(inputTokens, outputTokens, cost)
 			c.mu.Unlock()
-			c.recordVerifiedOnce()
-			return &Evaluation{SystemOneResult: result, ElapsedMs: time.Since(start).Milliseconds(), Order: order}, nil
+			c.syncAuth("verified", nil)
+			return &Evaluation{SystemOneResult: result, ElapsedMs: time.Since(start).Milliseconds(), Order: order, ID: id, Provider: provider, RawUsage: rawUsage}, nil
 		}
 	}
 	if callCtx != ctx && callCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil {
@@ -524,14 +683,97 @@ func (c *TypeSafe) EvaluateRaw(ctx context.Context, input any) (*Evaluation, err
 	c.mu.Lock()
 	c.usage.RequestsFailed++
 	c.ledger.RecordFailure()
-	fingerprint := fmt.Sprintf("%s:%s:%s", safe.Code, statusText(safe.Status), safe.Message)
-	record := c.lastFailureRecorded != fingerprint
-	c.lastFailureRecorded = fingerprint
 	c.mu.Unlock()
-	if record && !c.local {
-		RecordAuthFailure(safe, time.Now())
-	}
+	c.syncAuth("degraded", safe)
 	return nil, safe
+}
+
+// call runs one evaluation through the shared client (using the raw body so id, provider, and usage.cost
+// survive) or the injected evaluator.
+func (c *TypeSafe) call(ctx context.Context, request typesafe.SystemOneRequest) (*typesafe.SystemOneResult, []byte, error) {
+	if c.client != nil && c.evaluator == typesafe.Evaluator(c.client) {
+		raw, err := c.client.SystemOneRaw(ctx, request, nil)
+		if err != nil {
+			return nil, nil, err
+		}
+		result := &typesafe.SystemOneResult{}
+		if len(bytes.TrimSpace(raw.Body)) > 0 {
+			if err := json.Unmarshal(raw.Body, result); err != nil {
+				return nil, nil, newError(CodeResponse, "Unexpected response shape from POST /v1/systemone; expected { model, answers, usage }.")
+			}
+		}
+		return result, raw.Body, nil
+	}
+	result, err := c.evaluator.SystemOne(ctx, request, nil)
+	return result, nil, err
+}
+
+// traceObject converts trace wire values to an ordered object.
+func traceObject(value any) any {
+	if obj, ok := value.(*Object); ok {
+		return obj
+	}
+	if m, ok := value.(map[string]any); ok {
+		out := NewObject()
+		for _, k := range []string{"trace_id", "trace_name", "span_name", "generation_name", "parent_span_id"} {
+			if v, ok := m[k]; ok {
+				out.Set(k, v)
+			}
+		}
+		return out
+	}
+	return value
+}
+
+func parseRawEvaluation(rawBody []byte) (rawUsage *Object, id, provider string) {
+	if len(rawBody) == 0 {
+		return nil, "", ""
+	}
+	tree, err := ParseJSON(rawBody)
+	if err != nil {
+		return nil, "", ""
+	}
+	obj, ok := tree.(*Object)
+	if !ok {
+		return nil, "", ""
+	}
+	if v, ok := obj.vals["id"]; ok && validLabel(v) {
+		id, _ = v.(string)
+	}
+	if v, ok := obj.vals["provider"]; ok && validLabel(v) {
+		provider, _ = v.(string)
+	}
+	if usage, ok := obj.vals["usage"].(*Object); ok {
+		rawUsage = usage
+	}
+	return rawUsage, id, provider
+}
+
+// validLabel is printable ASCII with no leading or trailing space, 1 to 256 characters, so an upstream id or
+// provider name carries no control character or terminal escape.
+func validLabel(value any) bool {
+	s, ok := value.(string)
+	if !ok || s == "" || utf16Len(s) > 256 || strings.TrimSpace(s) != s || !printableASCII(s) {
+		return false
+	}
+	return true
+}
+
+// reportedUSD is what a response says the request cost in USD: OpenRouter's usage.cost. On a BYOK request that
+// cost is OpenRouter's fee alone, while the upstream provider bills the inference, so it does not stand for
+// the request's cost. A missing, malformed, or BYOK cost is not reported, which leaves the request to the estimate.
+func reportedUSD(usage *Object) (float64, bool) {
+	if usage == nil {
+		return 0, false
+	}
+	if byok, ok := usage.vals["is_byok"].(bool); ok && byok {
+		return 0, false
+	}
+	cost, ok := usage.vals["cost"].(float64)
+	if !ok || math.IsNaN(cost) || math.IsInf(cost, 0) || cost < 0 {
+		return 0, false
+	}
+	return cost, true
 }
 
 func statusText(status int) string {

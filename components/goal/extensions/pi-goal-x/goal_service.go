@@ -281,6 +281,8 @@ func (s *goalService) appendLedgerEventsBestEffort(ctx goalServiceContext, event
 	if len(events) == 0 {
 		return
 	}
+	// Listeners are told about the event even if the ledger file could not be written.
+	notifyGoalLedgerEvents(events)
 	if len(events) > 1 && appendGoalEvents(ctx, events).ok {
 		return
 	}

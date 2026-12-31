@@ -10,9 +10,7 @@ issue_title: "fix: bash external_directory gate misses Windows drive-letter abso
 ### Session summary
 
 Planned the fix for the bash `external_directory` gate missing Windows drive-letter absolute paths (`C:/…` and `C:\…`).
-The operator's questions drove the scope progressively deeper: from "which classifier(s)" → "detect the platform?"
-→ "what makes this change easy (Kent Beck)?"
-→ "is there an architectural root cause?".
+The operator's questions drove the scope progressively deeper: from "which classifier(s)" → "detect the platform?" → "what makes this change easy (Kent Beck)?" → "is there an architectural root cause?".
 The investigation surfaced that the package has a half-threaded, ambient platform dependency (`process.platform` and the host-bound `node:path` import read in ~6 interior modules), which is the real root cause behind the recurring Windows-path bugs.
 Filed that as a separate architecture issue, #510, and rebased #508's plan to land on #510's clean seam.
 
@@ -38,14 +36,17 @@ Filed that as a separate architecture issue, #510, and rebased #508's plan to la
 
 ### Session summary
 
-## 510 and #511 are closed; the platform/path-semantics seam landed as `PathNormalizer` (`src/path-normalizer.ts`), and the old `cwd-projection.ts` is now the class-based `bash-path-resolver.ts` holding `this.normalizer`
-
+#510 and #511 are closed; the platform/path-semantics seam landed as `PathNormalizer` (`src/path-normalizer.ts`), and the old `cwd-projection.ts` is now the class-based `bash-path-resolver.ts` holding `this.normalizer`.
 Refreshed the #508 plan from its abstract "injected flavor" wording to the concrete API and confirmed the scope reduction the plan anticipated.
 
 ### Observations
 
-- **#510 deferred the `isRelativeCandidate` conversion**, exactly the contingency the original plan flagged. `foldCd` already delegates to `this.normalizer.isAbsolute`, but the module-level free function `isRelativeCandidate` (`bash-path-resolver.ts`, two call sites: `projectExternalPaths`, `buildRuleCandidatePath`) still hand-rolls `!startsWith("/") && !startsWith("~")`. #508 folds in converting it to a private method delegating to `this.normalizer.isAbsolute` — load-bearing, since the projection's relative/unknown decision (not just `foldCd`) gates the over-flag.
-- **Testability is clean as predicted.** `BashProgram.parse(command, normalizer)` and `extractExternalPathsFromBashCommand(command, normalizer)` take a `PathNormalizer`; `bash-external-directory.test.ts` already builds `new PathNormalizer(process.platform, cwd)`. #508's Windows assertions construct `new PathNormalizer("win32", cwd)` — no `vi.mock("node:path")`.
+- **#510 deferred the `isRelativeCandidate` conversion**, exactly the contingency the original plan flagged.
+  `foldCd` already delegates to `this.normalizer.isAbsolute`, but the module-level free function `isRelativeCandidate` (`bash-path-resolver.ts`, two call sites: `projectExternalPaths`, `buildRuleCandidatePath`) still hand-rolls `!startsWith("/") && !startsWith("~")`.
+  Issue #508 folds in converting it to a private method delegating to `this.normalizer.isAbsolute` — load-bearing, since the projection's relative/unknown decision (not just `foldCd`) gates the over-flag.
+- **Testability is clean as predicted.**
+  `BashProgram.parse(command, normalizer)` and `extractExternalPathsFromBashCommand(command, normalizer)` take a `PathNormalizer`; `bash-external-directory.test.ts` already builds `new PathNormalizer(process.platform, cwd)`.
+  Issue #508's Windows assertions construct `new PathNormalizer("win32", cwd)` — no `vi.mock("node:path")`.
 - **#508 now reduces to two production edits + docs**: drive-shape recognition in both classifiers (`token-classification.ts`, unchanged by #510) and the `isRelativeCandidate` conversion (`bash-path-resolver.ts`).
   Single `fix:` commit + `docs:` commit.
 - Next step: `/tdd-plan`.
@@ -82,11 +83,7 @@ This closes a four-stage arc (Planning → Planning refresh → TDD → Ship) in
 #### What went well
 
 - **Operator-driven architectural depth (planning).**
-  The progressive questioning — "which classifier?"
-  → "detect the platform?"
-  → "what makes this change easy?"
-  → "is there an architectural root cause?"
-  — surfaced the half-threaded ambient-platform dependency and produced #510 / #511.
+  The progressive questioning — "which classifier?" → "detect the platform?" → "what makes this change easy?" → "is there an architectural root cause?" — surfaced the half-threaded ambient-platform dependency and produced #510 / #511.
   Without it, #508 would have shipped a hand-rolled `startsWith("/")` check that drifts from `node:path` and a fragile `vi.mock("node:path")` test.
   Strategic judgment applied at exactly the right moment.
 - **Plan contingency foresight paid off.**

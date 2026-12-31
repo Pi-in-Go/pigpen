@@ -16,15 +16,15 @@
  *   - every phase is durably recorded in the ledger with bounded payloads.
  */
 
-import { Type } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
 import { createHash } from "node:crypto";
 
-import { defineTool, SessionManager, SettingsManager, type AgentToolResult, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { defineTool, SessionManager, SettingsManager, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-import { makeAuditorResourceLoader, resolveAuditorSessionModelOptions } from "./goal-auditor.ts";
-import type { GoalLedgerEvent } from "./goal-ledger.ts";
-import type { ResolvedGoalOracleSettings } from "./goal-settings.ts";
-import { safeIdPart, type GoalRecord } from "./goal-record.ts";
+import { assistantTurnTokens } from "./goal-messages.ts";
+import type { ResolvedGoalOracleSettings } from "./settings/schema.ts";
+import type { ArmedAdvice } from "./goal-oracle-marker.ts";
+import { type GoalRecord } from "./goal-record.ts";
 
 function escapePromptPayload(value: string): string {
 	return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
@@ -49,7 +49,7 @@ function taskStateFingerprint(goal: GoalRecord): string {
 	return createHash("sha256").update(lines.join("|")).digest("hex").slice(0, 16);
 }
 
-export interface BlockerFingerprintInput {
+interface BlockerFingerprintInput {
 	goalId: string;
 	objectiveHash: string;
 	verificationContractHash: string;
@@ -83,31 +83,9 @@ export interface OracleConsultState {
 	followupAttempted: boolean;
 }
 
-/** Reconstruct per-fingerprint consult state from raw ledger events. */
-export function oracleStateForFingerprint(events: readonly GoalLedgerEvent[], goalId: string, fingerprint: string): OracleConsultState {
-	const state: OracleConsultState = { failedAttempts: 0, followupAttempted: false };
-	for (const event of events) {
-		if (event.type !== "oracle_started" && event.type !== "oracle_result" && event.type !== "oracle_failed" && event.type !== "oracle_followup_attempted") continue;
-		if (event.goalId !== goalId || event.fingerprint !== fingerprint) continue;
-		switch (event.type) {
-			case "oracle_result":
-				state.result = { adviceId: event.adviceId, disposition: event.disposition, summary: event.summary };
-				break;
-			case "oracle_failed":
-				state.failedAttempts += 1;
-				state.lastFailure = { errorCode: event.errorCode, message: event.message };
-				break;
-			case "oracle_followup_attempted":
-				state.followupAttempted = true;
-				break;
-			default:
-				break;
-		}
-	}
-	return state;
-}
-
 // ── structured advice + isolated session ────────────────────────────────────
+
+const ORACLE_SYSTEM_PROMPT = "You are a read-only blocker adviser. Inspect evidence and suggest concrete alternative paths. Never modify files or decide goal outcomes. Return advice through submit_goal_oracle_advice.";
 
 const OracleAdviceSchema = Type.Object({
 	diagnosis: Type.String({ maxLength: 2000 }),
@@ -137,11 +115,11 @@ export type OracleAdvice = {
 	disposition: "actionable" | "needs_human" | "insufficient_context";
 };
 
-export type OracleRunResult =
-	| { ok: true; advice: OracleAdvice }
-	| { ok: false; errorCode: "config" | "provider" | "aborted" | "invalid_output"; message: string };
+type OracleRunResult =
+	| { ok: true; advice: OracleAdvice; tokens: number }
+	| { ok: false; errorCode: "config" | "provider" | "aborted" | "invalid_output"; message: string; tokens?: number };
 
-export function buildBlockerOraclePrompt(args: {
+function buildBlockerOraclePrompt(args: {
 	goal: GoalRecord;
 	reason: string;
 	attemptedActions: string[];
@@ -240,7 +218,10 @@ export async function runBlockerOracle(args: {
 		},
 	});
 
+	let tokens = 0;
 	try {
+		// Loaded here, not at startup: the auditor code is only needed once something is consulted.
+		const { childSessionResources, disposeChildSession, resolveAuditorSessionModelOptions } = await import("./goal-auditor.ts");
 		const createSession = args.createSession ?? (await import("@earendil-works/pi-coding-agent")).createAgentSession as unknown as (...sessionArgs: unknown[]) => Promise<{ session: OracleSessionFactory }>;
 		// Read-only tool profile: NO bash/write/edit is exposed to the Oracle.
 		const { session } = await createSession({
@@ -250,17 +231,20 @@ export async function runBlockerOracle(args: {
 			...resolveAuditorSessionModelOptions(args.ctx),
 			sessionManager: SessionManager.inMemory(args.ctx.cwd),
 			settingsManager: SettingsManager.inMemory({ compaction: { enabled: false } }),
-			...(!args.settings.projectResources ? { resourceLoader: makeAuditorResourceLoader(
-				"You are a read-only blocker adviser. Inspect evidence and suggest concrete alternative paths. Never modify files or decide goal outcomes. Return advice through submit_goal_oracle_advice.",
-			) } : {}),
+			...await childSessionResources(args.ctx.cwd, args.settings.projectResources, ORACLE_SYSTEM_PROMPT),
 			tools: ["read", "grep", "find", "ls", "submit_goal_oracle_advice"],
 			customTools: [submitTool],
 		});
 
+		const unsubscribe = session.subscribe?.((event) => {
+			const raw = event as { type?: string; message?: unknown };
+			if (raw.type === "message_end") tokens += assistantTurnTokens(raw.message);
+		});
 		const abort = () => session.abort();
 		args.signal?.addEventListener("abort", abort, { once: true });
 		try {
-			if (args.signal?.aborted) return { ok: false, errorCode: "aborted", message: "Oracle consultation aborted." };
+			if (args.settings.projectResources) await session.bindExtensions?.({});
+			if (args.signal?.aborted) return { ok: false, errorCode: "aborted", message: "Oracle consultation aborted.", tokens };
 			await session.prompt(buildBlockerOraclePrompt({
 				goal: args.goal,
 				reason: args.reason,
@@ -269,17 +253,18 @@ export async function runBlockerOracle(args: {
 			}));
 		} finally {
 			args.signal?.removeEventListener("abort", abort);
-			session.dispose?.();
+			unsubscribe?.();
+			await disposeChildSession(session);
 		}
 
-		if (args.signal?.aborted) return { ok: false, errorCode: "aborted", message: "Oracle consultation aborted." };
+		if (args.signal?.aborted) return { ok: false, errorCode: "aborted", message: "Oracle consultation aborted.", tokens };
 		if (!submitted.settled || !submitted.advice) {
-			return { ok: false, errorCode: "invalid_output", message: "Oracle returned no structured advice." };
+			return { ok: false, errorCode: "invalid_output", message: "Oracle returned no structured advice.", tokens };
 		}
-		return { ok: true, advice: submitted.advice };
+		return { ok: true, advice: submitted.advice, tokens };
 	} catch (error) {
-		if (args.signal?.aborted) return { ok: false, errorCode: "aborted", message: "Oracle consultation aborted." };
-		return { ok: false, errorCode: "provider", message: error instanceof Error ? error.message : String(error) };
+		if (args.signal?.aborted) return { ok: false, errorCode: "aborted", message: "Oracle consultation aborted.", tokens };
+		return { ok: false, errorCode: "provider", message: error instanceof Error ? error.message : String(error), tokens };
 	}
 }
 
@@ -287,49 +272,12 @@ type OracleSessionFactory = {
 	prompt: (promptText: string) => Promise<void>;
 	abort: () => void;
 	dispose?: () => void;
+	extensionRunner?: { hasHandlers?: (event: string) => boolean; emit?: (event: never) => Promise<unknown> };
+	bindExtensions?: (bindings: Record<string, never>) => Promise<void>;
 	subscribe?: (listener: (event: unknown) => void) => () => void;
 };
 
-// ── armed follow-up marker (session-scoped) ────────────────────────────────
-
-interface ArmedAdvice {
-	goalId: string;
-	fingerprint: string;
-	adviceId: string;
-	text: string;
-}
-
-const armedByGoalId = new Map<string, ArmedAdvice>();
-
-export function armOracleAdvice(goalId: string, fingerprint: string, advice: OracleAdvice): string {
-	const adviceId = `${fingerprint}-${safeIdPart(advice.alternatives[advice.recommendedIndex]?.title ?? "advice").slice(0, 24)}`;
-	const recommended = advice.alternatives[advice.recommendedIndex]!;
-	armedByGoalId.set(goalId, {
-		goalId,
-		fingerprint,
-		adviceId,
-		text: [
-			"Oracle suggested an alternative path:",
-			`${recommended.title} — ${recommended.rationale}`,
-			"Steps:",
-			...recommended.steps.map((s, i) => `  ${i + 1}. ${s}`),
-			recommended.expectedEvidence.length > 0 ? `Expected evidence: ${recommended.expectedEvidence.join("; ")}` : "",
-			"Attempt this path before reporting blocked again.",
-		].filter(Boolean).join("\n"),
-	});
-	return adviceId;
-}
-
-export function hasPendingOracleAdviceForFocusedGoal(goalId: string): boolean {
-	return armedByGoalId.has(goalId);
-}
-
-/** Consume the armed marker after a meaningful work attempt. */
-export function consumeOracleFollowupMarker(goalId: string): ArmedAdvice | undefined {
-	const armed = armedByGoalId.get(goalId);
-	armedByGoalId.delete(goalId);
-	return armed;
-}
+export { armOracleAdvice, consumeOracleFollowupMarker, hasPendingOracleAdviceForFocusedGoal } from "./goal-oracle-marker.ts";
 
 export function renderActionableOracleAdvice(advice: OracleAdvice): string {
 	const recommended = advice.alternatives[advice.recommendedIndex]!;

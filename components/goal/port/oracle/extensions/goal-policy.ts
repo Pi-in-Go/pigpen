@@ -1,10 +1,9 @@
-import { statusLabel, type GoalDisplayRecordLike } from "./goal-core.ts";
-import type { GoalTask, GoalTaskList, TaskStatus } from "./goal-record.ts";
+import { statusLabel, type GoalDisplayRecordLike } from "./goal-display.ts";
+import { t } from "./i18n/index.ts";
+import type { GoalTask, GoalTaskList } from "./goal-record.ts";
 import { countTaskSubtree } from "./goal-task-count.ts";
 
-export type GoalStatusLike = "active" | "paused" | "blocked" | "budget_limited" | "complete";
-export type StopReasonLike = "user" | "agent";
-
+type GoalStatusLike = "active" | "paused" | "blocked" | "budget_limited" | "complete";
 export interface GoalPolicyRecordLike extends GoalDisplayRecordLike {
 	id: string;
 	status: GoalStatusLike;
@@ -14,15 +13,15 @@ export interface GoalPolicyRecordLike extends GoalDisplayRecordLike {
 	taskList?: GoalTaskList;
 }
 
-export type PolicyValidation =
+type PolicyValidation =
 	| { ok: true }
 	| { ok: false; message: string };
 
-export function isRunnableStatus(status: GoalStatusLike): boolean {
+function isRunnableStatus(status: GoalStatusLike): boolean {
 	return status === "active";
 }
 
-export function isCompletableStatus(status: GoalStatusLike): boolean {
+function isCompletableStatus(status: GoalStatusLike): boolean {
 	// A budget-limited goal is NOT completed by the transition itself, but the
 	// user (or the model on explicit evidence) may still complete it. A blocked
 	// goal is the model's terminal surrender — resume or clear it instead.
@@ -70,15 +69,8 @@ export function validateGoalAgentPause(args: {
 	return { ok: true };
 }
 
-export function validateResumeGoal(goal: GoalPolicyRecordLike | null): PolicyValidation {
-	if (!goal) return { ok: false, message: "No goal is set. Use /goal to draft one, or /goal-direct <objective> to start immediately." };
-	if (goal.status === "complete") return { ok: false, message: "Goal is complete. Use /goal to draft a new one, or /goal-direct <objective> to start immediately." };
-	if (goal.status === "active" && goal.autoContinue) return { ok: false, message: "Goal is already running." };
-	return { ok: true };
-}
-
 export function clearGoalCommandMessage(args: { archived: boolean }): string {
-	return args.archived ? "Goal cleared and archived." : "No goal is set.";
+	return args.archived ? t("Goal cleared and archived.") : t("No goal is set.");
 }
 
 /** Count tasks in subtree recursively */
@@ -98,43 +90,10 @@ export function taskCompletionBlockWarning(taskList: GoalTaskList): string | nul
 }
 
 /**
- * Validate a task completion transition (evidence requirement is enforced by
- * the update_goal_task handler against the task's verification contract).
- */
-export function validateTaskCompletion(args: {
-	goal: GoalPolicyRecordLike | null;
-	taskId: string;
-}): PolicyValidation {
-	if (!args.goal) return { ok: false, message: "No goal is set." };
-	if (!args.goal.taskList) return { ok: false, message: "Goal has no task list." };
-	const task = findTaskInTree(args.goal.taskList.tasks, args.taskId);
-	if (!task) return { ok: false, message: `Task "${args.taskId}" not found.` };
-	if (task.status === "complete") return { ok: false, message: `Task "${args.taskId}" is already complete.` };
-	if (task.status === "skipped") return { ok: false, message: `Task "${args.taskId}" was already skipped.` };
-	return { ok: true };
-}
-
-export function validateTaskSkip(args: {
-	goal: GoalPolicyRecordLike | null;
-	taskId: string;
-	reason: string;
-}): PolicyValidation {
-	if (!args.goal) return { ok: false, message: "No goal is set." };
-	if (!args.goal.taskList) return { ok: false, message: "Goal has no task list." };
-	const task = findTaskInTree(args.goal.taskList.tasks, args.taskId);
-	if (!task) return { ok: false, message: `Task "${args.taskId}" not found.` };
-	if (task.status === "complete") return { ok: false, message: `Task "${args.taskId}" is already complete.` };
-	// Skipped tasks toggle via the executor; reason is only required for first-time skips.
-	if (task.status === "skipped") return { ok: true };
-	if (!args.reason.trim()) return { ok: false, message: "Skipping requires a non-empty reason." };
-	return { ok: true };
-}
-
-/**
  * Count the maximum nesting depth of a task's subtask tree.
  * Root level = 0. Returns the deepest nesting depth found.
  */
-export function measureSubtaskDepth(task: GoalTask): number {
+function measureSubtaskDepth(task: GoalTask): number {
 	if (!task.subtasks || task.subtasks.length === 0) return 0;
 	let maxChild = 0;
 	for (const child of task.subtasks) {
@@ -161,46 +120,6 @@ export function findSubtaskDepthViolation(tasks: GoalTask[], maxDepth: number): 
 		}
 	}
 	return undefined;
-}
-
-function checkDuplicateTaskIds(tasks: GoalTask[], ids: Set<string>): string | undefined {
-	for (const t of tasks) {
-		const id = t.id.trim();
-		if (!id) return "All tasks must have a non-empty id.";
-		if (ids.has(id)) return `Duplicate task id: "${id}".`;
-		ids.add(id);
-		if (t.subtasks) {
-			const childErr = checkDuplicateTaskIds(t.subtasks, ids);
-			if (childErr) return childErr;
-		}
-	}
-	return undefined;
-}
-
-export function validateTaskListProposal(args: {
-	goal: GoalPolicyRecordLike | null;
-	tasks: GoalTask[];
-	maxSubtaskDepth?: number;
-}): PolicyValidation {
-	if (!args.goal) return { ok: false, message: "No goal is set." };
-	if (args.tasks.length > 50) return { ok: false, message: "Task list cannot exceed 50 tasks." };
-	const ids = new Set<string>();
-	for (const t of args.tasks) {
-		if (!t.id.trim()) return { ok: false, message: "All tasks must have a non-empty id." };
-		if (!t.title.trim()) return { ok: false, message: `Task "${t.id}" must have a non-empty title.` };
-		if (ids.has(t.id)) return { ok: false, message: `Duplicate task id: "${t.id}".` };
-		ids.add(t.id);
-		// Recursively check subtask ids against the same global set
-		if (t.subtasks && t.subtasks.length > 0) {
-			const childErr = checkDuplicateTaskIds(t.subtasks, ids);
-			if (childErr) return { ok: false, message: childErr };
-		}
-	}
-	// Check subtask depth limit
-	const maxDepth = args.maxSubtaskDepth ?? 1;
-	const depthViolation = findSubtaskDepthViolation(args.tasks, maxDepth);
-	if (depthViolation) return { ok: false, message: depthViolation };
-	return { ok: true };
 }
 
 /**
@@ -273,6 +192,11 @@ export function skipAllSubtasks(task: GoalTask, now: string, reason: string): Go
 	};
 }
 
+/** The report without its closing verdict marker, which is for the parser and not for people. */
+export function auditorReportText(output: string): string {
+	return output.replace(/\s*<(?:dis)?approved\/>\s*$/, "");
+}
+
 export function buildCompletionReport(args: { detailedSummary: string; auditorReport?: string | null; auditSkippedReason?: string | null; taskSummary?: string | null }): string {
 	const auditSkipped = args.auditSkippedReason?.trim();
 	const auditorReport = args.auditorReport?.trim();
@@ -289,7 +213,7 @@ export function buildCompletionReport(args: { detailedSummary: string; auditorRe
 	return lines.join("\n");
 }
 
-export interface GoalCreatedReportArgs {
+interface GoalCreatedReportArgs {
 	objective: string;
 	detailedSummary?: string | null;
 	/**
@@ -350,16 +274,11 @@ export function sisyphusStepProgress(goal: { sisyphus: boolean; objective: strin
 	let current = 1;
 	const tasks = goal.taskList?.tasks;
 	if (tasks && tasks.length > 0) {
-		const completedTop = tasks.filter((t) => t.status === "complete").length;
+		const completedTop = tasks.filter((t) => t.status === "complete" || t.status === "skipped").length;
 		current = Math.min(total, completedTop + 1);
 	}
 	return { current, total };
 }
-
-export function shouldQueueContinuation(goal: Pick<GoalPolicyRecordLike, "status" | "autoContinue"> | null): boolean {
-	return !!goal && goal.status === "active" && goal.autoContinue;
-}
-
 
 export function shouldArmPostCompactReminder(goal: Pick<GoalPolicyRecordLike, "sisyphus" | "status"> | null): boolean {
 	return !!goal && isRunnableStatus(goal.status);

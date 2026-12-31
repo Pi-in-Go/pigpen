@@ -5,27 +5,24 @@
   "questions"
  ],
  "properties": {
-  "state": {
-   "anyOf": [
-    {
-     "type": "string"
-    },
-    {
-     "type": "null"
-    },
-    {
-     "type": "array",
-     "items": {}
-    },
-    {
-     "type": "object",
-     "patternProperties": {
-      "^.*$": {}
+   "state": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "array",
+      "items": {}
+     },
+     {
+      "type": "object",
+      "patternProperties": {
+       "^.*$": {}
+      }
      }
-    }
-   ],
-   "description": "What to judge: text, or an object whose fields the questions name."
-  },
+    ],
+    "description": "What to judge: text, or an object whose fields the questions name. Not null."
+   },
   "questions": {
    "type": "object",
    "patternProperties": {

@@ -1,25 +1,42 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { expect, test, vi } from "vitest";
-import { loadUnifiedConfig } from "#src/config/config-loader";
-import { registerPermissionSystemCommand } from "#src/config/config-modal";
+import { describe, expect, it, vi } from "vitest";
+import {
+  registerPermissionSystemCommand,
+  type SessionAutoApproveToggle,
+} from "#src/config/config-modal";
 import type { CommandConfigStore } from "#src/config/config-store";
 import {
   DEFAULT_EXTENSION_CONFIG,
-  normalizePermissionSystemConfig,
   type PermissionSystemExtensionConfig,
+  type RuntimeKnobValues,
 } from "#src/config/extension-config";
-import type { Rule, Ruleset } from "#src/policy/rule";
 
 vi.mock("@earendil-works/pi-coding-agent", () => ({
   getSettingsListTheme: () => ({}),
 }));
 
+interface RecordedSettingsList {
+  items: { id: string; currentValue: string }[];
+  onChange: (id: string, newValue: string) => void;
+  updates: [string, string][];
+}
+
+const settingsLists = vi.hoisted((): RecordedSettingsList[] => []);
+
 vi.mock("@earendil-works/pi-tui", () => ({
   SettingsList: class {
+    readonly updates: [string, string][] = [];
+    constructor(
+      readonly items: { id: string; currentValue: string }[],
+      _maxVisible: number,
+      _theme: unknown,
+      readonly onChange: (id: string, newValue: string) => void,
+    ) {
+      settingsLists.push(this);
+    }
     handleInput(): void {}
-    updateValue(): void {}
+    updateValue(id: string, newValue: string): void {
+      this.updates.push([id, newValue]);
+    }
     render(): string[] {
       return [];
     }
@@ -40,6 +57,14 @@ type CommandContextStub = {
   };
 };
 
+interface CommandDefinition {
+  description: string;
+  getArgumentCompletions?: (
+    argumentPrefix: string,
+  ) => Array<{ value: string; label: string; description?: string }> | null;
+  handler: (args: string, ctx: CommandContextStub) => Promise<void>;
+}
+
 function createCommandContext(hasUI: boolean): {
   ctx: CommandContextStub;
   notifications: Notification[];
@@ -56,10 +81,11 @@ function createCommandContext(hasUI: boolean): {
           notifications.push({ message, level });
         },
         async custom<T>(
-          _renderer: (...args: unknown[]) => unknown,
+          renderer: (...args: unknown[]) => unknown,
           _options?: unknown,
         ): Promise<T> {
           customCalls += 1;
+          renderer(undefined, undefined, undefined, () => {});
           return undefined as T;
         },
       },
@@ -73,249 +99,348 @@ function lastNotification(notifications: Notification[]): Notification {
   return notifications[notifications.length - 1];
 }
 
-test("permission-system command completions expose top-level config actions", () => {
-  const baseDir = mkdtempSync(
-    join(tmpdir(), "pi-permission-system-command-completions-"),
-  );
-  const configPath = join(baseDir, "config.json");
-  let config: PermissionSystemExtensionConfig = { ...DEFAULT_EXTENSION_CONFIG };
+/**
+ * A store that keeps the knobs it is told to save, or, with `saves: false`,
+ * one whose every save is refused: it reports `false` and changes nothing.
+ */
+function makeConfigStore(
+  initial: PermissionSystemExtensionConfig,
+  { saves = true }: { saves?: boolean } = {},
+) {
+  let config = { ...initial };
+  const save = vi.fn((knobs: Partial<RuntimeKnobValues>): boolean => {
+    if (saves) config = { ...config, ...knobs };
+    return saves;
+  });
+  const store: CommandConfigStore = { current: () => config, save };
+  return { store, save };
+}
 
-  try {
-    const configStore: CommandConfigStore = {
-      current: () => config,
-      save: (next) => {
-        config = next;
-      },
-    };
-    const controller = {
-      config: configStore,
-      configPath,
-      getActiveAgentConfigRules: () => [] as Ruleset,
-    };
-
-    let definition: {
-      description: string;
-      getArgumentCompletions?: (
-        argumentPrefix: string,
-      ) => Array<{ value: string; label: string; description?: string }> | null;
-      handler: (args: string, ctx: CommandContextStub) => Promise<void>;
-    } | null = null;
-
-    registerPermissionSystemCommand(
-      {
-        registerCommand(_name: string, nextDefinition: typeof definition) {
-          definition = nextDefinition;
-        },
-      } as never,
-      controller,
-    );
-
-    expect(definition!.getArgumentCompletions).toBeTypeOf("function");
-
-    const topLevel = definition!.getArgumentCompletions?.("");
-    expect(Array.isArray(topLevel)).toBeTruthy();
-    expect(topLevel?.some((item) => item.value === "show")).toBeTruthy();
-    expect(topLevel?.some((item) => item.value === "reset")).toBeTruthy();
-
-    const filtered = definition!.getArgumentCompletions?.("pa");
-    expect(filtered?.map((item) => item.value)).toEqual(["path"]);
-    expect(definition!.getArgumentCompletions?.("path extra")).toBe(null);
-    expect(definition!.getArgumentCompletions?.("zzz")).toBe(null);
-  } finally {
-    rmSync(baseDir, { recursive: true, force: true });
-  }
-});
-
-test("permission-system command handlers manage config summary, persistence, and modal routing", async () => {
-  const baseDir = mkdtempSync(join(tmpdir(), "pi-permission-system-command-"));
-  const configPath = join(baseDir, "config.json");
-  let config: PermissionSystemExtensionConfig = {
-    debugLog: true,
-    permissionReviewLog: false,
-    yoloMode: true,
-    doublePressToConfirm: true,
+/** A session auto-approve toggle that remembers what it was told. */
+function makeAutoApprove(initial = false) {
+  let active = initial;
+  return {
+    isActive: () => active,
+    describe: () => (active ? "own (command), forwarded (command)" : "off"),
+    setAll: vi.fn((on: boolean): void => {
+      active = on;
+    }),
   };
+}
 
-  try {
-    writeFileSync(
-      configPath,
-      `${JSON.stringify(normalizePermissionSystemConfig(config), null, 2)}\n`,
-      "utf-8",
-    );
-
-    const configStore: CommandConfigStore = {
-      current: () => config,
-      save: (next) => {
-        const currentConfig = normalizePermissionSystemConfig(
-          loadUnifiedConfig(configPath).config,
-        );
-        const normalized = normalizePermissionSystemConfig(next);
-        writeFileSync(
-          configPath,
-          `${JSON.stringify(normalized, null, 2)}\n`,
-          "utf-8",
-        );
-        config = normalizePermissionSystemConfig(
-          loadUnifiedConfig(configPath).config,
-        );
-        expect(config).not.toEqual(currentConfig);
-      },
-    };
-    const controller = {
-      config: configStore,
-      configPath,
-      getActiveAgentConfigRules: () => [] as Ruleset,
-    };
-
-    let registeredName = "";
-    let definition: {
-      description: string;
-      getArgumentCompletions?: (
-        argumentPrefix: string,
-      ) => Array<{ value: string; label: string; description?: string }> | null;
-      handler: (args: string, ctx: CommandContextStub) => Promise<void>;
-    } | null = null;
-
-    registerPermissionSystemCommand(
-      {
-        registerCommand(name: string, nextDefinition: typeof definition) {
-          registeredName = name;
-          definition = nextDefinition;
-        },
-      } as never,
-      controller,
-    );
-
-    expect(registeredName).toBe("permission-system");
-    expect(definition!.description).toContain("Configure pi-permission-system");
-
-    const infoCtx = createCommandContext(true);
-    await definition!.handler("show", infoCtx.ctx);
-    expect(lastNotification(infoCtx.notifications).message).toContain(
-      "yoloMode=on",
-    );
-    expect(lastNotification(infoCtx.notifications).message).toContain(
-      "debugLog=on",
-    );
-
-    await definition!.handler("path", infoCtx.ctx);
-    expect(lastNotification(infoCtx.notifications).message).toBe(
-      `permission-system config: ${configPath}`,
-    );
-
-    await definition!.handler("help", infoCtx.ctx);
-    expect(lastNotification(infoCtx.notifications).message).toContain(
-      "Usage: /permission-system",
-    );
-
-    await definition!.handler("reset", infoCtx.ctx);
-    expect(config).toEqual(DEFAULT_EXTENSION_CONFIG);
-    expect(lastNotification(infoCtx.notifications).message).toBe(
-      "Permission system settings reset to defaults.",
-    );
-
-    const persisted = JSON.parse(readFileSync(configPath, "utf8")) as Record<
-      string,
-      unknown
-    >;
-    expect(persisted).toEqual(DEFAULT_EXTENSION_CONFIG);
-
-    await definition!.handler("unknown", infoCtx.ctx);
-    expect(lastNotification(infoCtx.notifications).level).toBe("warning");
-    expect(lastNotification(infoCtx.notifications).message).toContain(
-      "Usage: /permission-system",
-    );
-
-    const headlessCtx = createCommandContext(false);
-    await definition!.handler("", headlessCtx.ctx);
-    expect(lastNotification(headlessCtx.notifications).message).toBe(
-      "/permission-system requires interactive TUI mode.",
-    );
-
-    const modalCtx = createCommandContext(true);
-    await definition!.handler("", modalCtx.ctx);
-    expect(modalCtx.getCustomCalls()).toBe(1);
-  } finally {
-    rmSync(baseDir, { recursive: true, force: true });
-  }
-});
-
-test("show output includes rule origins when getComposedRules is provided", async () => {
-  const config = { ...DEFAULT_EXTENSION_CONFIG };
-  const composedRules: Rule[] = [
-    {
-      surface: "read",
-      pattern: "*",
-      action: "allow",
-      layer: "config",
-      origin: "global",
-    },
-    {
-      surface: "bash",
-      pattern: "rm *",
-      action: "deny",
-      layer: "config",
-      origin: "project",
-    },
-  ];
-
-  const controller = {
-    config: { current: () => config, save: () => {} } as CommandConfigStore,
-    configPath: "/fake/config.json",
-    getActiveAgentConfigRules: () => composedRules,
-  };
-
-  let definition: {
-    handler: (args: string, ctx: CommandContextStub) => Promise<void>;
-  } | null = null;
-
+/** Register the command against a recorder and return what was registered. */
+function captureCommand(options: {
+  store: CommandConfigStore;
+  configPath?: string;
+  localConfigPath?: string;
+  autoApprove?: SessionAutoApproveToggle;
+}): { name: string; definition: CommandDefinition } {
+  const registered: { name: string; definition: CommandDefinition }[] = [];
   registerPermissionSystemCommand(
     {
-      registerCommand(_name: string, nextDef: typeof definition) {
-        definition = nextDef;
+      registerCommand(name: string, definition: CommandDefinition) {
+        registered.push({ name, definition });
       },
-    } as never,
-    controller,
-  );
-
-  const ctx = createCommandContext(true);
-  await definition!.handler("show", ctx.ctx);
-  const msg = lastNotification(ctx.notifications).message;
-
-  expect(msg).toContain("global");
-  expect(msg).toContain("project");
-  expect(msg).toContain("read");
-  expect(msg).toContain("bash");
-});
-
-test("show output omits rule summary when getComposedRules is not provided", async () => {
-  const config = { ...DEFAULT_EXTENSION_CONFIG, yoloMode: true };
-
-  const controller = {
-    config: { current: () => config, save: () => {} } as CommandConfigStore,
-    configPath: "/fake/config.json",
-    getActiveAgentConfigRules: () => [] as Ruleset,
-  };
-
-  let definition: {
-    handler: (args: string, ctx: CommandContextStub) => Promise<void>;
-  } | null = null;
-
-  registerPermissionSystemCommand(
+    },
     {
-      registerCommand(_name: string, nextDef: typeof definition) {
-        definition = nextDef;
-      },
-    } as never,
-    controller,
+      config: options.store,
+      configPath: options.configPath ?? "/fake/config.json",
+      localConfigPath: options.localConfigPath ?? "/fake/config.local.json",
+      autoApprove: options.autoApprove ?? makeAutoApprove(),
+    },
   );
+  expect(registered).toHaveLength(1);
+  return registered[0];
+}
 
-  const ctx = createCommandContext(true);
-  await definition!.handler("show", ctx.ctx);
-  const msg = lastNotification(ctx.notifications).message;
+const USAGE =
+  "Usage: /permission-system:settings [show|path|reset|help] (or run /permission-system:settings with no arguments to open the settings modal)";
 
-  // Config knobs still present.
-  expect(msg).toContain("yoloMode=on");
-  // No rule annotation lines.
-  expect(msg).not.toContain("(global)");
+describe("/permission-system:settings command", () => {
+  it("registers in the package's namespace, its description leading with the syntax", () => {
+    const { store } = makeConfigStore(DEFAULT_EXTENSION_CONFIG);
+    const { name, definition } = captureCommand({ store });
+    expect(name).toBe("permission-system:settings");
+    expect(definition.description).toBe(
+      "[show|path|reset|help] — configure logging, the permission dialog, and this session's auto-approve",
+    );
+  });
+
+  describe("argument completions", () => {
+    it("expose the top-level config actions, filtered by prefix", () => {
+      const { store } = makeConfigStore(DEFAULT_EXTENSION_CONFIG);
+      const { definition } = captureCommand({ store });
+
+      expect(definition.getArgumentCompletions).toBeTypeOf("function");
+      const topLevel = definition.getArgumentCompletions?.("");
+      expect(topLevel?.map((item) => item.value)).toEqual([
+        "show",
+        "path",
+        "reset",
+        "help",
+      ]);
+      expect(
+        definition.getArgumentCompletions?.("pa")?.map((item) => item.value),
+      ).toEqual(["path"]);
+      expect(definition.getArgumentCompletions?.("path extra")).toBe(null);
+      expect(definition.getArgumentCompletions?.("zzz")).toBe(null);
+    });
+  });
+
+  describe("show", () => {
+    it("summarizes the runtime knobs and this session's auto-approve", async () => {
+      const { store } = makeConfigStore({
+        ...DEFAULT_EXTENSION_CONFIG,
+        debugLog: true,
+        permissionReviewLog: false,
+        doublePressToConfirm: false,
+      });
+      const { definition } = captureCommand({
+        store,
+        autoApprove: makeAutoApprove(true),
+      });
+      const { ctx, notifications } = createCommandContext(true);
+
+      await definition.handler("show", ctx);
+
+      expect(lastNotification(notifications)).toEqual({
+        message:
+          "permission-system: permissionReviewLog=off, debugLog=on, doublePressToConfirm=off, projectSaveSummary=on, autoApprove=own (command), forwarded (command)",
+        level: "info",
+      });
+    });
+  });
+
+  describe("path", () => {
+    it("names the global config file and the file settings are saved to", async () => {
+      const { store } = makeConfigStore(DEFAULT_EXTENSION_CONFIG);
+      const { definition } = captureCommand({
+        store,
+        configPath: "/agent/config.json",
+        localConfigPath: "/agent/config.local.json",
+      });
+      const { ctx, notifications } = createCommandContext(true);
+
+      await definition.handler("path", ctx);
+
+      expect(lastNotification(notifications)).toEqual({
+        message:
+          "permission-system config: /agent/config.json\nsettings saved to: /agent/config.local.json",
+        level: "info",
+      });
+    });
+  });
+
+  describe("help", () => {
+    it("shows the usage", async () => {
+      const { store } = makeConfigStore(DEFAULT_EXTENSION_CONFIG);
+      const { definition } = captureCommand({ store });
+      const { ctx, notifications } = createCommandContext(true);
+
+      await definition.handler("help", ctx);
+
+      expect(lastNotification(notifications)).toEqual({
+        message: USAGE,
+        level: "info",
+      });
+    });
+  });
+
+  describe("reset", () => {
+    it("saves the default knobs and says so", async () => {
+      const { store, save } = makeConfigStore({
+        ...DEFAULT_EXTENSION_CONFIG,
+        debugLog: true,
+        permissionReviewLog: false,
+        doublePressToConfirm: false,
+      });
+      const { definition } = captureCommand({ store });
+      const { ctx, notifications } = createCommandContext(true);
+
+      await definition.handler("reset", ctx);
+
+      expect(save).toHaveBeenCalledWith(DEFAULT_EXTENSION_CONFIG, ctx);
+      expect(store.current()).toEqual(DEFAULT_EXTENSION_CONFIG);
+      expect(lastNotification(notifications)).toEqual({
+        message: "Permission system settings reset to defaults.",
+        level: "info",
+      });
+    });
+
+    it("does not claim a reset the store did not save", async () => {
+      const { store, save } = makeConfigStore(
+        { ...DEFAULT_EXTENSION_CONFIG, debugLog: true },
+        { saves: false },
+      );
+      const { definition } = captureCommand({ store });
+      const { ctx, notifications } = createCommandContext(true);
+
+      await definition.handler("reset", ctx);
+
+      expect(save).toHaveBeenCalledWith(DEFAULT_EXTENSION_CONFIG, ctx);
+      expect(notifications).toEqual([]);
+    });
+  });
+
+  describe("an unknown argument", () => {
+    it("warns with the usage", async () => {
+      const { store } = makeConfigStore(DEFAULT_EXTENSION_CONFIG);
+      const { definition } = captureCommand({ store });
+      const { ctx, notifications } = createCommandContext(true);
+
+      await definition.handler("unknown", ctx);
+
+      expect(lastNotification(notifications)).toEqual({
+        message: USAGE,
+        level: "warning",
+      });
+    });
+  });
+
+  describe("no argument", () => {
+    it("refuses without an interactive UI", async () => {
+      const { store } = makeConfigStore(DEFAULT_EXTENSION_CONFIG);
+      const { definition } = captureCommand({ store });
+      const { ctx, notifications, getCustomCalls } =
+        createCommandContext(false);
+
+      await definition.handler("", ctx);
+
+      expect(lastNotification(notifications)).toEqual({
+        message: "/permission-system:settings requires interactive TUI mode.",
+        level: "warning",
+      });
+      expect(getCustomCalls()).toBe(0);
+    });
+
+    it("opens the settings modal", async () => {
+      const { store } = makeConfigStore(DEFAULT_EXTENSION_CONFIG);
+      const { definition } = captureCommand({ store });
+      const { ctx, getCustomCalls } = createCommandContext(true);
+
+      await definition.handler("", ctx);
+
+      expect(getCustomCalls()).toBe(1);
+    });
+  });
+
+  describe("the settings modal", () => {
+    async function openModal(
+      store: CommandConfigStore,
+      autoApprove: SessionAutoApproveToggle = makeAutoApprove(),
+    ): Promise<{
+      list: RecordedSettingsList;
+      ctx: CommandContextStub;
+    }> {
+      const { definition } = captureCommand({ store, autoApprove });
+      const { ctx } = createCommandContext(true);
+      settingsLists.length = 0;
+      await definition.handler("", ctx);
+      expect(settingsLists).toHaveLength(1);
+      return { list: settingsLists[0], ctx };
+    }
+
+    it("lists auto-approve, then the four knobs, with their current values", async () => {
+      const { store } = makeConfigStore({
+        ...DEFAULT_EXTENSION_CONFIG,
+        debugLog: true,
+      });
+      const { list } = await openModal(store, makeAutoApprove(true));
+
+      expect(
+        list.items.map(({ id, currentValue }) => [id, currentValue]),
+      ).toEqual([
+        ["autoApprove", "on"],
+        ["permissionReviewLog", "on"],
+        ["debugLog", "on"],
+        ["doublePressToConfirm", "on"],
+        ["projectSaveSummary", "on"],
+      ]);
+    });
+
+    it("turns this session's auto-approve on and off without writing the file", async () => {
+      const { store, save } = makeConfigStore(DEFAULT_EXTENSION_CONFIG);
+      const autoApprove = makeAutoApprove();
+      const { list, ctx } = await openModal(store, autoApprove);
+
+      list.onChange("autoApprove", "on");
+      list.onChange("autoApprove", "off");
+
+      expect(autoApprove.setAll.mock.calls).toEqual([
+        [true, ctx],
+        [false, ctx],
+      ]);
+      expect(save).not.toHaveBeenCalled();
+      expect(list.updates.slice(0, 5)).toEqual([
+        ["autoApprove", "on"],
+        ["permissionReviewLog", "on"],
+        ["debugLog", "off"],
+        ["doublePressToConfirm", "on"],
+        ["projectSaveSummary", "on"],
+      ]);
+    });
+
+    it("puts a toggle back when the store refuses the save", async () => {
+      const { store, save } = makeConfigStore(DEFAULT_EXTENSION_CONFIG, {
+        saves: false,
+      });
+      const { list } = await openModal(store);
+
+      list.onChange("debugLog", "on");
+
+      expect(save).toHaveBeenCalledTimes(1);
+      expect(list.updates).toEqual([
+        ["autoApprove", "off"],
+        ["permissionReviewLog", "on"],
+        ["debugLog", "off"],
+        ["doublePressToConfirm", "on"],
+        ["projectSaveSummary", "on"],
+      ]);
+    });
+
+    it("saves a toggled knob and re-syncs the list from the store", async () => {
+      const { store, save } = makeConfigStore(DEFAULT_EXTENSION_CONFIG);
+      const { list, ctx } = await openModal(store);
+
+      list.onChange("debugLog", "on");
+
+      expect(save).toHaveBeenCalledWith({ debugLog: true }, ctx);
+      expect(list.updates).toEqual([
+        ["autoApprove", "off"],
+        ["permissionReviewLog", "on"],
+        ["debugLog", "on"],
+        ["doublePressToConfirm", "on"],
+        ["projectSaveSummary", "on"],
+      ]);
+    });
+
+    it("saves none of the knobs it was not asked to change", async () => {
+      // The store's current config is merged: a trusted project may have set
+      // debugLog, and a toggle must not copy that into the global file.
+      const { store, save } = makeConfigStore({
+        ...DEFAULT_EXTENSION_CONFIG,
+        debugLog: true,
+      });
+      const { list, ctx } = await openModal(store);
+
+      list.onChange("doublePressToConfirm", "off");
+
+      expect(save).toHaveBeenCalledExactlyOnceWith(
+        { doublePressToConfirm: false },
+        ctx,
+      );
+    });
+
+    it("turns the project save summary off, saving only that knob", async () => {
+      const { store, save } = makeConfigStore(DEFAULT_EXTENSION_CONFIG);
+      const { list, ctx } = await openModal(store);
+
+      list.onChange("projectSaveSummary", "off");
+
+      expect(save).toHaveBeenCalledExactlyOnceWith(
+        { projectSaveSummary: false },
+        ctx,
+      );
+    });
+  });
 });

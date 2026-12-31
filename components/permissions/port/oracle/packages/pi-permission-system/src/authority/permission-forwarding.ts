@@ -5,7 +5,8 @@ import type {
   ApprovalGrant,
   SessionGrantWidth,
 } from "#src/session/approval-grant";
-import type { DecisionSource } from "./decision-source";
+import type { AskingBashUnit, SelfProtection } from "#src/types";
+import type { Decider } from "./decider";
 import type { PermissionDecisionState } from "./permission-dialog";
 import type { SubagentSessionRegistry } from "./subagent-registry";
 
@@ -111,6 +112,8 @@ export interface ForwardedSessionApproval {
  *
  * Strings only — an `AccessPath` never crosses onto the wire
  * (`docs/decisions/0002-path-values-string-boundary.md`).
+ *
+ * Constraint: see constraints.md, "The requesting node fixes the facts".
  */
 export interface ForwardedAccessFacts {
   /** Gate surface: `"path"`, `"external_directory"`, `"bash"`, a tool name, or a skill name. */
@@ -123,6 +126,43 @@ export interface ForwardedAccessFacts {
   matchValues: string[];
   /** `AccessPath.boundaryValue()` (canonical) for a path surface; `null` for a non-path surface. */
   boundaryValue: string | null;
+  /**
+   * The synthetic pattern of a floor that raised a bash ask on the child
+   * (`<indirection-bash-wrapper>`, `<opaque-bash-wrapper>`,
+   * `<unparsed-bash-subtree>`, `<unparseable-bash-command>`). Only the child's
+   * parse knows it, so the serving node clamps its own `allow` with it rather
+   * than recomputing it. Absent when no floor was raised.
+   */
+  floor?: string;
+  /**
+   * Every unit of a bash chain the child left asking, each with the floor its
+   * `allow` takes, the spellings the child matched it in, the config denies its
+   * session pattern avoided, and, for a wrapper, the commands it runs.
+   * `matchValues` names only the chain's winner, and the serving node's answer
+   * approves the whole tool call, so it judges each of these instead. Absent
+   * for a non-bash ask and for a bash ask raised without a chain (the empty
+   * parse), where `matchValues` is the whole command.
+   */
+  askingUnits?: AskingBashUnit[];
+  /**
+   * Set only by the bash external-directory gate, when every path it left
+   * uncovered names nothing on disk below the filesystem root, was located
+   * against a known working directory, and is not a proven write (ADR 0007 §8). The
+   * delegation envelope honors a link's `allow` on the `external_directory`
+   * family only when it is present; absence means unlicensed.
+   */
+  delegationLicense?: "nothing-on-disk";
+  /**
+   * Set only by the self-protection gate, naming what the ask protects (ADR
+   * 0016 §9): only a human may approve it. The delegation envelope caps a
+   * link's `allow` on it, the auto-approve terminal refuses it, and a serving
+   * node floors its own `allow` and session grants with it. Child-fixed:
+   * only the requesting node knows its own policy files. Absence is the
+   * permissive reading.
+   *
+   * Constraint: see constraints.md, "A self-protected ask stays marked".
+   */
+  selfProtection?: SelfProtection;
 }
 
 /**
@@ -144,6 +184,7 @@ export interface ForwardedAccessIntent extends ForwardedAccessFacts {
   };
 }
 
+/** Constraint: see constraints.md, "Forwarded fields are listed by name". */
 export type ForwardedPermissionRequest = {
   id: string;
   createdAt: number;
@@ -151,9 +192,9 @@ export type ForwardedPermissionRequest = {
   targetSessionId: string;
   requesterAgentName: string;
   /**
-   * The child's complete prompt payload (ADR 0011 §2), so the serving node
-   * renders the child's own facts under the *parent's* budget rather than
-   * relaying a sentence the child assembled under its own configuration.
+   * Constraint: the wire carries the child's complete prompt payload (ADR 0011
+   * §2), never a sentence the child assembled under its own configuration, so
+   * the serving node renders the child's own facts under the *parent's* budget.
    *
    * Optional for version-skew tolerance: an older child omits it, and the
    * serving node renders from the display fields it does carry (ADR 0011 §9).
@@ -200,7 +241,7 @@ export type ForwardedPermissionResponse = {
    * requester records the hop with a `null` inner decision rather than
    * rejecting the answer.
    */
-  decidedBy?: DecisionSource;
+  decidedBy?: Decider;
   /**
    * How wide a session grant the responder's human chose (#813).
    *
@@ -211,6 +252,16 @@ export type ForwardedPermissionResponse = {
    * both landing on `"proven"`, the least-privilege width.
    */
   sessionGrantWidth?: SessionGrantWidth;
+  /**
+   * The grants a subagent-scoped answer covers when a link at the responding
+   * session narrowed the ask, so the child records what its human was shown
+   * rather than its own suggestion for the whole ask.
+   *
+   * Absent when nothing was narrowed. An older requester's allowlist rebuild
+   * drops it and records its own, wider suggestion: the accepted skew residual
+   * (ADR 0007 §9).
+   */
+  narrowedGrants?: readonly ApprovalGrant[];
 };
 
 export type PermissionForwardingLocation = {
@@ -243,9 +294,18 @@ export function normalizePermissionForwardingSessionId(
  * `sessions/<id>/` and the serving-heartbeat records beside it — and a second
  * encoding would be a silent way for the two to disagree about which file
  * belongs to which session.
+ *
+ * Constraint: see constraints.md, "Session-keyed paths share one encoding".
+ *
+ * `encodeURIComponent` encodes every separator but leaves dots alone, so an id
+ * made of dots alone (`.`, `..`) would name a relative segment and resolve
+ * outside `sessions/`. Constraint: such an id has each dot escaped. No Pi
+ * session id is all dots, so every real id encodes as before. Injective, since
+ * `encodeURIComponent` never emits `%2E` and encodes a literal `%` as `%25`.
  */
 export function encodeSessionIdForPath(sessionId: string): string {
-  return encodeURIComponent(sessionId);
+  const encoded = encodeURIComponent(sessionId);
+  return /^\.+$/.test(encoded) ? encoded.replaceAll(".", "%2E") : encoded;
 }
 
 export function createPermissionForwardingLocation(
@@ -288,6 +348,8 @@ export function createPermissionForwardingLocation(
  * requester may consult the serving-session registry to decide whether anyone
  * is draining its inbox. `"env"` means the target lives in another process,
  * where that signal is unavailable.
+ *
+ * Constraint: see constraints.md, "A forwarding target names the channel that judges it".
  */
 export type PermissionForwardingTargetSource = "registry" | "env";
 
@@ -300,9 +362,9 @@ export interface PermissionForwardingTarget {
 /**
  * The session this node relays its asks to, or `null` when it has none.
  *
- * Answers only "which *other* session", never "myself": a node that owns its
- * forwarding location has nothing to resolve, and a request filed into one's
- * own inbox is drained by no watcher.
+ * Constraint: this answers only "which *other* session", never "myself". A node
+ * that owns its forwarding location has nothing to resolve, and a request filed
+ * into one's own inbox is drained by no watcher.
  */
 export function resolvePermissionForwardingTarget(options: {
   isSubagent: boolean;

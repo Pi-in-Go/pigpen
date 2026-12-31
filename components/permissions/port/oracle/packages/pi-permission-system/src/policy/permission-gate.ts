@@ -1,30 +1,41 @@
-import type { DecisionSource } from "#src/authority/decision-source";
+import type { Decider } from "#src/authority/decider";
 import type { PermissionPromptDecision } from "#src/authority/permission-dialog";
-import type { SessionGrantWidth } from "#src/session/approval-grant";
+import type {
+  ApprovalGrant,
+  SessionGrantWidth,
+} from "#src/session/approval-grant";
 
 /**
  * Result of applying the permission gate.
  *
- * Both arms name what decided. The gate is the one place that knows whether
- * recorded authority answered or an escalation did, so it reports the decider
- * rather than leaving the caller to reconstruct it from a captured decision
- * (#772).
+ * Constraint: both arms name what decided. The gate is the one place that knows
+ * whether recorded authority answered or an escalation did, so it reports the
+ * decider rather than leaving the caller to reconstruct it from a captured
+ * decision (#772).
  */
 export type PermissionGateResult =
   | {
       action: "allow";
-      decidedBy: DecisionSource;
+      decidedBy: Decider;
       /**
        * Set when the human granted the ask for the whole session, carrying the
        * width to record it at.
        *
-       * One field rather than a `forSession` flag beside a width: the width is
-       * meaningless without the grant, and two optional fields could represent
-       * a width for a grant that never happened.
+       * Constraint: one field rather than a `forSession` flag beside a width.
+       * The width is meaningless without the grant, and two optional fields
+       * could represent a width for a grant that never happened.
+       *
+       * `grants` is present when an authorizer link narrowed the ask, naming
+       * what the narrowed answer covers in place of the caller's suggestion.
+       * Constraint: kept as given even when empty, since an absent `grants`
+       * means the caller's own, wider suggestion.
        */
-      sessionGrant?: { width: SessionGrantWidth };
+      sessionGrant?: {
+        width: SessionGrantWidth;
+        grants?: readonly ApprovalGrant[];
+      };
     }
-  | { action: "block"; decidedBy: DecisionSource; reason: string };
+  | { action: "block"; decidedBy: Decider; reason: string };
 
 /** Everything the gate needs — no direct dependency on ExtensionContext. */
 export interface PermissionGateParams {
@@ -42,11 +53,11 @@ export interface PermissionGateParams {
    * Whether this ask has a session-approval suggestion to record when the user
    * selects "for this session".
    *
-   * A boolean rather than the suggestion itself: the gate decides only whether
-   * a whole-session grant happened, and the caller records the suggestion it
-   * already holds. Handing the gate the value would ask it to name a single
-   * representative `(surface, pattern)`, which a multi-pattern approval has no
-   * way to choose (#810).
+   * Constraint: a boolean rather than the suggestion itself. The gate decides
+   * only whether a whole-session grant happened, and the caller records the
+   * suggestion it already holds. Handing the gate the value would ask it to
+   * name a single representative `(surface, pattern)`, which a multi-pattern
+   * approval has no way to choose (#810).
    */
   canGrantForSession: boolean;
 
@@ -64,7 +75,7 @@ export interface PermissionGateParams {
    * what every resolution of this gate shares, and the decider is by
    * definition not shared (#726).
    */
-  decidedByRule: DecisionSource;
+  decidedByRule: Decider;
 
   /** Message strings/factories for each outcome. */
   messages: {
@@ -73,9 +84,9 @@ export interface PermissionGateParams {
     /**
      * What the agent is told when an escalation refused it.
      *
-     * One factory rather than one per outcome: which sentence a refusal earns
-     * follows from the decision's own decider, and that dispatch belongs with
-     * the renderers rather than here (#772).
+     * Constraint: one factory rather than one per outcome. Which sentence a
+     * refusal earns follows from the decision's own decider, and that dispatch
+     * belongs with the renderers rather than here (#772).
      */
     refusedReason: (decision: PermissionPromptDecision) => string;
   };
@@ -85,6 +96,11 @@ export interface PermissionGateParams {
  * Apply the deny/ask/allow permission gate.
  *
  * This is a pure decision function: all IO is injected via callbacks.
+ *
+ * Constraint: see constraints.md, "An absent grant list means the gate's
+ * suggestion".
+ * Constraint: see constraints.md, "An absent grant width means the proven
+ * direction".
  */
 export async function applyPermissionGate(
   params: PermissionGateParams,
@@ -123,8 +139,13 @@ export async function applyPermissionGate(
       return {
         action: "allow",
         decidedBy,
-        // Absent means the width every producer chose before #813.
-        sessionGrant: { width: decision.sessionGrantWidth ?? "proven" },
+        sessionGrant: {
+          // Absent means the width every producer chose before #813.
+          width: decision.sessionGrantWidth ?? "proven",
+          ...(decision.narrowedGrants === undefined
+            ? {}
+            : { grants: decision.narrowedGrants }),
+        },
       };
     }
     return { action: "allow", decidedBy };

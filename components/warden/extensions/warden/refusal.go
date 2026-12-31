@@ -6,7 +6,7 @@ import (
 )
 
 // originalSpec is the unmodified TypeScript extension this port is held against (port/oracle/package.json).
-const originalSpec = "npm:pi-warden@0.80.0"
+const originalSpec = "npm:pi-warden@2.23.1"
 
 // refusal is the one message for every upstream feature this port does not carry yet.
 func refusal(feature string) string {
@@ -15,7 +15,8 @@ func refusal(feature string) string {
 
 // unportedAction maps the first words of /warden args to the upstream action that is not ported, or "".
 // Upstream's list: status, rules, report, enable, disable, mode, config, test, trace, init, audit, index, prefs,
-// loops, recommend, unmute, bench (extension.ts), plus the two-word rules check, audit, calibrate and tune.
+// loops, recommend, bench (extension.ts), plus the two-word rules check, audit, calibrate and tune. `/warden unmute`
+// was removed upstream in 2.0 and answers as an unknown subcommand.
 func unportedAction(sub string, rest []string) string {
 	switch sub {
 	case "rules":
@@ -26,7 +27,7 @@ func unportedAction(sub string, rest []string) string {
 			}
 		}
 		return "/warden rules"
-	case "report", "config", "init", "audit", "index", "prefs", "loops", "recommend", "unmute", "bench":
+	case "report", "config", "init", "audit", "index", "prefs", "loops", "recommend", "bench":
 		return "/warden " + sub
 	}
 	return ""

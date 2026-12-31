@@ -90,6 +90,12 @@ describe("servingHeartbeatPath", () => {
       join(forwardingDir, "serving", "a%2F..%2Fb.json"),
     );
   });
+
+  it("shares the sessions tree's escape for a dot-only session id", () => {
+    expect(servingHeartbeatPath(forwardingDir, "..")).toBe(
+      join(forwardingDir, "serving", "%2E%2E.json"),
+    );
+  });
 });
 
 describe("ServingHeartbeatStore.markServing", () => {
@@ -141,15 +147,15 @@ describe("ServingHeartbeatStore.markServing", () => {
     expect(readRecord("sess-1").updatedAt).toBe(clock - 1);
   });
 
-  it("republishes at the next refresh boundary when the record was removed underneath it", () => {
-    // The gap is bounded by the refresh window, which is shorter than the
-    // grace a forwarding child waits out — so a pruned or externally deleted
-    // record cannot make a live session look unserved for long enough to
-    // abandon a request.
+  it("republishes at the next tick when the record was removed underneath it", () => {
+    // The gap is one poll tick, well inside the grace a forwarding child waits
+    // out — so a pruned or externally deleted record cannot make a live
+    // session look unserved for long enough to abandon a request, however long
+    // the refresh window is.
     const { store } = makeStore();
     store.markServing("sess-1");
     rmSync(servingHeartbeatPath(forwardingDir, "sess-1"));
-    clock += SERVING_HEARTBEAT_REFRESH_MS;
+    clock += PERMISSION_FORWARDING_POLL_INTERVAL_MS;
     store.markServing("sess-1");
     expect(readRecord("sess-1").updatedAt).toBe(clock);
   });
@@ -299,6 +305,34 @@ describe("ServingHeartbeatStore.read", () => {
     store.read("sess-1");
     store.read("sess-1");
     expect(logger.review).not.toHaveBeenCalled();
+  });
+});
+
+describe("ServingHeartbeatStore cadence", () => {
+  it("writes an idle session's record every 30 seconds, not every tick", () => {
+    const { store } = makeStore();
+    const start = clock;
+    const writes = new Set<number>();
+    for (let at = start; at <= start + 60_000; at += 250) {
+      clock = at;
+      store.markServing("sess-1");
+      writes.add(readRecord("sess-1").updatedAt);
+    }
+    expect([...writes]).toEqual([start, start + 30_000, start + 60_000]);
+  });
+
+  it("still reads a record a minute old as alive", () => {
+    publishRecord("sess-1");
+    clock += 60_000;
+    const { store } = makeStore({ isProcessAlive: onlyOwnPidAlive });
+    expect(store.read("sess-1")).toBe("alive");
+  });
+
+  it("reads a record a minute and a half old as stale", () => {
+    publishRecord("sess-1");
+    clock += 90_000;
+    const { store } = makeStore({ isProcessAlive: onlyOwnPidAlive });
+    expect(store.read("sess-1")).toBe("stale");
   });
 });
 

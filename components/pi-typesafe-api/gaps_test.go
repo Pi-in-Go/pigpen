@@ -64,14 +64,24 @@ func TestOnlyHTTPRejectionsDegradeTheKey(t *testing.T) {
 	// A 401 status on a non-HTTP failure code is not a rejection.
 	RecordAuthFailure(&IntegrationError{Code: CodeResponse, Message: "odd", Status: 401}, time.Now())
 	if !mustAuth(t, nil).Usable {
-		t.Fatal("only an HTTP 401 or 403 rejects the key")
+		t.Fatal("only an HTTP 401 rejects the key")
 	}
+	// A 403 refuses one request and never vetoes the key.
 	RecordAuthFailure(&IntegrationError{Code: CodeHTTP, Message: "forbidden", Status: 403}, time.Now())
-	if mustAuth(t, nil).Usable {
-		t.Fatal("a 403 rejects the key")
+	if !mustAuth(t, nil).Usable {
+		t.Fatal("a 403 must not reject the key")
 	}
 	RecordAuthFailure(&IntegrationError{Code: CodeHTTP, Message: "gone", Status: 404}, time.Now())
 	if !mustAuth(t, nil).Usable {
 		t.Fatal("a 404 does not")
+	}
+	// A fresh 401 vetoes the key; after the rejection window it expires.
+	RecordAuthFailure(&IntegrationError{Code: CodeHTTP, Message: "unauthorized", Status: 401}, time.Now().Add(-time.Minute))
+	if mustAuth(t, nil).Usable {
+		t.Fatal("a fresh 401 rejects the key")
+	}
+	RecordAuthFailure(&IntegrationError{Code: CodeHTTP, Message: "unauthorized", Status: 401}, time.Now().Add(-AuthRejectionTTL-time.Minute))
+	if !mustAuth(t, nil).Usable {
+		t.Fatal("an expired 401 no longer rejects the key")
 	}
 }

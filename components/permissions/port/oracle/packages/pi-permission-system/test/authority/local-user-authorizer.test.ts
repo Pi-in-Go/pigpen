@@ -1,9 +1,22 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AskDialogQueue } from "#src/authority/ask-dialog-queue";
 import { LocalUserAuthorizer } from "#src/authority/local-user-authorizer";
-import type { PermissionPromptDecision } from "#src/authority/permission-dialog";
-import type { requestPermissionDecision } from "#src/authority/permission-prompt-component";
+import type {
+  PermissionPromptDecision,
+  PromptChoice,
+  RequestPermissionOptions,
+} from "#src/authority/permission-dialog";
+import {
+  type confirmRuleSave,
+  requestPermissionDecision,
+} from "#src/authority/permission-prompt-component";
 import type { PromptPermissionDetails } from "#src/authority/permission-prompter";
+import type {
+  RuleSave,
+  RuleSaveOutcome,
+  RuleSavePreview,
+  SaveScope,
+} from "#src/config/rule-saver";
 import type { NotificationSession } from "#src/presentation/prompt-notification";
 import { DECIDED_BY_HUMAN } from "#test/helpers/decision-fixtures";
 import {
@@ -35,8 +48,36 @@ function makePromptUi() {
     select: vi.fn(),
     input: vi.fn(),
     custom: vi.fn(),
+    notify: vi.fn<(message: string, type?: string) => void>(),
     getToolsExpanded: vi.fn(() => false),
     setToolsExpanded: vi.fn(),
+  };
+}
+
+const SAVED_FILE = "/agent/extensions/pi-permission-system/config.local.json";
+const SHARED_FILE = "/agent/extensions/pi-permission-system/config.json";
+
+/**
+ * A `RuleSaving` double: both destinations, a preview of new rules, and a
+ * save that lands. Unannotated so each method keeps its `vi.fn()` access.
+ */
+function makeRules() {
+  return {
+    destinations: vi.fn((): readonly SaveScope[] => ["project", "global"]),
+    preview: vi.fn(
+      (save: RuleSave): RuleSavePreview => ({
+        kind: "ready",
+        file: SAVED_FILE,
+        rules: save.rules.map((rule) => ({ ...rule, action: save.action })),
+      }),
+    ),
+    save: vi.fn(
+      (_save: RuleSave, _requestId: string): RuleSaveOutcome => ({
+        kind: "written",
+        file: SAVED_FILE,
+        sharedFile: SHARED_FILE,
+      }),
+    ),
   };
 }
 
@@ -51,6 +92,33 @@ function makeEvents(onEmit?: () => void) {
       onEmit?.();
     }),
     on: vi.fn().mockReturnValue(() => undefined),
+  };
+}
+
+/**
+ * The session-label options the dialog was handed: the label, the width row,
+ * and the forwarded scope, each present only when set.
+ *
+ * A projection rather than the whole options object, so a test about labels
+ * pins labels and not every other option a local ask carries.
+ */
+function labelOptionsOf(
+  decisionFn: typeof requestPermissionDecision,
+): Pick<
+  RequestPermissionOptions,
+  "sessionLabel" | "sessionWidth" | "sessionScope"
+> {
+  const options = vi.mocked(decisionFn).mock.calls[0]?.[3];
+  return {
+    ...(options?.sessionLabel === undefined
+      ? {}
+      : { sessionLabel: options.sessionLabel }),
+    ...(options?.sessionWidth === undefined
+      ? {}
+      : { sessionWidth: options.sessionWidth }),
+    ...(options?.sessionScope === undefined
+      ? {}
+      : { sessionScope: options.sessionScope }),
   };
 }
 
@@ -87,6 +155,8 @@ function makeDeps(
       state: "approved",
       decidedBy: DECIDED_BY_HUMAN,
     });
+  const rules = makeRules();
+  const confirmFn = vi.fn<typeof confirmRuleSave>().mockResolvedValue(true);
   return {
     deps: {
       ui,
@@ -95,13 +165,17 @@ function makeDeps(
       dialogs,
       getPromptPreferences: () => makePromptPreferences(),
       requestPermissionDecision: decisionFn,
+      confirmRuleSave: confirmFn,
       describeSession,
+      rules,
     },
     describeSession,
     events,
     dialogs,
     ui,
     decisionFn,
+    rules,
+    confirmFn,
   };
 }
 
@@ -211,12 +285,9 @@ describe("LocalUserAuthorizer", () => {
       makeDetails({ sessionLabel: "Yes, for 'read' tool" }),
     );
 
-    expect(decisionFn).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.any(String),
-      expect.anything(),
-      { sessionLabel: "Yes, for 'read' tool" },
-    );
+    expect(labelOptionsOf(decisionFn)).toEqual({
+      sessionLabel: "Yes, for 'read' tool",
+    });
   });
 
   describe("session label for a path ask that proves no direction", () => {
@@ -235,12 +306,9 @@ describe("LocalUserAuthorizer", () => {
         }),
       );
 
-      expect(decisionFn).toHaveBeenCalledWith(
-        expect.anything(),
-        expect.any(String),
-        expect.anything(),
-        { sessionLabel: 'Yes, allow access to "/r/a/*" for this session' },
-      );
+      expect(labelOptionsOf(decisionFn)).toEqual({
+        sessionLabel: 'Yes, allow access to "/r/a/*" for this session',
+      });
     });
 
     it("names a bare path approval by its pattern", async () => {
@@ -253,12 +321,9 @@ describe("LocalUserAuthorizer", () => {
         }),
       );
 
-      expect(decisionFn).toHaveBeenCalledWith(
-        expect.anything(),
-        expect.any(String),
-        expect.anything(),
-        { sessionLabel: 'Yes, allow access to "/r/*" for this session' },
-      );
+      expect(labelOptionsOf(decisionFn)).toEqual({
+        sessionLabel: 'Yes, allow access to "/r/*" for this session',
+      });
     });
 
     it("keeps a gate-supplied label over the fallback", async () => {
@@ -272,12 +337,9 @@ describe("LocalUserAuthorizer", () => {
         }),
       );
 
-      expect(decisionFn).toHaveBeenCalledWith(
-        expect.anything(),
-        expect.any(String),
-        expect.anything(),
-        { sessionLabel: 'Yes, allow edit "/r/*" for this session' },
-      );
+      expect(labelOptionsOf(decisionFn)).toEqual({
+        sessionLabel: 'Yes, allow edit "/r/*" for this session',
+      });
     });
 
     it("adds no label for a grant on a non-path surface", async () => {
@@ -290,12 +352,7 @@ describe("LocalUserAuthorizer", () => {
         }),
       );
 
-      expect(decisionFn).toHaveBeenCalledWith(
-        expect.anything(),
-        expect.any(String),
-        expect.anything(),
-        undefined,
-      );
+      expect(labelOptionsOf(decisionFn)).toEqual({});
     });
   });
 
@@ -383,7 +440,7 @@ describe("LocalUserAuthorizer", () => {
       );
     });
 
-    it("offers a sessionScope when the forwarded ask carries a suggestion", async () => {
+    it("offers a sessionScope and the proposal when the forwarded ask carries a suggestion", async () => {
       const { deps, decisionFn } = makeDeps();
       const authorizer = new LocalUserAuthorizer(deps);
 
@@ -409,6 +466,7 @@ describe("LocalUserAuthorizer", () => {
             servingSessionLabel:
               'The whole session — allow bash "git *" for parent and all subagents',
           },
+          proposal: [{ surface: "bash", pattern: "git *" }],
         },
       );
     });
@@ -447,6 +505,36 @@ describe("LocalUserAuthorizer", () => {
       );
     });
 
+    it("names every pattern of a forwarded bash chain's grants in the scope label", async () => {
+      const { deps, decisionFn } = makeDeps();
+      const authorizer = new LocalUserAuthorizer(deps);
+
+      await authorizer.authorize(
+        makeDetails({
+          toolName: "bash",
+          command: "cd sub",
+          forwarding: {
+            requesterAgentName: "Explore",
+            requesterSessionId: "child-session",
+          },
+          sessionApproval: {
+            grants: [
+              { surface: "bash", pattern: "cd sub*" },
+              { surface: "bash", pattern: "npm test*" },
+            ],
+          },
+        }),
+      );
+
+      expect(labelOptionsOf(decisionFn)).toEqual({
+        sessionScope: {
+          subagentLabel: "This subagent ('Explore') only",
+          servingSessionLabel:
+            'The whole session — allow bash "cd sub*", "npm test*" for parent and all subagents',
+        },
+      });
+    });
+
     it("offers no sessionScope for a forwarded ask without a suggestion", async () => {
       const { deps, decisionFn } = makeDeps();
       const authorizer = new LocalUserAuthorizer(deps);
@@ -469,6 +557,442 @@ describe("LocalUserAuthorizer", () => {
     });
   });
 
+  describe("saving a rule", () => {
+    const GRANTS = [{ surface: "bash", pattern: "git push *" }];
+
+    function bashAsk(overrides: Partial<PromptPermissionDetails> = {}) {
+      return makeDetails({
+        toolName: "bash",
+        sessionApproval: { grants: GRANTS },
+        ...overrides,
+      });
+    }
+
+    /** A decision function answering each presentation in turn. */
+    function answering(...answers: PromptChoice[]) {
+      const fn = vi.fn<typeof requestPermissionDecision>();
+      for (const answer of answers) fn.mockResolvedValueOnce(answer);
+      return fn;
+    }
+
+    function saveChoice(
+      action: "allow" | "deny",
+      scope: SaveScope,
+    ): PromptChoice {
+      return {
+        save: { action, scope, grants: GRANTS },
+        decidedBy: DECIDED_BY_HUMAN,
+      };
+    }
+
+    describe("where a save may go", () => {
+      it("offers a local ask the destinations the saver allows now", async () => {
+        const { deps, decisionFn, rules } = makeDeps();
+        rules.destinations.mockReturnValue(["global"]);
+
+        await new LocalUserAuthorizer(deps).authorize(bashAsk());
+
+        expect(vi.mocked(decisionFn).mock.calls[0]?.[3]?.saveScopes).toEqual([
+          "global",
+        ]);
+      });
+
+      it("offers a forwarded ask nowhere", async () => {
+        const { deps, decisionFn, rules } = makeDeps();
+
+        await new LocalUserAuthorizer(deps).authorize(
+          bashAsk({
+            forwarding: {
+              requesterAgentName: "Explore",
+              requesterSessionId: "child-session",
+            },
+          }),
+        );
+
+        expect(
+          vi.mocked(decisionFn).mock.calls[0]?.[3]?.saveScopes,
+        ).toBeUndefined();
+        expect(rules.destinations).not.toHaveBeenCalled();
+      });
+
+      describe("a save choice on a forwarded ask", () => {
+        const forwarded = {
+          forwarding: {
+            requesterAgentName: "Explore",
+            requesterSessionId: "child-session",
+          },
+        };
+
+        it("is refused without writing, and the prompt is shown again with why", async () => {
+          const decisionFn = answering(saveChoice("allow", "global"), APPROVED);
+          const { deps, rules, confirmFn } = makeDeps({
+            requestPermissionDecision: decisionFn,
+          });
+
+          expect(
+            await new LocalUserAuthorizer(deps).authorize(bashAsk(forwarded)),
+          ).toEqual(APPROVED);
+
+          expect(rules.preview).not.toHaveBeenCalled();
+          expect(confirmFn).not.toHaveBeenCalled();
+          expect(rules.save).not.toHaveBeenCalled();
+          const options = decisionFn.mock.calls[1]?.[3];
+          expect(options?.banner).toBe(
+            "A subagent's request cannot be saved as a rule; nothing was saved.",
+          );
+          expect(options?.restriction).toBeUndefined();
+        });
+
+        it("leaves only the ways out that deny after a deny save", async () => {
+          const decisionFn = answering(saveChoice("deny", "global"), APPROVED);
+          const { deps } = makeDeps({ requestPermissionDecision: decisionFn });
+
+          await new LocalUserAuthorizer(deps).authorize(bashAsk(forwarded));
+
+          expect(decisionFn.mock.calls[1]?.[3]?.restriction).toBe("deny-only");
+        });
+      });
+    });
+
+    describe("a save that lands", () => {
+      it("approves an allow save once, writing the rule and telling the human where", async () => {
+        const { deps, rules, ui, confirmFn } = makeDeps({
+          requestPermissionDecision: answering(saveChoice("allow", "global")),
+        });
+
+        const decision = await new LocalUserAuthorizer(deps).authorize(
+          bashAsk(),
+        );
+
+        expect(decision).toEqual({
+          approved: true,
+          state: "approved",
+          decidedBy: DECIDED_BY_HUMAN,
+        });
+        expect(confirmFn).toHaveBeenCalledWith(
+          { mode: "tui", ui },
+          "Permission Required",
+          {
+            lines: [
+              "allow  bash  git push *",
+              "",
+              "Scope: everywhere (global)",
+              `File:  ${SAVED_FILE}`,
+            ],
+            file: SAVED_FILE,
+          },
+        );
+        expect(rules.save).toHaveBeenCalledWith(
+          { scope: "global", action: "allow", rules: GRANTS },
+          "req-123",
+        );
+        expect(ui.notify).toHaveBeenCalledWith(
+          `Saved allow bash "git push *" to ${SAVED_FILE}. To share it, move it into ${SHARED_FILE}, by hand or by asking the agent.`,
+          "info",
+        );
+      });
+
+      it("denies a deny save, after confirming the project summary too", async () => {
+        const { deps, rules, confirmFn } = makeDeps({
+          requestPermissionDecision: answering(saveChoice("deny", "project")),
+        });
+
+        const decision = await new LocalUserAuthorizer(deps).authorize(
+          bashAsk(),
+        );
+
+        expect(decision).toEqual({
+          approved: false,
+          state: "denied",
+          decidedBy: DECIDED_BY_HUMAN,
+        });
+        expect(confirmFn).toHaveBeenCalledTimes(1);
+        expect(rules.save).toHaveBeenCalledWith(
+          { scope: "project", action: "deny", rules: GRANTS },
+          "req-123",
+        );
+      });
+    });
+
+    describe("with the project save summary turned off", () => {
+      function withoutProjectSummary(
+        deps: ReturnType<typeof makeDeps>["deps"],
+      ) {
+        return {
+          ...deps,
+          getPromptPreferences: () =>
+            makePromptPreferences({ projectSaveSummary: false }),
+        };
+      }
+
+      it("saves a project rule without the summary", async () => {
+        const { deps, rules, confirmFn } = makeDeps({
+          requestPermissionDecision: answering(saveChoice("allow", "project")),
+        });
+
+        await new LocalUserAuthorizer(withoutProjectSummary(deps)).authorize(
+          bashAsk(),
+        );
+
+        expect(confirmFn).not.toHaveBeenCalled();
+        expect(rules.save).toHaveBeenCalledTimes(1);
+      });
+
+      it("still shows the summary for a global save", async () => {
+        const { deps, confirmFn } = makeDeps({
+          requestPermissionDecision: answering(saveChoice("allow", "global")),
+        });
+
+        await new LocalUserAuthorizer(withoutProjectSummary(deps)).authorize(
+          bashAsk(),
+        );
+
+        expect(confirmFn).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    describe("backing out of the summary", () => {
+      it("shows the prompt again with the save's patterns, writing nothing", async () => {
+        const edited = [{ surface: "bash", pattern: "git push origin *" }];
+        const decisionFn = answering(
+          {
+            save: { action: "allow", scope: "global", grants: edited },
+            decidedBy: DECIDED_BY_HUMAN,
+          },
+          APPROVED,
+        );
+        const { deps, rules, confirmFn } = makeDeps({
+          requestPermissionDecision: decisionFn,
+        });
+        confirmFn.mockResolvedValueOnce(false);
+
+        const decision = await new LocalUserAuthorizer(deps).authorize(
+          bashAsk(),
+        );
+
+        expect(decision).toEqual(APPROVED);
+        expect(rules.save).not.toHaveBeenCalled();
+        expect(decisionFn).toHaveBeenCalledTimes(2);
+        expect(decisionFn.mock.calls[1]?.[3]?.editedProposal).toEqual(edited);
+        expect(decisionFn.mock.calls[1]?.[3]?.proposal).toEqual(GRANTS);
+      });
+    });
+
+    describe("a save that does not land", () => {
+      it("shows the prompt again with why, when the preview is refused", async () => {
+        const decisionFn = answering(saveChoice("allow", "global"), APPROVED);
+        const { deps, rules, confirmFn } = makeDeps({
+          requestPermissionDecision: decisionFn,
+        });
+        rules.preview.mockReturnValueOnce({
+          kind: "refused",
+          file: SAVED_FILE,
+          issues: ["Unrecognized config key 'typoKey'.", "Second issue."],
+        });
+
+        expect(
+          await new LocalUserAuthorizer(deps).authorize(bashAsk()),
+        ).toEqual(APPROVED);
+
+        expect(confirmFn).not.toHaveBeenCalled();
+        expect(rules.save).not.toHaveBeenCalled();
+        const options = decisionFn.mock.calls[1]?.[3];
+        expect(options?.banner).toBe(
+          `Could not save to ${SAVED_FILE}: Unrecognized config key 'typoKey'.; Second issue.`,
+        );
+        expect(options?.restriction).toBeUndefined();
+        expect(options?.editedProposal).toEqual(GRANTS);
+      });
+
+      it.each(["refused", "failed", "restored"] as const)(
+        "shows the prompt again with why, when the write is %s",
+        async (kind) => {
+          const decisionFn = answering(saveChoice("allow", "global"), APPROVED);
+          const { deps, rules } = makeDeps({
+            requestPermissionDecision: decisionFn,
+          });
+          rules.save.mockReturnValueOnce({
+            kind,
+            file: SAVED_FILE,
+            message: "it went wrong",
+          });
+
+          await new LocalUserAuthorizer(deps).authorize(bashAsk());
+
+          expect(decisionFn.mock.calls[1]?.[3]?.banner).toBe(
+            `Could not save to ${SAVED_FILE}: it went wrong`,
+          );
+        },
+      );
+
+      it("offers only the ways out that deny after a failed deny save", async () => {
+        const decisionFn = answering(saveChoice("deny", "project"), APPROVED);
+        const { deps, rules } = makeDeps({
+          requestPermissionDecision: decisionFn,
+        });
+        rules.save.mockReturnValueOnce({
+          kind: "failed",
+          file: SAVED_FILE,
+          message: "EACCES",
+        });
+
+        await new LocalUserAuthorizer(deps).authorize(bashAsk());
+
+        expect(decisionFn.mock.calls[1]?.[3]?.restriction).toBe("deny-only");
+      });
+
+      it("keeps the prompt deny-only when the human backs out of a later summary", async () => {
+        const decisionFn = answering(
+          saveChoice("deny", "project"),
+          saveChoice("deny", "global"),
+          APPROVED,
+        );
+        const { deps, rules, confirmFn } = makeDeps({
+          requestPermissionDecision: decisionFn,
+        });
+        rules.save.mockReturnValueOnce({
+          kind: "failed",
+          file: SAVED_FILE,
+          message: "EACCES",
+        });
+        confirmFn.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+
+        await new LocalUserAuthorizer(deps).authorize(bashAsk());
+
+        expect(decisionFn.mock.calls[2]?.[3]?.restriction).toBe("deny-only");
+      });
+
+      it("announces the prompt once and rings the terminal once", async () => {
+        const decisionFn = answering(saveChoice("allow", "global"), APPROVED);
+        const { deps, rules, events } = makeDeps({
+          requestPermissionDecision: decisionFn,
+        });
+        const withBell = {
+          ...deps,
+          getPromptPreferences: () =>
+            makePromptPreferences({ promptNotifications: ["bell"] }),
+        };
+        rules.save.mockReturnValueOnce({
+          kind: "failed",
+          file: SAVED_FILE,
+          message: "EACCES",
+        });
+
+        await new LocalUserAuthorizer(withBell).authorize(bashAsk());
+
+        expect(events.emit).toHaveBeenCalledTimes(1);
+        expect(decisionFn.mock.calls[0]?.[0].promptNotifications).toEqual([
+          "bell",
+        ]);
+        expect(decisionFn.mock.calls[1]?.[0].promptNotifications).toEqual([]);
+      });
+
+      it("writes the rule when the human saves again from the prompt shown again", async () => {
+        const decisionFn = answering(
+          saveChoice("allow", "global"),
+          saveChoice("allow", "global"),
+        );
+        const { deps, rules } = makeDeps({
+          requestPermissionDecision: decisionFn,
+        });
+        rules.save.mockReturnValueOnce({
+          kind: "failed",
+          file: SAVED_FILE,
+          message: "EBUSY",
+        });
+
+        expect(
+          await new LocalUserAuthorizer(deps).authorize(bashAsk()),
+        ).toEqual({
+          approved: true,
+          state: "approved",
+          decidedBy: DECIDED_BY_HUMAN,
+        });
+        expect(rules.save).toHaveBeenCalledTimes(2);
+      });
+    });
+
+    describe("while the summary is open", () => {
+      it("writes nothing once the ask was released", async () => {
+        const dialogs = new AskDialogQueue();
+        const summary = Promise.withResolvers<boolean>();
+        const { deps, rules, confirmFn } = makeDeps({
+          dialogs,
+          requestPermissionDecision: answering(saveChoice("allow", "global")),
+        });
+        confirmFn.mockReturnValueOnce(summary.promise);
+
+        const decision = new LocalUserAuthorizer(deps).authorize(bashAsk());
+        await settleMicrotasks();
+        dialogs.releaseAll("the session ended");
+        summary.resolve(true);
+        await settleMicrotasks();
+
+        await expect(decision).resolves.toEqual({
+          approved: false,
+          state: "denied",
+          confirmationUnavailable: true,
+          denialReason: "the session ended",
+          decidedBy: { kind: "unavailable", reason: "the session ended" },
+        });
+        expect(rules.save).not.toHaveBeenCalled();
+      });
+
+      it("presents no other ask", async () => {
+        const dialogs = new AskDialogQueue();
+        const summary = Promise.withResolvers<boolean>();
+        const decisionFn = answering(saveChoice("allow", "global"), APPROVED);
+        const { deps, confirmFn } = makeDeps({
+          dialogs,
+          requestPermissionDecision: decisionFn,
+        });
+        confirmFn.mockReturnValueOnce(summary.promise);
+        const authorizer = new LocalUserAuthorizer(deps);
+
+        const first = authorizer.authorize(bashAsk());
+        await settleMicrotasks();
+        const second = authorizer.authorize(makeDetails());
+        await settleMicrotasks();
+
+        expect(decisionFn).toHaveBeenCalledTimes(1);
+        summary.resolve(true);
+        await first;
+        await second;
+        expect(decisionFn).toHaveBeenCalledTimes(2);
+      });
+    });
+  });
+
+  describe("editable proposal", () => {
+    it("offers a local ask's grants for editing", async () => {
+      const { deps, decisionFn } = makeDeps();
+      const grants = [
+        { surface: "bash", pattern: "cd sub*" },
+        { surface: "bash", pattern: "npm test*" },
+      ];
+
+      await new LocalUserAuthorizer(deps).authorize(
+        makeDetails({ toolName: "bash", sessionApproval: { grants } }),
+      );
+
+      expect(vi.mocked(decisionFn).mock.calls[0]?.[3]?.proposal).toEqual(
+        grants,
+      );
+    });
+
+    it("offers nothing to edit for an ask with no suggestion", async () => {
+      const { deps, decisionFn } = makeDeps();
+
+      await new LocalUserAuthorizer(deps).authorize(
+        makeDetails({ sessionApproval: { grants: [] } }),
+      );
+
+      expect(
+        vi.mocked(decisionFn).mock.calls[0]?.[3]?.proposal,
+      ).toBeUndefined();
+    });
+  });
+
   describe("both-directions session grant (#813)", () => {
     /** Assert the options a bash ask with these grants reaches the dialog with. */
     async function expectOptionsFor(
@@ -479,12 +1003,7 @@ describe("LocalUserAuthorizer", () => {
       await new LocalUserAuthorizer(deps).authorize(
         makeDetails({ toolName: "bash", sessionApproval: { grants } }),
       );
-      expect(decisionFn).toHaveBeenCalledWith(
-        expect.anything(),
-        expect.any(String),
-        expect.anything(),
-        expected,
-      );
+      expect(labelOptionsOf(decisionFn)).toEqual(expected ?? {});
     }
 
     it("offers the width option when every grant proves one direction", async () => {
@@ -543,6 +1062,95 @@ describe("LocalUserAuthorizer", () => {
     });
   });
 
+  describe("covered denies", () => {
+    /** Assert the options an ask with these details reaches the dialog with. */
+    async function expectOptionsFor(
+      overrides: Partial<PromptPermissionDetails>,
+      expected: unknown,
+    ) {
+      const { deps, decisionFn } = makeDeps();
+      await new LocalUserAuthorizer(deps).authorize(makeDetails(overrides));
+      expect(labelOptionsOf(decisionFn)).toEqual(expected ?? {});
+    }
+
+    it("names each width's own denies on a directional ask's two rows", async () => {
+      await expectOptionsFor(
+        {
+          sessionApproval: {
+            grants: [{ surface: "path_read", pattern: "/proj/src/*" }],
+          },
+          coveredDenies: {
+            proven: [],
+            family: ["src/secrets/*"],
+          },
+        },
+        {
+          sessionLabel: 'Yes, allow reads to "/proj/src/*" for this session',
+          sessionWidth: {
+            label:
+              'Yes, allow reads and writes to "/proj/src/*" for this session (config denies "src/secrets/*")',
+          },
+        },
+      );
+    });
+
+    it("names the proven denies on both rows when the proven row narrowed", async () => {
+      await expectOptionsFor(
+        {
+          sessionApproval: {
+            grants: [{ surface: "path_write", pattern: "/proj/src/a.ts" }],
+          },
+          coveredDenies: {
+            proven: ["/proj/src/secrets/*"],
+            family: ["/proj/src/secrets/*", "/proj/src/keys/*"],
+          },
+        },
+        {
+          sessionLabel:
+            'Yes, allow writes to "/proj/src/a.ts" for this session (config denies "/proj/src/secrets/*")',
+          sessionWidth: {
+            label:
+              'Yes, allow reads and writes to "/proj/src/a.ts" for this session (config denies "/proj/src/secrets/*", "/proj/src/keys/*")',
+          },
+        },
+      );
+    });
+
+    it("names the proven denies on an undirected path ask's label", async () => {
+      await expectOptionsFor(
+        {
+          sessionApproval: {
+            grants: [{ surface: "path", pattern: "/proj/src/a.ts" }],
+          },
+          coveredDenies: {
+            proven: ["/proj/src/secrets/*"],
+            family: ["/proj/src/secrets/*"],
+          },
+        },
+        {
+          sessionLabel:
+            'Yes, allow access to "/proj/src/a.ts" for this session (config denies "/proj/src/secrets/*")',
+        },
+      );
+    });
+
+    it("keeps a gate-supplied label verbatim", async () => {
+      await expectOptionsFor(
+        {
+          sessionLabel: 'Yes, allow write "/proj/src/a.ts" for this session',
+          sessionApproval: {
+            grants: [{ surface: "write", pattern: "/proj/src/a.ts" }],
+          },
+          coveredDenies: {
+            proven: ["/proj/src/secrets/*"],
+            family: ["/proj/src/secrets/*"],
+          },
+        },
+        { sessionLabel: 'Yes, allow write "/proj/src/a.ts" for this session' },
+      );
+    });
+  });
+
   it("returns the decision from requestPermissionDecision", async () => {
     const decision: PermissionPromptDecision = {
       approved: false,
@@ -588,6 +1196,66 @@ describe("LocalUserAuthorizer", () => {
       };
     }
 
+    describe("with an answer window", () => {
+      beforeEach(() => {
+        vi.useFakeTimers();
+      });
+
+      afterEach(() => {
+        vi.useRealTimers();
+      });
+
+      it("times each ask from when its own dialog is shown, not from when it queued", async () => {
+        const { deps } = makeDeps({ requestPermissionDecision });
+        // Pi's select resolves undefined when its signal dismisses it.
+        deps.ui.select.mockImplementation(
+          (
+            _title: string,
+            _options: string[],
+            opts?: { signal?: AbortSignal },
+          ) =>
+            new Promise<string | undefined>((resolve) => {
+              opts?.signal?.addEventListener(
+                "abort",
+                () => {
+                  resolve(undefined);
+                },
+                { once: true },
+              );
+            }),
+        );
+        const authorizer = new LocalUserAuthorizer({
+          ...deps,
+          mode: "rpc",
+          getPromptPreferences: () =>
+            makePromptPreferences({ promptTimeoutMs: 60_000 }),
+        });
+        const unanswered = {
+          approved: false,
+          state: "denied",
+          confirmationUnavailable: true,
+          decidedBy: { kind: "unanswered", timeoutMs: 60_000 },
+        };
+        let secondSettled = false;
+
+        const first = authorizer.authorize(makeDetails());
+        const second = authorizer.authorize(makeDetails());
+        void second.then(() => {
+          secondSettled = true;
+        });
+
+        await vi.advanceTimersByTimeAsync(60_000);
+        await expect(first).resolves.toStrictEqual(unanswered);
+        expect(deps.ui.select).toHaveBeenCalledTimes(2);
+
+        await vi.advanceTimersByTimeAsync(59_999);
+        expect(secondSettled).toBe(false);
+
+        await vi.advanceTimersByTimeAsync(1);
+        await expect(second).resolves.toStrictEqual(unanswered);
+      });
+    });
+
     it("does not present a second ask while the first dialog is open", async () => {
       const asks = makeOverlappingAsks();
       await settleMicrotasks();
@@ -614,7 +1282,7 @@ describe("LocalUserAuthorizer", () => {
       await asks.second;
     });
 
-    it("answers a released ask as an unanswered denial", async () => {
+    it("answers a released ask as unavailable, never as a user denial", async () => {
       const asks = makeOverlappingAsks();
       await settleMicrotasks();
 

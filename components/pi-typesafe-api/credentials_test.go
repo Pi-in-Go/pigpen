@@ -44,10 +44,13 @@ func TestCredentials(t *testing.T) {
 		if info, _ := os.Stat(filepath.Join(dir, "pi-typesafe")); info.Mode().Perm() != 0o700 {
 			t.Errorf("dir mode = %v", info.Mode().Perm())
 		}
-		var stored map[string]string
+		var stored struct {
+			Version int               `json:"version"`
+			Keys    map[string]string `json:"keys"`
+		}
 		data, _ := os.ReadFile(path)
 		_ = json.Unmarshal(data, &stored)
-		if len(stored) != 1 || stored["apiKey"] != validKey {
+		if stored.Version != 1 || len(stored.Keys) != 1 || stored.Keys["typesafe"] != validKey {
 			t.Errorf("stored = %s", data)
 		}
 		if got, _ := ResolveAPIKey(nil); got == nil || *got != (ResolvedKey{Key: validKey, Source: SourceStored}) {
@@ -211,6 +214,83 @@ func TestCredentials(t *testing.T) {
 			if got := KeySourceLabel(s); got != want {
 				t.Errorf("%+v -> %q, want %q", s, got, want)
 			}
+		}
+	})
+	tw(t, "credentials", "each backend keeps its own stored key, and an endpoint is keyed by its keyEnv", func(t *testing.T) {
+		isolate(t)
+		t.Setenv("SUBQ_API_KEY", "")
+		subqKey := "sq_test_key_0123456789abcdef"
+		if _, err := StoreAPIKey(validKey); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := StoreAPIKey(subqKey, "subq"); err != nil {
+			t.Fatal(err)
+		}
+		data, _ := os.ReadFile(CredentialsPath())
+		var stored struct {
+			Version int               `json:"version"`
+			Keys    map[string]string `json:"keys"`
+		}
+		_ = json.Unmarshal(data, &stored)
+		if stored.Version != 1 || stored.Keys["typesafe"] != validKey || stored.Keys["subq"] != subqKey {
+			t.Fatalf("stored = %s", data)
+		}
+		if got, _ := ReadStoredAPIKey(); got != validKey {
+			t.Errorf("default = %q", got)
+		}
+		if got, _ := ReadStoredAPIKey("subq"); got != subqKey {
+			t.Errorf("subq = %q", got)
+		}
+		if s, _ := KeySituationFor("subq"); s.Kind != KeyStored {
+			t.Errorf("subq situation = %+v", s)
+		}
+		if got, _ := ReadStoredAPIKey("openrouter"); got != "" {
+			t.Errorf("openrouter = %q", got)
+		}
+		gateway := map[string]any{"label": "Gateway", "host": "https://gw.example.com", "keyEnv": "GATEWAY_JEV_KEY", "defaultModel": "jev-latest"}
+		gwKey := "gw_test_key_0123456789abcdefg"
+		if _, err := StoreAPIKey(gwKey, gateway); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := ReadStoredAPIKey(gateway); got != gwKey {
+			t.Errorf("gateway = %q", got)
+		}
+		if got, _ := ReadStoredAPIKey("typesafe"); got != validKey {
+			t.Errorf("typesafe = %q", got)
+		}
+		if !ClearStoredAPIKey("subq") || ClearStoredAPIKey("subq") {
+			t.Error("clearing subq must report true once, then false")
+		}
+		if got, _ := ReadStoredAPIKey(); got != validKey {
+			t.Errorf("clearing one backend leaves the others: %q", got)
+		}
+		if !ClearStoredAPIKey() {
+			t.Error("no argument clears every stored key")
+		}
+		if got, _ := ReadStoredAPIKey(gateway); got != "" {
+			t.Error("all keys must be gone")
+		}
+	})
+	tw(t, "credentials", "a pre-0.12 store with a lone apiKey reads as the TypeSafe key", func(t *testing.T) {
+		isolate(t)
+		writeFile(t, CredentialsPath(), `{"apiKey":"`+validKey+`"}`, 0o600)
+		if got, _ := ReadStoredAPIKey(); got != validKey {
+			t.Errorf("typesafe = %q", got)
+		}
+		if got, _ := ReadStoredAPIKey("subq"); got != "" {
+			t.Errorf("subq = %q", got)
+		}
+		if _, err := StoreAPIKey("sq_test_key_0123456789abcdef", "subq"); err != nil {
+			t.Fatal(err)
+		}
+		data, _ := os.ReadFile(CredentialsPath())
+		var stored struct {
+			Version int               `json:"version"`
+			Keys    map[string]string `json:"keys"`
+		}
+		_ = json.Unmarshal(data, &stored)
+		if stored.Version != 1 || stored.Keys["typesafe"] != validKey || stored.Keys["subq"] != "sq_test_key_0123456789abcdef" {
+			t.Fatalf("migrated = %s", data)
 		}
 	})
 }

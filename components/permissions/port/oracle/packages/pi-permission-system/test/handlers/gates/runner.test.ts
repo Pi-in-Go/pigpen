@@ -1,9 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 
+import type { PermissionPromptDecision } from "#src/authority/permission-dialog";
+import type { UnrestrictedGrant } from "#src/authority/unrestricted-mode";
 import type { GateBypass } from "#src/handlers/gates/descriptor";
 import { EXTENSION_TAG } from "#src/presentation/agent-renderer";
 import type { PermissionDecisionEvent } from "#src/service/permission-events";
 import { SessionApproval } from "#src/session/session-approval";
+import type { PermissionCheckResult } from "#src/types";
 import {
   DECIDED_BY_ABSENT_AUTHORITY,
   DECIDED_BY_AUTHORIZER,
@@ -50,7 +53,7 @@ describe("GateRunner — descriptor path", () => {
           kind: "rule",
           surface: "read",
           pattern: "*",
-          origin: "builtin",
+          origin: { layer: "default" },
         },
       }),
     );
@@ -82,6 +85,152 @@ describe("GateRunner — descriptor path", () => {
       "permission_request.blocked",
       expect.objectContaining({ surface: "bash", matchedPattern: "rm *" }),
     );
+  });
+
+  it.each([
+    [
+      "permission_request.blocked",
+      makeCheckResult({ state: "deny", matchedPattern: "*" }),
+    ],
+    [
+      "permission_request.session_approved",
+      makeCheckResult({ source: "session", matchedPattern: "/outside/*" }),
+    ],
+  ])(
+    "records the deciding path's provenance from the payload on %s",
+    async (event, resolveResult) => {
+      const { runner, deps } = makeGateRunner({ resolveResult });
+
+      await runner.run(
+        makeDescriptor({
+          surface: "external_directory_write",
+          // The gate no longer stamps the blame on its log context.
+          logContext: { command: "cat a > /outside/b" },
+          payload: makePromptPayload({
+            kind: "bash_external_directory",
+            request: {
+              ...makePromptPayload().request,
+              surface: "external_directory_write",
+              toolName: "bash",
+              value: "cat a > /outside/b",
+              matchedPattern: "*",
+              decidingPath: {
+                path: "/outside/b",
+                effect: "write",
+                effectSource: "syntax",
+              },
+            },
+          }),
+        }),
+        null,
+      );
+
+      expect(deps.reporter.writeReviewLog).toHaveBeenCalledWith(
+        event,
+        expect.objectContaining({
+          decidingPath: "/outside/b",
+          effect: "write",
+          effectSource: "syntax",
+        }),
+      );
+    },
+  );
+
+  describe("the review log names the asking rule's origin", () => {
+    function bashDescriptor() {
+      return makeDescriptor({
+        surface: "bash",
+        input: { command: "git push" },
+        decision: { surface: "bash", value: "git push" },
+      });
+    }
+
+    it("on a request a rule blocked", async () => {
+      const { runner, deps } = makeGateRunner({
+        resolveResult: makeCheckResult({
+          state: "deny",
+          source: "bash",
+          origin: { layer: "config", scope: "project", file: "/project.json" },
+          matchedPattern: "git push",
+        }),
+      });
+      await runner.run(bashDescriptor(), null);
+      expect(deps.reporter.writeReviewLog).toHaveBeenCalledWith(
+        "permission_request.blocked",
+        expect.objectContaining({
+          origin: { layer: "config", scope: "project", file: "/project.json" },
+        }),
+      );
+    });
+
+    it("on a request a session rule approved", async () => {
+      const { runner, deps } = makeGateRunner({
+        resolveResult: makeCheckResult({
+          source: "session",
+          origin: { layer: "session", grantedBy: "prompt" },
+          matchedPattern: "git *",
+        }),
+      });
+      await runner.run(bashDescriptor(), null);
+      expect(deps.reporter.writeReviewLog).toHaveBeenCalledWith(
+        "permission_request.session_approved",
+        expect.objectContaining({
+          origin: { layer: "session", grantedBy: "prompt" },
+        }),
+      );
+    });
+
+    it("on the escalation of an ask, for the prompter's entries", async () => {
+      const escalate = vi.fn().mockResolvedValue({
+        approved: true,
+        state: "approved",
+        decidedBy: DECIDED_BY_HUMAN,
+      });
+      const { runner } = makeGateRunner({
+        resolveResult: makeCheckResult({
+          state: "ask",
+          source: "bash",
+          origin: {
+            layer: "config",
+            scope: "global-local",
+            file: "/config.local.json",
+          },
+          matchedPattern: "*",
+        }),
+        escalate,
+      });
+      await runner.run(bashDescriptor(), null);
+      expect(escalate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          origin: {
+            layer: "config",
+            scope: "global-local",
+            file: "/config.local.json",
+          },
+        }),
+      );
+    });
+
+    it("names the floor that rewrote the rule that asked, for the prompter's entries", async () => {
+      const escalate = vi.fn().mockResolvedValue({
+        approved: true,
+        state: "approved",
+        decidedBy: DECIDED_BY_HUMAN,
+      });
+      const { runner } = makeGateRunner({
+        resolveResult: makeCheckResult({
+          state: "ask",
+          source: "bash",
+          matchedPattern: "git *",
+          ruleFloor: "fail-closed",
+        }),
+        escalate,
+      });
+      await runner.run(bashDescriptor(), null);
+      expect(escalate).toHaveBeenCalledWith(
+        expect.objectContaining({ ruleFloor: "fail-closed" }),
+      );
+    });
   });
 
   it("returns allow and emits session_approved on session hit", async () => {
@@ -120,113 +269,10 @@ describe("GateRunner — descriptor path", () => {
     );
   });
 
-  it("returns allow and emits auto_approved on a yolo-origin allow without prompting", async () => {
-    const { runner, deps } = makeGateRunner({
-      resolveResult: makeCheckResult({
-        state: "allow",
-        origin: "yolo",
-        matchedPattern: "*",
-      }),
-    });
-    const result = await runner.run(makeDescriptor(), null);
-    expect(result).toEqual({ action: "allow" });
-    expect(deps.escalate).not.toHaveBeenCalled();
-    expect(deps.reporter.writeReviewLog).toHaveBeenCalledWith(
-      "permission_request.auto_approved",
-      expect.objectContaining({
-        resolution: "auto_approved",
-        decidedBy: { kind: "yolo", pattern: "*" },
-      }),
-    );
-    expect(deps.reporter.emitDecision).toHaveBeenCalledWith(
-      expect.objectContaining({
-        result: "allow",
-        resolution: "auto_approved",
-        origin: "yolo",
-      }),
-    );
-  });
-
-  it("preserves the synthetic sentinel that raised a yolo-granted ask", async () => {
-    const { runner, deps } = makeGateRunner({
-      resolveResult: makeCheckResult({
-        state: "ask",
-        matchedPattern: "<opaque-bash-wrapper>",
-      }),
-      isYoloEnabled: () => true,
-    });
-
-    await runner.run(makeDescriptor(), null);
-
-    // Which sentinel raised the ask is what makes a yolo grant over a
-    // synthesized ask legible; "yolo allowed it" alone does not say why it
-    // was asked.
-    expect(deps.reporter.writeReviewLog).toHaveBeenCalledWith(
-      "permission_request.auto_approved",
-      expect.objectContaining({
-        decidedBy: { kind: "yolo", pattern: "<opaque-bash-wrapper>" },
-      }),
-    );
-  });
-
-  it("auto-approves a residual synthetic ask under yolo without prompting", async () => {
-    const { runner, deps } = makeGateRunner({
-      yolo: true,
-      resolveResult: makeCheckResult({
-        state: "ask",
-        source: "bash",
-        toolName: "bash",
-        matchedPattern: "<indirection-bash-wrapper>",
-      }),
-    });
-
-    const result = await runner.run(makeDescriptor(), null);
-
-    expect(result).toEqual({ action: "allow" });
-    expect(deps.escalate).not.toHaveBeenCalled();
-    expect(deps.reporter.writeReviewLog).toHaveBeenCalledWith(
-      "permission_request.auto_approved",
-      expect.objectContaining({ resolution: "auto_approved" }),
-    );
-    expect(deps.reporter.emitDecision).toHaveBeenCalledWith(
-      expect.objectContaining({
-        result: "allow",
-        resolution: "auto_approved",
-        origin: "yolo",
-        matchedPattern: "<indirection-bash-wrapper>",
-      }),
-    );
-  });
-
-  it("auto-approves an unparsed-subtree ask under yolo without prompting", async () => {
-    const { runner, deps } = makeGateRunner({
-      yolo: true,
-      resolveResult: makeCheckResult({
-        state: "ask",
-        source: "bash",
-        toolName: "bash",
-        matchedPattern: "<unparsed-bash-subtree>",
-      }),
-    });
-
-    const result = await runner.run(makeDescriptor(), null);
-
-    expect(result).toEqual({ action: "allow" });
-    expect(deps.escalate).not.toHaveBeenCalled();
-    expect(deps.reporter.emitDecision).toHaveBeenCalledWith(
-      expect.objectContaining({
-        result: "allow",
-        resolution: "auto_approved",
-        origin: "yolo",
-        matchedPattern: "<unparsed-bash-subtree>",
-      }),
-    );
-  });
-
-  it("honours a session grant that survived the unparsed-subtree floor", async () => {
-    // The floor clamps state and leaves `source` alone, and this fast path
-    // tests the source before the state — which is what keeps a grant the
-    // user already gave for this exact command from re-prompting (#840).
+  it("escalates a session-sourced ask instead of approving it", async () => {
+    // `SessionRules` records only allows, so a session-sourced ask means
+    // something clamped a grant; approving it would let the grant speak for
+    // a verdict it never gave.
     const { runner, deps } = makeGateRunner({
       resolveResult: makeCheckResult({
         state: "ask",
@@ -236,44 +282,13 @@ describe("GateRunner — descriptor path", () => {
       }),
     });
 
-    const result = await runner.run(makeDescriptor(), null);
+    await runner.run(makeDescriptor(), null);
 
-    expect(result).toEqual({ action: "allow" });
-    expect(deps.escalate).not.toHaveBeenCalled();
-    expect(deps.reporter.writeReviewLog).toHaveBeenCalledWith(
+    expect(deps.escalate).toHaveBeenCalledOnce();
+    expect(deps.reporter.writeReviewLog).not.toHaveBeenCalledWith(
       "permission_request.session_approved",
-      expect.objectContaining({ resolution: "session_approved" }),
+      expect.anything(),
     );
-  });
-
-  it("blocks an explicit deny under yolo without prompting", async () => {
-    const { runner, deps } = makeGateRunner({
-      yolo: true,
-      resolveResult: makeCheckResult({ state: "deny", matchedPattern: "rm *" }),
-    });
-
-    const result = await runner.run(makeDescriptor(), null);
-
-    expect(result).toMatchObject({ action: "block" });
-    expect(deps.escalate).not.toHaveBeenCalled();
-  });
-
-  it("reads the yolo setting per run, so a mid-session toggle takes effect", async () => {
-    let yolo = false;
-    const { runner, deps } = makeGateRunner({
-      isYoloEnabled: () => yolo,
-      resolveResult: makeCheckResult({
-        state: "ask",
-        matchedPattern: "<unparseable-bash-command>",
-      }),
-    });
-
-    await runner.run(makeDescriptor(), null);
-    expect(deps.escalate).toHaveBeenCalledTimes(1);
-
-    yolo = true;
-    await runner.run(makeDescriptor(), null);
-    expect(deps.escalate).toHaveBeenCalledTimes(1);
   });
 
   it("returns allow and emits user_approved when ask + user approves", async () => {
@@ -316,6 +331,30 @@ describe("GateRunner — descriptor path", () => {
     );
     expect(deps.recordSessionApproval).toHaveBeenCalledWith(
       SessionApproval.single("read", "*"),
+      "prompt",
+    );
+  });
+
+  it("records a grant another session's human made for a forwarded ask as forwarded", async () => {
+    const { runner, deps } = makeGateRunner({
+      resolveResult: makeCheckResult({ state: "ask", matchedPattern: "*" }),
+      escalate: vi.fn().mockResolvedValue({
+        approved: true,
+        state: "approved_for_session",
+        decidedBy: {
+          kind: "forwarded",
+          responderSessionId: "parent-1",
+          decision: DECIDED_BY_HUMAN,
+        },
+      }),
+    });
+    await runner.run(
+      makeDescriptor({ sessionApproval: SessionApproval.single("read", "*") }),
+      null,
+    );
+    expect(deps.recordSessionApproval).toHaveBeenCalledWith(
+      SessionApproval.single("read", "*"),
+      "forwarded",
     );
   });
 
@@ -338,6 +377,7 @@ describe("GateRunner — descriptor path", () => {
     await runner.run(descriptor, null);
     expect(deps.recordSessionApproval).toHaveBeenCalledWith(
       SessionApproval.single("external_directory", "/outside/a/*"),
+      "prompt",
     );
   });
 
@@ -359,7 +399,58 @@ describe("GateRunner — descriptor path", () => {
     await runner.run(descriptor, null);
     expect(deps.recordSessionApproval).toHaveBeenCalledWith(
       SessionApproval.single("external_directory_write", "/outside/a/*"),
+      "prompt",
     );
+  });
+
+  describe("an answer to an ask a link narrowed", () => {
+    const gateApproval = SessionApproval.forPatterns("bash", [
+      'F="a *',
+      "git commit *",
+    ]);
+
+    function runnerAnswering(decision: Partial<PermissionPromptDecision>) {
+      return makeGateRunner({
+        resolveResult: makeCheckResult({ state: "ask", matchedPattern: "*" }),
+        escalate: vi.fn().mockResolvedValue({
+          approved: true,
+          state: "approved_for_session",
+          decidedBy: DECIDED_BY_HUMAN,
+          ...decision,
+        }),
+      });
+    }
+
+    it("records only the grants the narrowed answer covers", async () => {
+      const { runner, deps } = runnerAnswering({
+        narrowedGrants: [{ surface: "bash", pattern: "git commit *" }],
+      });
+      await runner.run(makeDescriptor({ sessionApproval: gateApproval }), null);
+      expect(deps.recordSessionApproval).toHaveBeenCalledExactlyOnceWith(
+        SessionApproval.single("bash", "git commit *"),
+        "prompt",
+      );
+    });
+
+    it("records the narrowed grants at the width the answer names", async () => {
+      const { runner, deps } = runnerAnswering({
+        sessionGrantWidth: "family",
+        narrowedGrants: [
+          { surface: "external_directory_write", pattern: "/outside/a/*" },
+        ],
+      });
+      await runner.run(makeDescriptor({ sessionApproval: gateApproval }), null);
+      expect(deps.recordSessionApproval).toHaveBeenCalledExactlyOnceWith(
+        SessionApproval.single("external_directory", "/outside/a/*"),
+        "prompt",
+      );
+    });
+
+    it("records nothing when the narrowed answer covers no grant", async () => {
+      const { runner, deps } = runnerAnswering({ narrowedGrants: [] });
+      await runner.run(makeDescriptor({ sessionApproval: gateApproval }), null);
+      expect(deps.recordSessionApproval).not.toHaveBeenCalled();
+    });
   });
 
   it("calls recordSessionApproval once with the full SessionApproval when sessionApproval has multiple patterns", async () => {
@@ -379,7 +470,7 @@ describe("GateRunner — descriptor path", () => {
     const result = await runner.run(descriptor, null);
     expect(result).toEqual({ action: "allow" });
     expect(deps.recordSessionApproval).toHaveBeenCalledTimes(1);
-    expect(deps.recordSessionApproval).toHaveBeenCalledWith(approval);
+    expect(deps.recordSessionApproval).toHaveBeenCalledWith(approval, "prompt");
   });
 
   it("returns block and emits user_denied when ask + user denies", async () => {
@@ -421,13 +512,13 @@ describe("GateRunner — descriptor path", () => {
     );
   });
 
-  it("emits auto_approved resolution when yolo decided the escalated ask", async () => {
+  it("emits auto_approved resolution when auto-approve decided the escalated ask", async () => {
     const { runner, deps } = makeGateRunner({
       resolveResult: makeCheckResult({ state: "ask", matchedPattern: "*" }),
       escalate: vi.fn().mockResolvedValue({
         approved: true,
         state: "approved",
-        decidedBy: { kind: "yolo", pattern: "*" },
+        decidedBy: { kind: "auto_approve", setter: "flag", scope: "own" },
       }),
     });
     const result = await runner.run(makeDescriptor(), null);
@@ -435,6 +526,7 @@ describe("GateRunner — descriptor path", () => {
     expect(deps.reporter.emitDecision).toHaveBeenCalledWith(
       expect.objectContaining({
         resolution: "auto_approved",
+        setter: "flag",
       }),
     );
   });
@@ -497,7 +589,11 @@ describe("GateRunner — descriptor path", () => {
               kind: "rule",
               surface: "external_directory",
               pattern: "/tmp/*",
-              origin: "global",
+              origin: {
+                layer: "config",
+                scope: "global",
+                file: "/global.json",
+              },
             },
           },
         }),
@@ -532,25 +628,13 @@ describe("GateRunner — descriptor path", () => {
     });
   });
 
-  it("uses preResolved.state instead of calling resolve", async () => {
+  it("allows on an allowing preCheck without calling resolve", async () => {
     const { runner, deps } = makeGateRunner();
     const descriptor = makeDescriptor({
-      preResolved: { state: "deny" },
-    });
-    const result = await runner.run(descriptor, null);
-    expect(result).toMatchObject({ action: "block" });
-    expect(deps.resolve).not.toHaveBeenCalled();
-    expect(deps.reporter.emitDecision).toHaveBeenCalledWith(
-      expect.objectContaining({
-        resolution: "policy_deny",
+      preCheck: makeCheckResult({
+        state: "allow",
+        origin: { layer: "config", scope: "global", file: "/global.json" },
       }),
-    );
-  });
-
-  it("uses preResolved.state allow without calling resolve", async () => {
-    const { runner, deps } = makeGateRunner();
-    const descriptor = makeDescriptor({
-      preResolved: { state: "allow" },
     });
     const result = await runner.run(descriptor, null);
     expect(result).toEqual({ action: "allow" });
@@ -634,7 +718,7 @@ describe("GateRunner — descriptor path", () => {
     const descriptor = makeDescriptor({
       preCheck: makeCheckResult({
         state: "deny",
-        origin: "global",
+        origin: { layer: "config", scope: "global", file: "/global.json" },
         matchedPattern: "rm *",
       }),
     });
@@ -644,7 +728,7 @@ describe("GateRunner — descriptor path", () => {
     expect(deps.reporter.emitDecision).toHaveBeenCalledWith(
       expect.objectContaining({
         resolution: "policy_deny",
-        origin: "global",
+        origin: { layer: "config", scope: "global", file: "/global.json" },
         matchedPattern: "rm *",
       }),
     );
@@ -798,7 +882,11 @@ describe("GateRunner — descriptor path", () => {
               kind: "rule",
               surface: "bash",
               pattern: "git push --force*",
-              origin: "project",
+              origin: {
+                layer: "config",
+                scope: "project",
+                file: "/project.json",
+              },
             },
           },
         }),
@@ -946,6 +1034,8 @@ describe("GateRunner.run — null and bypass dispatch", () => {
       origin: null,
       agentName: null,
       matchedPattern: null,
+      setter: null,
+      ruleFloor: null,
     };
     const bypass: GateBypass = {
       action: "allow",
@@ -1014,17 +1104,6 @@ describe("GateRunner — request identity", () => {
     await runner.run(makeDescriptor(), null);
     expect(reviewWrites).toHaveLength(1);
     expect(reviewWrites[0].event).toBe("permission_request.session_approved");
-    expect(reviewWrites[0].details.requestId).toMatch(/^perm-/);
-  });
-
-  it("carries the minted id on the auto-approved review entry", async () => {
-    const { runner, reviewWrites } = makeRecordingRunner({
-      resolveResult: makeCheckResult({ state: "ask", matchedPattern: "*" }),
-      yolo: true,
-    });
-    await runner.run(makeDescriptor(), null);
-    expect(reviewWrites).toHaveLength(1);
-    expect(reviewWrites[0].event).toBe("permission_request.auto_approved");
     expect(reviewWrites[0].details.requestId).toMatch(/^perm-/);
   });
 
@@ -1104,15 +1183,6 @@ describe("GateRunner — request identity", () => {
     expect(decisions[0].requestId).toBe(reviewWrites[0].details.requestId);
   });
 
-  it("stamps the auto-approved entry and its decision event with one id", async () => {
-    const { runner, reviewWrites, decisions } = makeRecordingRunner({
-      resolveResult: makeCheckResult({ state: "ask", matchedPattern: "*" }),
-      yolo: true,
-    });
-    await runner.run(makeDescriptor(), null);
-    expect(decisions[0].requestId).toBe(reviewWrites[0].details.requestId);
-  });
-
   it("stamps the policy-denied entry and its decision event with one id", async () => {
     const { runner, reviewWrites, decisions } = makeRecordingRunner({
       resolveResult: makeCheckResult({ state: "deny", matchedPattern: "*" }),
@@ -1138,6 +1208,8 @@ describe("GateRunner — request identity", () => {
         origin: null,
         agentName: null,
         matchedPattern: null,
+        setter: null,
+        ruleFloor: null,
       },
     };
     await runner.run(bypass, null);
@@ -1149,5 +1221,149 @@ describe("GateRunner — request identity", () => {
     const { runner, decisions } = makeRecordingRunner();
     await runner.run(makeDescriptor(), null);
     expect(decisions[0].requestId).toMatch(/^perm-/);
+  });
+});
+
+describe("GateRunner — unrestricted", () => {
+  const GRANT = {
+    kind: "unrestricted",
+    setter: "command",
+    scope: "own",
+  } as const;
+
+  function grantingRunner(
+    resolveResult: PermissionCheckResult,
+    overrides: Parameters<typeof makeGateRunner>[0] = {},
+  ) {
+    const grantFor = vi.fn((): UnrestrictedGrant | null => GRANT);
+    const built = makeGateRunner({
+      resolveResult,
+      unrestricted: { grantFor },
+      ...overrides,
+    });
+    return { ...built, grantFor };
+  }
+
+  describe("a check that resolved deny or ask", () => {
+    it("allows a rule deny, recording the deny it overrode and who decided", async () => {
+      const { runner, deps } = grantingRunner(
+        makeCheckResult({ state: "deny", matchedPattern: "*" }),
+      );
+
+      const result = await runner.run(makeDescriptor(), null);
+
+      expect(result).toEqual({ action: "allow" });
+      expect(deps.reporter.writeReviewLog).toHaveBeenCalledOnce();
+      expect(deps.reporter.writeReviewLog).toHaveBeenCalledWith(
+        "permission_request.unrestricted",
+        {
+          source: "tool_call",
+          toolCallId: "tc-1",
+          toolName: "read",
+          surface: "read",
+          matchedPattern: "*",
+          agentName: null,
+          requestId: expect.stringMatching(/^perm-/),
+          origin: { layer: "default" },
+          resolution: "unrestricted",
+          resolvedAction: "deny",
+          decidedBy: GRANT,
+        },
+      );
+      expect(deps.reporter.emitDecision).toHaveBeenCalledWith({
+        requestId: expect.stringMatching(/^perm-/),
+        surface: "read",
+        value: "read",
+        result: "allow",
+        resolution: "unrestricted",
+        origin: { layer: "default" },
+        agentName: null,
+        matchedPattern: "*",
+        setter: "command",
+        ruleFloor: null,
+      });
+      expect(deps.escalate).not.toHaveBeenCalled();
+    });
+
+    it("allows a rule ask without escalating it", async () => {
+      const { runner, deps } = grantingRunner(
+        makeCheckResult({ state: "ask", matchedPattern: "*" }),
+      );
+
+      const result = await runner.run(makeDescriptor(), null);
+
+      expect(result).toEqual({ action: "allow" });
+      expect(deps.reporter.writeReviewLog).toHaveBeenCalledWith(
+        "permission_request.unrestricted",
+        expect.objectContaining({ resolvedAction: "ask", decidedBy: GRANT }),
+      );
+      expect(deps.escalate).not.toHaveBeenCalled();
+    });
+
+    it("records no session grant, so turning the mode off asks again", async () => {
+      const { runner, deps } = grantingRunner(
+        makeCheckResult({ state: "ask", matchedPattern: "*" }),
+        {
+          escalate: vi.fn().mockResolvedValue({
+            approved: true,
+            state: "approved_for_session",
+            decidedBy: DECIDED_BY_HUMAN,
+          }),
+        },
+      );
+
+      await runner.run(
+        makeDescriptor({
+          sessionApproval: SessionApproval.single("read", "*"),
+        }),
+        null,
+      );
+
+      expect(deps.recordSessionApproval).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("a check that already allows keeps its own decider", () => {
+    it("a rule allow is decided by the rule, and the mode is not consulted", async () => {
+      const { runner, deps, grantFor } = grantingRunner(
+        makeCheckResult({ state: "allow", matchedPattern: "*" }),
+      );
+
+      await runner.run(makeDescriptor(), null);
+
+      expect(grantFor).not.toHaveBeenCalled();
+      expect(deps.reporter.emitDecision).toHaveBeenCalledWith(
+        expect.objectContaining({ resolution: "policy_allow", setter: null }),
+      );
+    });
+
+    it("a session grant is decided by the grant, and the mode is not consulted", async () => {
+      const { runner, deps, grantFor } = grantingRunner(
+        makeCheckResult({ source: "session", matchedPattern: "*" }),
+      );
+
+      await runner.run(makeDescriptor(), null);
+
+      expect(grantFor).not.toHaveBeenCalled();
+      expect(deps.reporter.emitDecision).toHaveBeenCalledWith(
+        expect.objectContaining({ resolution: "session_approved" }),
+      );
+    });
+  });
+
+  it("still blocks a deny when the mode does not cover this node", async () => {
+    const grantFor = vi.fn((): UnrestrictedGrant | null => null);
+    const { runner, deps } = makeGateRunner({
+      resolveResult: makeCheckResult({ state: "deny", matchedPattern: "*" }),
+      unrestricted: { grantFor },
+    });
+
+    const result = await runner.run(makeDescriptor(), null);
+
+    expect(grantFor).toHaveBeenCalledOnce();
+    expect(result).toMatchObject({ action: "block" });
+    expect(deps.reporter.emitDecision).toHaveBeenCalledWith(
+      expect.objectContaining({ result: "deny", resolution: "policy_deny" }),
+    );
   });
 });

@@ -1,14 +1,14 @@
 ---
 status: accepted
 date: 2026-08-22
-amended: 2026-09-15
+amended: 2026-12-11
 ---
 
 # 0013 — The permission policy model: capability as an axis
 
 ## Status
 
-Accepted, as amended 2026-09-15.
+Accepted, as amended through 2026-12-11 (the amendments below).
 
 This decision settles the shape of the deterministic policy model: whether access capability (reading versus writing a path) becomes first-class, how it is spelled in config, what composes with what, and where the enforcement boundary of this package lies.
 It composes with `docs/decisions/0009-bash-path-projection-completeness-contract.md`, whose layering asymmetry it preserves and whose per-command-table rejection it deliberately re-scopes (§7), and with `docs/decisions/0007-model-judge-authorizer-chain-adr.md`, to which it routes judgment the deterministic layer cannot supply and whose delegation exclusions it restates as surface families (§4) so they survive the new key names unamended.
@@ -169,6 +169,139 @@ An unquoted expansion splits, and so may a quoted parameter expansion: `$@` and 
 `sed` and `awk` keep the stricter rule above, since a computed word there can be the script itself.
 
 Measured over 70,961 unique bash commands from session transcripts and the review log, 96 `find` units that proved a read withdraw under the rule before the nameref clause, and 3 more with it, against 625 under a rule withdrawing on any computed word; none of them wrote.
+
+### Amendment, 2026-10-05 — a wrapper that only modifies execution is transparent too
+
+§11 keyed transparency on the *inner command*: a core reader is read-only whatever its argument feed holds.
+A second class of wrapper defeats the floor's reason by its *own* nature instead.
+`time`, `timeout`, `nice`, `stdbuf`, and `setsid` change only how the same visible command runs (its timing, kill deadline, scheduling, buffering, or session); every operand is on the command line, and the wrapper adds no privilege, environment, or argument feed.
+
+**A wrapper unit whose every layer is an execution modifier inherits the inner command's verdict, whatever that command does** ([#963]).
+The clause is wrapper-keyed and package-audited per wrapper, like the core; it does not widen to user declarations.
+Four guards keep the inherited verdict naming the command that really runs; without the first, second, or fourth, a measured command resolves by the wrong command's rule:
+
+- **Every** peeled layer is a modifier, since the peel looks through `sudo` and `env` as well: `time sudo rm -rf x` peels to `rm -rf x`.
+- Every option on a modifier layer is on that wrapper's allowlist, with value-taking options drawn from the same table the inner-command search skips by.
+  The real tools accept long-option abbreviations that search does not know, so `timeout --sig KILL 5 rm -rf /` was read as running `5 rm -rf /`.
+  `time`'s file-writing options (`-o`, `--output`, `-a`) are never admitted.
+  Every option, value, and operand on a modifier layer must also be literal, since the shell splits or expands a computed word into others before the modifier runs: `timeout {5,sudo} rm x` runs `timeout 5 sudo rm x`.
+  The amendment of 2026-10-13 extends this to the core-reader clause and withdraws an exemption for environment assignments.
+  A `--` ends the options but not `timeout`'s duration, so `timeout -- 5 sudo rm x` peels to `sudo rm x`, not to a command named `5`.
+- The peel ends at an ordinary command, not a wrapper it could not see past.
+- The inner head is a literal command name, not shell syntax: `tree-sitter-bash` has no `time` keyword, so `time { rm …; }` and `time ( … )` reach the clause with `{` or a subshell where the name should be.
+  The command enumerator exempts the subshell form itself, since it descends that subshell and gates each command inside on its own rules ([#1027]); the brace-group form keeps the floor ([#1043]).
+
+Unlike the core-reader clause, this one carries **no redirect refusal**.
+The core-reader clause classifies the unit as a read, so a redirect that writes contradicts it; this clause classifies nothing and inherits a verdict, and a redirect destination is projected onto the path surfaces whatever the floor decides (`timeout 5 pnpm test > /tmp/x` gates `/tmp/x` as a syntax-proven write, as the bare command does).
+A destination the parse cannot resolve (`> $OUT`) is projected for neither form, so the wrapped decision still equals the bare one; it is ADR 0009's computed-path residual, unchanged by the wrapper.
+When both clauses hold, the core-reader reason is the one recorded.
+
+Measured over the local review log from 2026-07: 298 of 1027 prompts were floored, and 73 more are relieved by this clause alone, beside the 86 the core-reader clause relieves (`scripts/measure-wrapper-transparency.mjs`).
+
+### Amendment, 2026-10-13 — every word a wrapper layer passes is literal, for both clauses
+
+The core-reader clause judged the command the wrapper peel located, but the peel reads a layer's words by their source text, so a computed word in an option, a value, a leading operand, or a `NAME=value` argument could split into the command that really runs: `sudo -u $U cat x` with `U="root rm y"` runs `rm y cat x` as root while the clause judged `cat x` ([#1056]).
+
+**Neither clause lifts the floor when any word a peeled layer passes its wrapper is computed**, quoted or not.
+The rule is one precondition shared by both clauses, so they cannot disagree about a layer.
+A quoted word is not exempt, for the reason the 2026-09-29 amendment gives: a quoted parameter expansion may split (a nameref to an array) or vanish (`"$@"`, so `sudo -u "$@" cat rm` runs `rm` as the user `cat`).
+A `NAME=value` word is not exempt either: in a wrapper's argument position it is an ordinary word, which the shell splits like any other (`env FOO=$Y cat x` with `Y="1 rm y"` runs `rm y cat x`).
+The exemption the 2026-10-05 text gave an environment assignment on a modifier layer rested on the opposite claim, and is withdrawn.
+The inner command's own words are not part of the rule: `sudo -u root cat $X` runs `cat` whatever `$X` becomes, and the core's argument-independence already covers them.
+
+### Amendment, 2026-10-16 — a wrapper that names no command has no floor to hold
+
+§11 keeps the floor on "any wrapper whose inner command is unresolvable", and a bare `env` has none: given no command, it prints the environment and runs nothing, on BSD and GNU alike.
+The floor's reason (a wrapper hides the command that should be gated) is false there, yet `env | rg '^PI_'` asked under a permissive policy while `printenv` and `env cat x` did not ([#1064]).
+
+**A wrapper unit that names no command, where that wrapper's bare form runs nothing, resolves by its own rule.**
+The clause is wrapper-keyed and package-audited like the other two: only `env` qualifies, since bare `xargs` runs `echo` and `sudo`'s and `doas`'s bare forms are not audited as running nothing.
+Three guards keep it from admitting a command:
+
+- The unit's own option walk ends exactly on its last word: every word is an option the wrapper's grammar lists, its value, `--` or a lone `-`, or a `NAME=value` assignment after the options.
+  A refusing mode (`env -S`, `-C`, `-P`, `-a`, `--env0-from`) and an option missing its value keep the floor.
+  So does `--unset` with a separate value: BSD `env` has no long options and reads `--unset FOO` as `-`, then `-u nset`, and runs `FOO`, so the grammar admits `--unset`'s value only attached (`--unset=FOO`), which also corrects where the peel places the inner command of `env --unset FOO cat x`.
+- Every word after the wrapper name is literal, the rule of the 2026-10-13 amendment: `env -u $X` with `X="FOO rm"` runs `rm`.
+- Only the outermost layer is read, so `sudo env` and `time env` keep the floor; none of them appears in the review log.
+
+Like the execution-modifier clause, it carries no redirect refusal: it classifies nothing, and `env > /tmp/x` is decided as `printenv > /tmp/x` is.
+The recorded reason is `no-command`, and it cannot coincide with the other two, which both need an inner command.
+Measured over the local review log from 2026-07: of 363 floored prompts, 37 more are relieved by this clause alone (`scripts/measure-wrapper-transparency.mjs`).
+
+### Amendment, 2026-10-16 — how `commandEffects` reads a command
+
+Implementing §7's user declarations ([#880]) settled five rules the section left open.
+
+**Subcommand descent is exact-word.**
+The word after the command, or after a matched subcommand, must be literal and equal a declared key.
+Where an entry declares subcommands and that word is an option or computed, the answer is unproven rather than the entry's own effects, because the subcommand that will run cannot be told: skipping dash words would read `git -C diff commit` (a directory named `diff`) as `git diff`.
+So `git -C ~/other log` stays unproven.
+The sentence in §10 that the arity table makes `git -C ~/other diff` resolve as `git diff` describes no mechanism the package has: `bash-arity.ts`'s `prefix` counts tokens and returns `git -C` for that command.
+Option-skipping descent needs a grammar of which options take a value, which is the structured-rule language [#804] owns; measured on the local review log, the option-led `git` forms are about a tenth of the `git` units in asks.
+
+**The core answers first, and its answer stands.**
+Declarations are consulted only for a command the core proves nothing about.
+A core retraction is not a gap a declaration may fill: a declaration's `unlessOption` is coarser than the core's proof, so `sed: {effects: "read", unlessOption: ["-i"]}` would turn a script with a `w` command back into a read.
+The `sed` and `sort` examples in §7 are therefore inert since [#924] admitted both words to the core, and config load reports a declaration keyed by a core word.
+
+**`[]` withdraws operands, and is a role rather than an effect.**
+A command declared with no effects has its own operands withdrawn from the `path` and `external_directory` surfaces, the [#797] case.
+The `bash` surface keeps their absolute argument spellings, so a `bash` rule written against an absolute path still matches the command, and a withdrawn token never folds with another command's attribution of the same path.
+
+**A declaration describes its own command only.**
+It attributes the operands of a unit whose head word is the declared bare basename, never a wrapper's inner command; the core does not attribute through a wrapper either, and §11 keeps the floor.
+For the same reason a declaration keyed by a wrapper itself (an indirection wrapper, a shell, or `eval`) is never read, since its arguments carry the command it runs, and config load reports one.
+
+**Provenance names the scope.**
+The blame source is `declared-global` or `declared-project`, the scope of the file whose entry won the shallow merge; a declaration's withdrawn claim is `retracted`, as a core guard's is.
+
+### Amendment, 2026-11-16 — the channel set is decided
+
+The handoffs to [#799] in this record (the status above, §7's agent-frontmatter channel, and §9) are answered by `docs/decisions/0016-policy-channels.md`.
+It adopts §9 verbatim as criterion K2, adding that a channel delivers its content per scope, and keeps agent frontmatter closed to `commandEffects` (its §10).
+Nothing in this record changes.
+
+### Amendment, 2026-12-10 — the wrapper combinator's tightening half
+
+§10's *wrapper* clause says to evaluate the executed inner unit; until [#1164] it was evaluated only when the wrapper's own rule allowed and a §11 exemption held, so a `deny` on the executed command never reached the fold.
+Under `bash: {"*": "ask", "rm *": "deny"}`, `sudo rm x` asked, and since [#1118] made auto-approve a terminal, it ran under auto-approve against ADR 0016 §5's "denies never escalate".
+
+**A rule that denies a wrapper unit's executed command denies the wrapper unit, whatever the wrapper's own rule or a session grant says.**
+The enumerator re-parses the executed command (`executedUnitOf`'s text) and gives the wrapper unit that command's units; an inline-shell payload's program is read command by command, so `bash -c 'cd /tmp && rm x'` is denied.
+The executed command's units nest, so a payload holding a wrapper reaches the command that wrapper runs in turn.
+
+Only a `deny` is read from them.
+That is what lets this half read a text that looks past `sh -c`, which no relief may do: a misread executed command can deny too much and never relieve anything, and the units never join the chain, its asking units, or its session suggestion.
+The opaque-payload floor on an `allow` is unchanged, so `bash -c 'git status'` still asks under a permissive policy.
+
+§11's relief keeps the reading it shipped with: an exemption replaces the wrapper's result only where the wrapper's own rule allows.
+So `time git status` under `{"*": "ask", "git status": "allow"}` still asks; whether an execution modifier should inherit its inner command's verdict past a catch-all is the question [#926] carries.
+The serving node's half, a parent's `deny` on the command a forwarded wrapper unit runs, needs that command on the forwarding wire; the 2026-12-11 amendment below records it.
+
+### Amendment, 2026-12-11 — the wrapper combinator on the serving node
+
+The tightening half above held only where the gate ran: a subagent whose own policy left `sudo rm x` asking forwarded one asking unit naming the wrapper's text, and the serving node, which cannot re-parse what the child parsed, never saw `rm x`.
+So a parent `"rm *": "deny"` did not deny it, and a parent `"*": "allow"` approved it ([#1176]).
+
+**A forwarded asking unit carries the commands it runs, child-fixed, and the serving node denies the unit when its own rules deny one of them.**
+The wire mirrors the enumerator's nesting: each executed command carries its spellings and the commands it runs in turn, bounded at the enumerator's own re-parse depth, and a reader rejects a malformed or deeper list by dropping the access intent, so the ask escalates.
+The nested shape is the first relation of §10's verdict tree (a node and the commands it runs); wrapper kinds, contexts, and per-node verdicts stay off the wire until the tree itself is built.
+
+The serving node keeps the local order: the unit's own deny first, then a deny on a command it runs, which overrides the unit's own `allow` or `ask`, a serving session grant, and the floor the child raised, then the floor.
+The subagent's gate and the serving node read the executed commands through one walk, so the two cannot disagree about which deny decides.
+Only a `deny` is read, so the serving node gains no relief from the wire, and an older peer on either side keeps the earlier behavior: an older child sends no executed commands, and an older serving node drops the field.
+
+### Amendment, 2026-12-11 — a forwarded unit's floor is the one its allow takes
+
+The child named a floor on a forwarded asking unit only when its own rule allowed the unit and the floor raised the ask.
+A wrapper or a partly parsed command it asked about by rule reached the serving node with no floor, so a serving `"*": "allow"` approved what the serving node's own gate floors ([#1178]).
+
+**A forwarded asking unit names the floor its `allow` takes, decided by the parse alone, whatever rule the child asked on.**
+That is a covered wrapper's floor, else the unresolved-subtree floor for a unit the parse could not resolve, else none; the child's gate and its stamp read one decision of what a wrapper's `allow` becomes, so the two cannot drift.
+Where the floor raised the ask the value is the one already sent, so an older serving node, which clamps on the unit's floor, honors the new floors at once, and an older child keeps the earlier behavior.
+
+The serving node's order is unchanged: the unit's own deny, then a deny on a command it runs, then the unit's floor.
+A floor-exempt wrapper still carries none, and its `allow` still stands on the serving node where the serving node's own gate would hand it to the inner command's rule; that residual ([#1182]) is an instance of the question [#1183] raises, whether the serving node should derive these facts itself rather than read them off the wire.
 
 ## Context
 
@@ -584,7 +717,8 @@ Supplied as input to [#799], which decides the channel set.
 - **Sugar expands at load, before composition**, in decision 4's normative order, so every source is normalized identically and no source can introduce a surface the others cannot express.
 - **A persisted rule is written in a directional key or a sugar key, never a third form.**
   A source that writes rules back (as [#691] and [#692] propose) emits the same vocabulary a human would author.
-- **Direction does not create a new precedence tier.** `path_read` and `path_write` are surfaces; they merge across scopes by the existing global → project → agent order and compose by decision 6.
+- **Direction does not create a new precedence tier.**
+  `path_read` and `path_write` are surfaces; they merge across scopes by the existing global → project → agent order and compose by decision 6.
 - **`commandEffects` is classification vocabulary, not a permission rule**, and travels separately: user config scopes only (§7), shallow-merged by command key, never grantable by an agent-controlled channel until [#799] decides otherwise.
 
 ### 10. Bash evaluation is a recursive verdict fold, and structured command description is its config language
@@ -624,7 +758,9 @@ Therefore:
 
 - A wrapper unit whose `executedUnitOf` head is a bare-basename core word, with no real output redirect on the unit, **inherits the inner command's verdict** — it classifies read and resolves by the inner unit's own rules instead of the synthetic floor `ask`.
 - Everything else keeps the floor untouched: interpreters, opaque payloads, mutators, and any wrapper whose inner command is unresolvable (`executedUnitOf` fails to `null`, and that discipline is retained).
-- **v1 exemption is on the built-in core only.**
+- A wrapper unit whose every layer only modifies how its inner command runs (`time`, `timeout`, `nice`, `stdbuf`, `setsid`) also inherits the inner verdict, whatever that command does (amendment of 2026-10-05).
+- A wrapper unit that names no command, where that wrapper's bare form runs nothing (`env`), resolves by its own rule (amendment of 2026-10-16).
+- **v1 exemption is package-audited only.**
   User `commandEffects` declarations participate in effect classification but do not lift the floor: the core's argument-independence is package-audited, a user's claim about a wrapped command is not, and a wrong claim behind a wrapper fails open.
   Widening to user declarations requires evidence, not symmetry.
 
@@ -740,6 +876,8 @@ An externally launched sandbox remains the supported containment route (unverifi
    Carries the breaking-change footer.
 5. **Blame threading.**
    Verdict blame into prompts and session-approval suggestions.
+   Path blame landed ([#881]): a bash path ask's prompt and review entries name the deciding path, its effect, and its source.
+   Unit blame (a wrapper floor naming the subtree that forced it) and blame-targeted session-approval suggestions remain.
 6. **The sandbox seam.**
    `getPolicyScope()`, then [#802]'s launcher, then the enforced-scope declaration under §8's constraints.
 7. **Structured bash rules** ([#804]).
@@ -782,4 +920,19 @@ Issue [#620] carries the judgment slice the chain retains under §7.
 [#924]: https://github.com/gotgenes/pi-packages/issues/924
 [#985]: https://github.com/gotgenes/pi-packages/issues/985
 [#992]: https://github.com/gotgenes/pi-packages/issues/992
+[#963]: https://github.com/gotgenes/pi-packages/issues/963
+[#1027]: https://github.com/gotgenes/pi-packages/issues/1027
+[#1043]: https://github.com/gotgenes/pi-packages/issues/1043
+[#1056]: https://github.com/gotgenes/pi-packages/issues/1056
+[#1064]: https://github.com/gotgenes/pi-packages/issues/1064
+[#797]: https://github.com/gotgenes/pi-packages/issues/797
+[#880]: https://github.com/gotgenes/pi-packages/issues/880
+[#881]: https://github.com/gotgenes/pi-packages/issues/881
 [openai/codex#28732]: https://github.com/openai/codex/issues/28732
+[#926]: https://github.com/gotgenes/pi-packages/issues/926
+[#1118]: https://github.com/gotgenes/pi-packages/issues/1118
+[#1164]: https://github.com/gotgenes/pi-packages/issues/1164
+[#1176]: https://github.com/gotgenes/pi-packages/issues/1176
+[#1178]: https://github.com/gotgenes/pi-packages/issues/1178
+[#1182]: https://github.com/gotgenes/pi-packages/issues/1182
+[#1183]: https://github.com/gotgenes/pi-packages/issues/1183

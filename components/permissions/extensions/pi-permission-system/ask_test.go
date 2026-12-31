@@ -9,15 +9,20 @@ import (
 // The ask model, the dialog's texts, the session grants and the bash word scan (ask.go, paths.go).
 
 func TestAskSessionSuggestions(t *testing.T) {
-	// suggestBashPattern: a one-token command is exact, anything else is the first token plus a wildcard (the
-	// original's arity table can suggest a longer exact prefix; that table is not ported).
+	// suggestBashPattern: a one-token command is exact, otherwise the arity table names the subcommand
+	// ("git status *"), a trailing wildcard when the prefix covers every token ("npm run build*"), and a
+	// recognized wrapper generalizes to its inner command.
 	for cmd, want := range map[string]string{
-		"ls":             "ls",
-		"rm -rf /":       "rm *",
-		"git  status":    "git *",
-		"":               "*",
-		"   ":            "*",
-		"git status -sb": "git *",
+		"ls":                 "ls",
+		"rm -rf /":           "rm *",
+		"git status -sb":     "git status *",
+		"git status":         "git status*",
+		"npm run build":      "npm run build*",
+		"sudo rm x":          "sudo rm *",
+		"sudo -u root foo a": "sudo -u root foo *",
+		"nohup if a":         "nohup if a",
+		"":                   "",
+		"   ":                "",
 	} {
 		eq(t, suggestBashPattern(cmd), want, cmd)
 	}
@@ -62,8 +67,8 @@ func TestSessionGrants(t *testing.T) {
 	// A grant on a bare family expands to both directional members (SessionRules.approve).
 	fold := Ask{Session: AskSession{Surface: "external_directory", Pattern: `C:\out`}}
 	eq(t, fold.sessionGrants(), Ruleset{
-		rule("external_directory_read", `C:\out`, "allow", "session", "session"),
-		rule("external_directory_write", `C:\out`, "allow", "session", "session"),
+		rule("external_directory_read", `C:\out`, "allow", "session", "prompt"),
+		rule("external_directory_write", `C:\out`, "allow", "session", "prompt"),
 	}, "family expansion")
 	// A directional grant stays one rule.
 	narrow := Ask{Session: AskSession{Surface: "external_directory_write", Pattern: `C:\out`}}

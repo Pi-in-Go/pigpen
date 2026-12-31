@@ -115,6 +115,9 @@ func mapActivityEvent(event *jsObject, taskTitles map[string]string) (goalActivi
 		return item("audit", "Skipped independent completion review (auditor disabled).")
 	case "goal_archived":
 		return marked("archive", "done", "Archived the completed goal.")
+	case "goal_cache_warning":
+		pct := gnum(event, "pct")
+		return item("verification", "Prompt cache hits fell to "+jsNumber(pct)+"% on two requests in a row.")
 	}
 	// goal_focused, goal_unfocused, goal_stalled, goal_budget_warning, task_list_set: low-value noise.
 	return goalActivityItem{}, false
@@ -153,7 +156,7 @@ func activityEventKey(event *jsObject) (string, bool) {
 
 var activityTypes = map[string]bool{
 	"goal_created": true, "goal_tweaked": true, "auditor_toggled": true, "goal_paused": true, "goal_resumed": true, "goal_blocked": true,
-	"goal_budget_limited": true, "goal_completed": true, "goal_aborted": true, "task_started": true, "task_complete": true, "task_skipped": true,
+	"goal_budget_limited": true, "goal_cache_warning": true, "goal_completed": true, "goal_aborted": true, "task_started": true, "task_complete": true, "task_skipped": true,
 	"task_reopened": true, "completion_requested": true, "audit_started": true, "audit_result": true, "audit_skipped": true, "goal_archived": true,
 }
 

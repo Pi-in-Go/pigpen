@@ -97,6 +97,190 @@
       "rank": 6,
       "extensions": 3178,
       "downloads": 146825
+    },
+    {
+      "release": "v0.33.0",
+      "date": "2026-10-24",
+      "source": "https://pi.dev/packages?type=extension",
+      "rank": 8,
+      "extensions": 3105,
+      "downloads": 102361
+    },
+    {
+      "release": "v0.34.0",
+      "date": "2026-10-24",
+      "source": "https://pi.dev/packages?type=extension",
+      "rank": 8,
+      "extensions": 3103,
+      "downloads": 88857
+    },
+    {
+      "release": "v0.34.1",
+      "date": "2026-10-27",
+      "source": "https://pi.dev/packages?type=extension",
+      "rank": 5,
+      "extensions": 3477,
+      "downloads": 73399
+    },
+    {
+      "release": "v0.34.2",
+      "date": "2026-11-24",
+      "source": "https://pi.dev/packages?type=extension",
+      "rank": 33,
+      "extensions": 3077,
+      "downloads": 33412
+    },
+    {
+      "release": "v0.35.0",
+      "date": "2026-11-24",
+      "source": "https://pi.dev/packages?type=extension",
+      "rank": 34,
+      "extensions": 3132,
+      "downloads": 32695
+    },
+    {
+      "release": "v0.35.1",
+      "date": "2026-11-24",
+      "source": "https://pi.dev/packages?type=extension",
+      "rank": 34,
+      "extensions": 3138,
+      "downloads": 32695
+    },
+    {
+      "release": "v0.35.2",
+      "date": "2026-11-26",
+      "source": "https://pi.dev/packages?type=extension",
+      "rank": 28,
+      "extensions": 3196,
+      "downloads": 34419
+    },
+    {
+      "release": "v0.35.4",
+      "date": "2026-11-28",
+      "source": "https://pi.dev/packages?type=extension",
+      "rank": 29,
+      "extensions": 2999,
+      "downloads": 34441
+    },
+    {
+      "release": "v0.35.5",
+      "date": "2026-11-30",
+      "source": "https://pi.dev/packages?type=extension",
+      "rank": 34,
+      "extensions": 2996,
+      "downloads": 33952
+    },
+    {
+      "release": "v0.35.6",
+      "date": "2026-12-03",
+      "source": "https://pi.dev/packages?type=extension",
+      "rank": 29,
+      "extensions": 3080,
+      "downloads": 36277
+    },
+    {
+      "release": "v0.36.0",
+      "date": "2026-12-07",
+      "source": "https://pi.dev/packages?type=extension",
+      "rank": 22,
+      "extensions": 3012,
+      "downloads": 43467
+    },
+    {
+      "release": "v0.36.1",
+      "date": "2026-12-08",
+      "source": "https://pi.dev/packages?type=extension",
+      "rank": 21,
+      "extensions": 3053,
+      "downloads": 43467
+    },
+    {
+      "release": "v0.36.2",
+      "date": "2026-12-13",
+      "source": "https://pi.dev/packages?type=extension",
+      "rank": 22,
+      "extensions": 2946,
+      "downloads": 49568
+    },
+    {
+      "release": "v0.36.3",
+      "date": "2026-12-14",
+      "source": "https://pi.dev/packages?type=extension",
+      "rank": 22,
+      "extensions": 2969,
+      "downloads": 50088
+    },
+    {
+      "release": "v0.36.4",
+      "date": "2026-12-14",
+      "source": "https://pi.dev/packages?type=extension",
+      "rank": 22,
+      "extensions": 2963,
+      "downloads": 50933
+    },
+    {
+      "release": "v0.37.0",
+      "date": "2026-12-18",
+      "source": "https://pi.dev/packages?type=extension",
+      "rank": 22,
+      "extensions": 2989,
+      "downloads": 58428
+    },
+    {
+      "release": "v0.37.1",
+      "date": "2026-12-19",
+      "source": "https://pi.dev/packages?type=extension",
+      "rank": 22,
+      "extensions": 3048,
+      "downloads": 59237
+    },
+    {
+      "release": "v0.38.0",
+      "date": "2026-12-21",
+      "source": "https://pi.dev/packages?type=extension",
+      "rank": 24,
+      "extensions": 3003,
+      "downloads": 61767
+    },
+    {
+      "release": "v0.38.1",
+      "date": "2026-12-21",
+      "source": "https://pi.dev/packages?type=extension",
+      "rank": 24,
+      "extensions": 3005,
+      "downloads": 62571
+    },
+    {
+      "release": "v0.39.0",
+      "date": "2026-12-21",
+      "source": "https://pi.dev/packages?type=extension",
+      "rank": 24,
+      "extensions": 2992,
+      "downloads": 62571
+    },
+    {
+      "release": "v0.39.1",
+      "date": "2026-12-21",
+      "source": "https://pi.dev/packages?type=extension",
+      "rank": 24,
+      "extensions": 2994,
+      "downloads": 62571
+    },
+    {
+      "release": "v0.39.2",
+      "date": "2026-12-21",
+      "source": "https://pi.dev/packages?type=extension",
+      "rank": 24,
+      "extensions": 2995,
+      "downloads": 62571
+    },
+    {
+      "release": "v0.39.3",
+      "date": "2026-12-21",
+      "source": "https://pi.dev/packages?type=extension",
+      "rank": 24,
+      "extensions": 2990,
+      "downloads": 62571
     }
   ]
 }

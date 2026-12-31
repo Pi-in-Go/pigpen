@@ -149,12 +149,25 @@ func TestSchema(t *testing.T) {
 // The cases below are the client.test.ts cases that exercise admission and need no network.
 func TestClientAdmission(t *testing.T) {
 	tw(t, "client", "structured state, descriptions, and null values are supported", func(t *testing.T) {
-		v := typesafe.SystemOneRequest{State: typesafe.Null, Questions: typesafe.Questions{
+		v := typesafe.SystemOneRequest{State: typesafe.Value(map[string]any{"note": nil}), Questions: typesafe.Questions{
 			typesafe.Ask("yes", typesafe.Noul(map[string]any{"goal": "Check"}).Yes([]any{"a"}).No(nil)),
 			typesafe.Ask("pick", typesafe.Choice([]any{"Choose"}, typesafe.Opt("a", map[string]any{"detail": "a"}), typesafe.Opt("b", nil))),
 			typesafe.Ask("rating", typesafe.Score(nil, nil, map[string]any{"level": "high"})),
 		}}
 		if _, err := ParseEvaluationRequest(v); err != nil {
+			t.Fatal(err)
+		}
+	})
+	tw(t, "schema", "a box question is refused by name, and a null state is refused, before the schema reports a bare union", func(t *testing.T) {
+		_, err := PrepareEvaluationRequest(mustTree(t, `{"state":"s","questions":{"target":{"type":"box","instructions":"Where is the logo?"}}}`), PrepareOptions{})
+		if !hasCode(err, CodeValidation) || !regexpMatch(`questions\.target\.type: "box" is not a question type this package sends`, err.Error()) {
+			t.Fatalf("box: %v", err)
+		}
+		_, err = PrepareEvaluationRequest(mustTree(t, `{"state":null,"questions":{"yes":{"type":"noul","instructions":"?"}}}`), PrepareOptions{})
+		if !hasCode(err, CodeValidation) || !strings.HasPrefix(err.Error(), "state must not be null") {
+			t.Fatalf("null state: %v", err)
+		}
+		if _, err := PrepareEvaluationRequest(mustTree(t, `{"state":"s","questions":{"yes":{"type":"noul","instructions":"?"}}}`), PrepareOptions{}); err != nil {
 			t.Fatal(err)
 		}
 	})

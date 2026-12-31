@@ -1,4 +1,12 @@
 /**
+ * The filesystem-effect vocabulary, shared by every source that proves one.
+ *
+ * Constraint: this module must not import from `bash/`. `path-surfaces.ts`
+ * consumes it, so an import of the bash subtree here would put that subtree
+ * beneath every module that only names a path surface.
+ */
+
+/**
  * A filesystem effect an access can have.
  *
  * ADR 0013 §2 reserves a third value, `delete`, as strictly stronger than
@@ -21,8 +29,21 @@ export type AttributedEffect = Effect | "unproven";
  * `retracted` is distinct from `unproven` on purpose: "nobody claimed anything
  * about `pnpm`" and "`find` is a core reader but `-delete` withdrew the claim"
  * are different diagnoses, and only the second names a line to read.
+ *
+ * The `declared-*` sources name the user config file (a scope's
+ * `config.json`, or its machine-local `config.local.json`) whose
+ * `commandEffects` entry classified the token, so an allow the declaration
+ * produced is auditable to the file that granted it.
  */
-export type EffectSource = "syntax" | "core" | "retracted" | "unproven";
+export type EffectSource =
+  | "syntax"
+  | "core"
+  | "declared-global"
+  | "declared-global-local"
+  | "declared-project"
+  | "declared-project-local"
+  | "retracted"
+  | "unproven";
 
 /** A path token's attributed effect, paired with what established it. */
 export interface TokenEffect {
@@ -37,6 +58,15 @@ export const UNPROVEN_EFFECT: TokenEffect = {
 };
 
 /**
+ * A claim an argument withdrew: a guarded word's read, or a declaration, whose
+ * guard matched. It is ADR 0013 §7's blame line, never a substitute effect.
+ */
+export const RETRACTED_EFFECT: TokenEffect = {
+  effect: "unproven",
+  source: "retracted",
+};
+
+/**
  * Combine two attributions of the same resolved path.
  *
  * Agreement keeps the effect, and prefers whichever source has something to
@@ -45,10 +75,10 @@ export const UNPROVEN_EFFECT: TokenEffect = {
  * matters because collection order is an accident of the command's shape, and
  * the blame line is the only reason the source is recorded at all.
  *
- * Disagreement falls to {@link UNPROVEN_EFFECT}, because proven-both and
- * unproven-at-all consult the same two surfaces — ADR 0013's 2026-08-25
- * amendment reads them as one mechanism, not two — which is what makes the
- * fold honest rather than lossy.
+ * Constraint: disagreement falls to {@link UNPROVEN_EFFECT}, because
+ * proven-both and unproven-at-all consult the same two surfaces — ADR 0013's
+ * 2026-08-25 amendment reads them as one mechanism, not two — which is what
+ * makes the fold honest rather than lossy.
  */
 export function mergeTokenEffects(a: TokenEffect, b: TokenEffect): TokenEffect {
   if (a.effect !== b.effect) return UNPROVEN_EFFECT;

@@ -2,7 +2,7 @@ import { appendFileSync } from "node:fs";
 
 import {
   EXTENSION_ID,
-  type PermissionSystemExtensionConfig,
+  type ReadonlyExtensionConfig,
 } from "#src/config/extension-config";
 import { maskCommandFields } from "./command-redaction";
 import { capLogFieldWidths, resolveReviewLogFieldWidth } from "./log-field-cap";
@@ -24,7 +24,7 @@ export interface PermissionSystemLogger {
 }
 
 interface PermissionSystemLoggerOptions {
-  getConfig: () => PermissionSystemExtensionConfig;
+  getConfig: () => ReadonlyExtensionConfig;
   debugLogPath: string;
   reviewLogPath: string;
   ensureLogsDirectory: () => string | undefined;
@@ -43,15 +43,15 @@ export function createPermissionSystemLogger(
    * The transform stages every log line passes through, in the order they must
    * run.
    *
-   * Command masking runs first, and it runs for both streams. Capping a command
-   * before masking it would hand the masker a truncated command — a parse of
-   * something the agent never ran — and the debug stream carries the same
-   * payload as the review stream, so a mask that skipped it would only move the
-   * exposure rather than close it.
+   * Constraint: command masking runs first, and it runs for both streams.
+   * Capping a command before masking it would hand the masker a truncated
+   * command — a parse of something the agent never ran — and the debug stream
+   * carries the same payload as the review stream, so a mask that skipped it
+   * would only move the exposure rather than close it.
    *
-   * `maxFieldWidth` bounds every string the line carries; it is supplied for
-   * the review stream and withheld for the debug stream, which is opt-in and
-   * exists to be read in full. Capping happens before key-name redaction, which
+   * `maxFieldWidth` bounds every string the line carries. Constraint: it is
+   * supplied for the review stream and withheld for the debug stream, which is
+   * opt-in and exists to be read in full. Capping happens before key-name redaction, which
    * masks by name and so still masks a sensitive value whole.
    */
   const prepareLogLine = (
@@ -74,7 +74,10 @@ export function createPermissionSystemLogger(
     });
   };
 
-  /** The only place a log line is produced. */
+  /**
+   * Constraint: the only place a log line is produced. Every mask, bound, and
+   * file mode is applied here, so a write path beside it would escape them all.
+   */
   const writeLine = (
     stream: "debug" | "review",
     path: string,

@@ -45,6 +45,10 @@ export class PermissionGateHandler {
     private readonly runner: GateRunner,
   ) {}
 
+  /**
+   * Constraint: a tool's exposure is not its authorization. Every call is
+   * evaluated here, whether or not the exposure pass withheld its tool.
+   */
   async handleToolCall(
     event: unknown,
     ctx: ExtensionContext,
@@ -60,10 +64,7 @@ export class PermissionGateHandler {
     const agentName = this.session.resolveAgentName(ctx);
 
     const input = getEventInput(event);
-    const toolCallId =
-      typeof (event as Record<string, unknown>).toolCallId === "string"
-        ? ((event as Record<string, unknown>).toolCallId as string)
-        : "";
+    const toolCallId = getEventToolCallId(event);
 
     const tcc: ToolCallContext = {
       toolName,
@@ -164,6 +165,12 @@ export function getEventInput(event: unknown): unknown {
   }
 
   return {};
+}
+
+/** The host's tool call id, or `""` when the event carries none. */
+export function getEventToolCallId(event: unknown): string {
+  const toolCallId = toRecord(event).toolCallId;
+  return typeof toolCallId === "string" ? toolCallId : "";
 }
 
 /**

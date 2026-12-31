@@ -1,7 +1,5 @@
-import { dirname } from "node:path";
-
-import type { PathNormalizer } from "#src/path/path-normalizer";
-import type { PermissionCheckResult, PermissionState } from "#src/types";
+import type { SkillLocation } from "#src/path/skill-files";
+import type { PermissionCheckResult } from "#src/types";
 
 /**
  * Narrow interface for the raw (no-session-rules) permission checker used by
@@ -26,15 +24,6 @@ type ParsedSkillPromptEntry = {
   name: string;
   description: string;
   location: string;
-};
-
-export type SkillPromptEntry = {
-  name: string;
-  description: string;
-  location: string;
-  state: PermissionState;
-  normalizedLocation: string;
-  normalizedBaseDir: string;
 };
 
 export type SkillPromptSection = {
@@ -112,68 +101,15 @@ export function parseAllSkillPromptSections(
   return sections;
 }
 
-function resolvePermissionState(
-  skillName: string,
-  permissionManager: SkillPermissionChecker,
-  agentName: string | null,
-  cache: Map<string, PermissionState>,
-): PermissionState {
-  const cachedState = cache.get(skillName);
-  if (cachedState) {
-    return cachedState;
-  }
-
-  const state = permissionManager.checkPermission(
-    "skill",
-    { name: skillName },
-    agentName ?? undefined,
-  ).state;
-  cache.set(skillName, state);
-  return state;
-}
-
-function createResolvedSkillEntry(
-  entry: ParsedSkillPromptEntry,
-  state: PermissionState,
-  normalizer: PathNormalizer,
-): SkillPromptEntry {
-  return {
-    name: entry.name,
-    description: entry.description,
-    location: entry.location,
-    state,
-    normalizedLocation: normalizer.comparableValue(entry.location),
-    normalizedBaseDir: normalizer.comparableValue(dirname(entry.location)),
-  };
-}
-
 /**
- * The skills listed in the prompt's `<available_skills>` catalogues that
- * policy does not deny, in catalogue order: what skill path matching may
- * treat as a skill's files. Edits no prompt text.
+ * The skills the prompt's `<available_skills>` catalogues list, in catalogue
+ * order, whatever policy says of them: a denied skill's files are the ones a
+ * read must be checked against.
  */
-export function visibleSkillPromptEntries(
-  prompt: string,
-  permissionManager: SkillPermissionChecker,
-  agentName: string | null,
-  normalizer: PathNormalizer,
-): SkillPromptEntry[] {
-  const permissionCache = new Map<string, PermissionState>();
+export function listedSkills(prompt: string): SkillLocation[] {
   return parseAllSkillPromptSections(prompt)
     .flatMap((section) => section.entries)
-    .map((entry) =>
-      createResolvedSkillEntry(
-        entry,
-        resolvePermissionState(
-          entry.name,
-          permissionManager,
-          agentName,
-          permissionCache,
-        ),
-        normalizer,
-      ),
-    )
-    .filter((entry) => entry.state !== "deny");
+    .map(({ name, location }) => ({ name, filePath: location }));
 }
 
 /**
@@ -187,52 +123,12 @@ export function withoutDeniedSkills<T extends { readonly name: string }>(
   permissionManager: SkillPermissionChecker,
   agentName: string | null,
 ): T[] {
-  const permissionCache = new Map<string, PermissionState>();
   return skills.filter(
-    (skill) =>
-      resolvePermissionState(
-        skill.name,
-        permissionManager,
-        agentName,
-        permissionCache,
-      ) !== "deny",
+    ({ name }) =>
+      permissionManager.checkPermission(
+        "skill",
+        { name },
+        agentName ?? undefined,
+      ).state !== "deny",
   );
-}
-
-export function findSkillPathMatch(
-  normalizedPath: string,
-  entries: readonly SkillPromptEntry[],
-  normalizer: PathNormalizer,
-): SkillPromptEntry | null {
-  if (!normalizedPath || entries.length === 0) {
-    return null;
-  }
-
-  for (const entry of entries) {
-    if (
-      entry.normalizedLocation &&
-      normalizedPath === entry.normalizedLocation
-    ) {
-      return entry;
-    }
-  }
-
-  let bestMatch: SkillPromptEntry | null = null;
-  for (const entry of entries) {
-    if (
-      !entry.normalizedBaseDir ||
-      !normalizer.isWithinDirectory(normalizedPath, entry.normalizedBaseDir)
-    ) {
-      continue;
-    }
-
-    if (
-      !bestMatch ||
-      entry.normalizedBaseDir.length > bestMatch.normalizedBaseDir.length
-    ) {
-      bestMatch = entry;
-    }
-  }
-
-  return bestMatch;
 }

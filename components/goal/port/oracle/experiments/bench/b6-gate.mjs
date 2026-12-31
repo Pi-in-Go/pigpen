@@ -44,7 +44,16 @@ try {
 }
 
 const byId = (rows) => new Map(rows.map((r) => [r.id, r]));
-const beforeMap = byId(before.rows);
+// Rows whose code was deliberately deleted. A reference run from an older base
+// still produces them, so their absence afterwards is expected, not a regression.
+const RETIRED_ROWS = new Set([
+	"B7.render.taskOverlay", // widgets/task-list-overlay.ts removed in the 2026-11-24 cleanup
+	"B7.policy.validateTasks", // validateTaskListProposal had no production caller; removed in the same cleanup
+	"B7.compaction.summary", // buildCompactionSummary had no production caller; removed in the second cleanup
+	"B7.compaction.goalSummary", // buildGoalCompactSummary, same
+	"B7.dashboard.taskCount", // countAllTasks had no production caller; removed in the second cleanup
+]);
+const beforeMap = byId(before.rows.filter((r) => !RETIRED_ROWS.has(r.id)));
 const afterMap = byId(after.rows);
 
 const failures = [];
@@ -105,6 +114,20 @@ if (afterMap.has("B10.checkpoint.persisted.1000")) {
 	}
 }
 
+// 3.6 B11 whole-session invariants (whenever the after run has the rows).
+// Filesystem ops per turn are exact. The growth ratio is a timing check, so its
+// bound is loose: it only has to catch a hook that scales with the history.
+if (afterMap.has("B11.session.turn.late")) {
+	const late = afterMap.get("B11.session.turn.late");
+	const early = afterMap.get("B11.session.turn.early");
+	if (typeof late.ops === "number" && late.ops > 26) {
+		failures.push(`B11 fs ops per goal turn ${late.ops} > 26`);
+	}
+	if (typeof late.p50 === "number" && typeof early?.p50 === "number" && late.p50 > Math.max(early.p50 * 3.5, early.p50 + 5)) {
+		failures.push(`B11 turn time grew with the history: ${early.p50}ms early -> ${late.p50}ms late`);
+	}
+}
+
 // 4. naf campaign: the ≥10x headroom invariant (per classify.mjs) and an
 // ops/token no-regression watch for exempt rows (their metric is still
 // monitored even though they carry no 10x target).
@@ -112,6 +135,7 @@ const headroomMisses = [];
 const opsRegressions = [];
 if (campaign === "naf") {
 	for (const row of classifyRows(before)) {
+		if (RETIRED_ROWS.has(row.id)) continue;
 		const aRow = afterMap.get(row.id);
 		if (!aRow) {
 			failures.push(`${row.id}: missing in after run`);

@@ -14,9 +14,9 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 	pitypesafe "github.com/MichaelKinsy/pigpen/components/pi-typesafe-api"
 	"github.com/MichaelKinsy/pigpen/components/pi-typesafe-api/ui"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 func isolate(t *testing.T) string {
@@ -39,28 +39,30 @@ func (f doerFunc) Do(r *http.Request) (*http.Response, error) { return f(r) }
 
 // loginRig runs a test extension whose /login command calls the helpers under test.
 type loginRig struct {
-	t          *testing.T
-	host       *Host
-	custom     any // nil: cancelled; string: typed key; "unsupported": no custom components
-	inputText  string
-	modelCalls atomic.Int32
-	result     *ui.LoginResult
-	ensured    *ui.EnsureResult
-	err        error
-	backend    any
-	ensure     bool
+	t             *testing.T
+	host          *Host
+	custom        any // nil: cancelled; string: typed key; "unsupported": no custom components
+	inputText     string
+	modelCalls    atomic.Int32
+	decisionCalls atomic.Int32
+	result        *ui.LoginResult
+	ensured       *ui.EnsureResult
+	err           error
+	backend       any
+	ensure        bool
 }
 
 func newLoginRig(t *testing.T, hasUI bool) *loginRig {
 	t.Helper()
 	r := &loginRig{t: t}
 	opts := ui.LoginOptions{HTTPClient: doerFunc(func(req *http.Request) (*http.Response, error) {
-		if !strings.HasSuffix(req.URL.Path, "/v1/models") {
-			t.Errorf("unexpected request to %s", req.URL)
-			return nil, io.ErrUnexpectedEOF
+		if strings.HasSuffix(req.URL.Path, "/v1/models") {
+			r.modelCalls.Add(1)
+			body, _ := json.Marshal(map[string]any{"models": []any{map[string]any{"name": "jev-latest", "description": "", "release_date": "2026-01-01"}, map[string]any{"name": "jev-preview", "description": "", "release_date": "2026-01-01"}}})
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(bytes.NewReader(body))}, nil
 		}
-		r.modelCalls.Add(1)
-		body, _ := json.Marshal(map[string]any{"models": []any{map[string]any{"name": "jev-latest", "description": "", "release_date": "2026-01-01"}, map[string]any{"name": "jev-preview", "description": "", "release_date": "2026-01-01"}}})
+		r.decisionCalls.Add(1)
+		body, _ := json.Marshal(map[string]any{"model": "typesafe/jev-1.13", "answers": map[string]any{"key": map[string]any{"type": "noul", "noul": 0.99}}, "usage": map[string]any{"input_tokens": 10, "output_tokens": 0}})
 		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(bytes.NewReader(body))}, nil
 	})}
 	ext := sdk.New("ui-test")
@@ -185,24 +187,33 @@ func TestLogin(t *testing.T) {
 			t.Fatalf("second call reuses the stored key: %+v %v", r.ensured, r.err)
 		}
 	})
-	tw(t, "login", "ensureApiKey for another backend uses its environment variable and never opens the TypeSafe login", func(t *testing.T) {
-		agent := isolate(t)
+	tw(t, "login", "another backend keeps its own key: its environment variable wins, otherwise its own login stores it", func(t *testing.T) {
+		isolate(t)
+		t.Setenv("OPENROUTER_API_KEY", "")
 		r := newLoginRig(t, true)
 		r.ensure = true
-		// A stored TypeSafe key does not satisfy OpenRouter, and the prompt must not run: it would verify against api.typesafe.ai.
+		// A stored TypeSafe key does not satisfy OpenRouter: the store is keyed by backend.
 		r.custom = "ts_live_key_0123456789abcdef"
 		r.run()
-		if r.err != nil || r.ensured == nil || r.ensured.Login == nil || r.ensured.Login.Path != filepath.Join(agent, "pi-typesafe", "auth.json") {
+		if r.err != nil || r.ensured == nil || r.ensured.Login == nil || r.ensured.Login.Models != 2 {
 			t.Fatalf("typesafe login: %+v %v", r.ensured, r.err)
 		}
+		// OpenRouter's model list is public, so the login proves the key with one request and stores it under its own name.
 		r.backend = "openrouter"
+		r.custom = "sk-or-0123456789abcdef"
 		r.run()
-		if !isCode(r.err, pitypesafe.CodeConfiguration) || !strings.Contains(r.err.Error(), "OPENROUTER_API_KEY") || r.modelCalls.Load() != 1 {
-			t.Fatalf("openrouter: %v models=%d", r.err, r.modelCalls.Load())
+		if r.err != nil || r.ensured == nil || r.ensured.Source != pitypesafe.SourceStored || r.ensured.Login == nil || r.ensured.Login.Models != -1 {
+			t.Fatalf("openrouter login: %+v %v", r.ensured, r.err)
+		}
+		if r.decisionCalls.Load() != 1 || r.modelCalls.Load() != 1 {
+			t.Fatalf("one request proves the key: decisions=%d models=%d", r.decisionCalls.Load(), r.modelCalls.Load())
+		}
+		if got, _ := pitypesafe.ReadStoredAPIKey("openrouter"); got != "sk-or-0123456789abcdef" {
+			t.Fatalf("stored openrouter = %q", got)
 		}
 		t.Setenv("OPENROUTER_API_KEY", "sk-or-0123456789abcdef")
 		r.run()
-		if r.err != nil || r.ensured == nil || r.ensured.Source != pitypesafe.SourceEnvironment || r.modelCalls.Load() != 1 {
+		if r.err != nil || r.ensured == nil || r.ensured.Source != pitypesafe.SourceEnvironment || r.modelCalls.Load() != 1 || r.decisionCalls.Load() != 1 {
 			t.Fatalf("openrouter env: %+v %v", r.ensured, r.err)
 		}
 	})

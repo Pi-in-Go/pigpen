@@ -2,7 +2,7 @@
  * Single task-counting implementation (P1-10).
  *
  * Previously ~5 copies of the same subtree walker lived in goal-policy,
- * goal-auditor, widgets/goal-widget, widgets/task-list-overlay, and
+ * goal-auditor, widgets/goal-widget, and
  * prompts/goal-prompts, with subtly different shapes. All call sites now use
  * this one walker. `doneIncludesSkipped` is explicit so "skipped counts as
  * done" semantics can never drift silently again: today every call site uses
@@ -12,7 +12,7 @@
 
 import type { GoalTask } from "./goal-record.ts";
 
-export interface TaskSubtreeCounts {
+interface TaskSubtreeCounts {
 	total: number;
 	/** Done count: complete, or complete+skipped when doneIncludesSkipped. */
 	complete: number;
@@ -47,13 +47,7 @@ export function countTaskSubtree(
 		total,
 		complete: done,
 		skipped: rawSkipped,
-		pending: total - done,
+		pending: total - rawComplete - rawSkipped,
 		...(opts.collectPending ? { pendingTasks } : {}),
 	};
-}
-
-/** Total node count only (task-list tools / overlay header counts). */
-export function countAllTasks(tasks: readonly GoalTask[] | undefined): number {
-	if (!tasks) return 0;
-	return countTaskSubtree(tasks).total;
 }

@@ -3,7 +3,7 @@ import {
   isPiMcpToolName,
   PI_MCP_TOOL_PREFIX,
 } from "#src/access-intent/tool-kind";
-import type { FlatPermissionConfig, PatternValue } from "#src/types";
+import type { FlatPermissionConfig } from "#src/types";
 import { isDenyWithReason, isPermissionState } from "#src/types";
 import type { Rule, Ruleset } from "./rule";
 
@@ -13,30 +13,41 @@ import type { Rule, Ruleset } from "./rule";
  */
 type SurfaceValue = NonNullable<FlatPermissionConfig[string]>;
 
-/** A surface's pattern → action map. */
-type PatternMap = Record<string, PatternValue>;
+/** One surface and what a policy file says about it. */
+export type SurfaceEntry = readonly [surface: string, value: SurfaceValue];
 
 /**
- * Rewrite one scope's flat permission object so the bare `path` and
- * `external_directory` sugar keys are replaced by their directional members
+ * One scope's flat permission object as surface entries, with the bare `path`
+ * and `external_directory` sugar keys replaced by their directional members
  * (ADR 0013 §4).
  *
  * After expansion **no rule lives on a bare family surface at all** — that is
  * what makes `PermissionResolver`'s family fold the read path.
  *
- * The intra-surface merge order is normative: sugar-derived entries come first
- * and explicit directional entries append after them, whatever the keys'
- * textual order in the file, so a config and its key-order-swapped twin mean
- * the same thing. A pattern the explicit entry redefines is emitted once, at
- * the explicit entry's position, so last-match-wins gives it the final say.
+ * Constraint: see constraints.md, "No rule sits on a bare path family".
  *
- * Called per scope at load, before composition — so origins stay attributed to
- * the authoring scope rather than collapsing to `builtin`.
+ * Constraint: the intra-surface order is normative. A directional surface the
+ * file writes both ways has two entries, the sugar-derived one first and the
+ * explicit one right after it, whatever the keys' textual order in the file, so
+ * a config and its key-order-swapped twin mean the same thing. Both sit where
+ * the first of the two keys was written, since a wildcard surface between them
+ * (`path_*`) is decided by textual order.
+ *
+ * Constraint: a pattern both entries define stays in both; composition drops the
+ * redefined one. See constraints.md, "A suspended rule redefines nothing".
+ *
+ * Called per scope at load, before composition — so each rule it yields is
+ * attributed to the scope that wrote it.
  */
 export function expandDirectionalSugar(
   permission: FlatPermissionConfig,
-): FlatPermissionConfig {
-  const expanded: FlatPermissionConfig = {};
+): SurfaceEntry[] {
+  const valuesBySurface = new Map<string, SurfaceValue[]>();
+  const valuesOf = (surface: string): SurfaceValue[] => {
+    const values = valuesBySurface.get(surface) ?? [];
+    valuesBySurface.set(surface, values);
+    return values;
+  };
   for (const [surface, value] of Object.entries(permission)) {
     // A key present with an explicit `undefined` value carries no rules.
     // `Object.entries` resolves to the catchall's non-optional value type, so
@@ -47,58 +58,40 @@ export function expandDirectionalSugar(
     if (value === undefined) continue;
     const members = surfaceFamilyMembers(surface);
     if (members === null) {
-      // A directional key the sugar already absorbed keeps the merged value.
-      if (!Object.hasOwn(expanded, surface)) expanded[surface] = value;
+      valuesOf(surface).push(value);
       continue;
     }
     for (const member of members) {
-      expanded[member] = appendExplicitEntries(value, permission[member]);
+      valuesOf(member).unshift(value);
     }
   }
-  return expanded;
-}
-
-/** The sugar-derived entries, followed by the explicit directional entries. */
-function appendExplicitEntries(
-  sugar: SurfaceValue,
-  explicit: SurfaceValue | undefined,
-): SurfaceValue {
-  if (explicit === undefined) {
-    return typeof sugar === "string" ? sugar : { ...sugar };
-  }
-  const explicitPatterns = toPatternMap(explicit);
-  const sugarPatterns = Object.fromEntries(
-    Object.entries(toPatternMap(sugar)).filter(
-      ([pattern]) => !Object.hasOwn(explicitPatterns, pattern),
-    ),
+  return [...valuesBySurface].flatMap(([surface, values]) =>
+    values.map((value): SurfaceEntry => [surface, value]),
   );
-  return { ...sugarPatterns, ...explicitPatterns };
-}
-
-/** A catch-all string is shorthand for `{ "*": action }` (see `normalizeFlatConfig`). */
-function toPatternMap(value: SurfaceValue): PatternMap {
-  return typeof value === "string" ? { "*": value } : value;
 }
 
 /**
- * Convert a flat permission config into a Ruleset.
+ * Convert a policy file's surface entries into rule bodies, which the caller
+ * stamps with the provenance only it knows.
  *
- * Each key is a surface name. A string value is shorthand for
- * `{ "*": action }`. An object value maps patterns to actions.
+ * A string value is shorthand for `{ "*": action }`. An object value maps
+ * patterns to actions.
  * A pattern value may be a PermissionState string or a `DenyWithReason`
  * object (`{ action: "deny", reason?: string }`).
  * Invalid action values are silently skipped.
  *
- * The universal fallback key `"*"` is included if present — callers
+ * The universal fallback surface `"*"` is included if present — callers
  * that use `"*"` only for `synthesizeDefaults()` should strip it before
  * calling this function.
  */
-export function normalizeFlatConfig(permission: FlatPermissionConfig): Ruleset {
-  const rules: Rule[] = [];
-  for (const [surface, value] of Object.entries(permission)) {
+export function normalizeFlatConfig(
+  entries: readonly SurfaceEntry[],
+): Omit<Rule, "origin" | "layer">[] {
+  const rules: Omit<Rule, "origin" | "layer">[] = [];
+  for (const [surface, value] of entries) {
     if (typeof value === "string") {
       if (isPermissionState(value)) {
-        rules.push({ surface, pattern: "*", action: value, origin: "builtin" });
+        rules.push({ surface, pattern: "*", action: value });
       }
       // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- defensive null check; value type does not include null but runtime JSON may
     } else if (typeof value === "object" && value !== null) {
@@ -109,10 +102,9 @@ export function normalizeFlatConfig(permission: FlatPermissionConfig): Ruleset {
             pattern,
             action: "deny",
             reason: action.reason,
-            origin: "builtin",
           });
         } else if (isPermissionState(action)) {
-          rules.push({ surface, pattern, action, origin: "builtin" });
+          rules.push({ surface, pattern, action });
         }
       }
     }
@@ -136,22 +128,31 @@ export interface McpToolKeyRelocation {
  * only rule that reached it. The tool now resolves on `mcp`, where its full
  * name is one of its candidates, so the same key is the same rule there.
  *
- * The copies are appended after every other rule, in their original order:
- * the key was the only rule that applied to the tool before, so it keeps the
- * final say over the `mcp` rules that newly reach it. The original rule stays
- * where it was, because a key such as `mcp__*` also matches tools that still
- * resolve on their own name (`mcp__foo`), and moving it would drop them. A key
- * that can name no Pi MCP tool (`mcp__foo`) is not copied, and a non-`*`
- * pattern under any key never matched (a tool surface is evaluated with `*`).
+ * Constraint: the copies are appended after every other rule, in their original
+ * order. The key was the only rule that applied to the tool before, so it keeps
+ * the final say over the `mcp` rules that newly reach it.
+ *
+ * Constraint: the original rule stays where it was, because a key such as
+ * `mcp__*` also matches tools that still resolve on their own name
+ * (`mcp__foo`), and moving it would drop them. A key that can name no Pi MCP
+ * tool (`mcp__foo`) is not copied, and a non-`*` pattern under any key never
+ * matched (a tool surface is evaluated with `*`).
  */
 export function relocateMcpToolKeyRules(rules: Ruleset): McpToolKeyRelocation {
-  const relocated = rules
-    .filter((rule) => rule.pattern === "*" && canNamePiMcpTool(rule.surface))
-    .map((rule): Rule => ({ ...rule, surface: "mcp", pattern: rule.surface }));
+  const relocated = rules.flatMap((rule) => mcpSurfaceCopyOf(rule) ?? []);
   return {
     rules: [...rules, ...relocated],
     relocatedKeys: relocated.map((rule) => rule.pattern),
   };
+}
+
+/**
+ * The copy {@link relocateMcpToolKeyRules} makes of `rule` on the `mcp`
+ * surface, or `null` for a rule it does not copy.
+ */
+export function mcpSurfaceCopyOf(rule: Rule): Rule | null {
+  if (rule.pattern !== "*" || !canNamePiMcpTool(rule.surface)) return null;
+  return { ...rule, surface: "mcp", pattern: rule.surface };
 }
 
 /**

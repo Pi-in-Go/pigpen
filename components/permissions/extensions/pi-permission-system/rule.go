@@ -4,12 +4,26 @@ import "strings"
 
 // Port of src/policy/rule.ts, restrictiveness.ts, permission-merge.ts, scope-merge.ts and the rule parts of normalize.ts.
 
-// Rule is the atomic unit of policy. Layer "" is no layer; Reason nil is no reason.
+// RuleOrigin is the structured provenance of a rule: its layer and, for a config rule, the scope and
+// policy file that wrote it; for a session rule, how it was granted. A default rule names the policy
+// file that set the universal "*" when one did.
+type RuleOrigin struct {
+	Layer     string // "default", "baseline", "config" or "session"
+	Scope     string // "global", "global-local", "project", "project-local", "agent", "project-agent"
+	File      string // policy file path for a default or config rule
+	GrantedBy string // how a session rule was granted ("prompt", "forwarded", "serving", "command")
+}
+
+func (o RuleOrigin) isConfig() bool  { return o.Layer == "config" }
+func (o RuleOrigin) isSession() bool { return o.Layer == "session" }
+
+// Rule is the atomic unit of policy. Reason nil is no reason; Floor is "fail-closed" when the
+// fail-closed clamp rewrote this rule's action.
 type Rule struct {
 	Surface, Pattern, Action string
 	Reason                   *string
-	Layer                    string
-	Origin                   string
+	Origin                   RuleOrigin
+	Floor                    string
 }
 
 // Ruleset is an ordered list of rules; later rules win.
@@ -49,31 +63,20 @@ func lastMatch(rules Ruleset, pred func(Rule) bool) (Rule, bool) {
 	return Rule{}, false
 }
 
-// RewriteAsksToYolo turns every ask into an allow tagged "yolo"; deny and allow pass through.
-func RewriteAsksToYolo(rules Ruleset) Ruleset {
-	out := make(Ruleset, len(rules))
-	for i, r := range rules {
-		if r.Action == "ask" {
-			r.Action, r.Origin = "allow", "yolo"
-		}
-		out[i] = r
-	}
-	return out
-}
-
-// FloorAllowsToAsk turns every allow into an ask tagged "fail-closed"; deny and ask pass through.
+// FloorAllowsToAsk turns every allow into an ask marked floor "fail-closed"; deny and ask pass through.
 func FloorAllowsToAsk(rules Ruleset) Ruleset {
 	out := make(Ruleset, len(rules))
 	for i, r := range rules {
 		if r.Action == "allow" {
-			r.Action, r.Origin = "ask", "fail-closed"
+			r.Action, r.Floor = "ask", "fail-closed"
 		}
 		out[i] = r
 	}
 	return out
 }
 
-// Evaluate returns the last rule whose surface and pattern match, or a synthetic builtin rule with defaultAction ("" is ask).
+// Evaluate returns the last rule whose surface and pattern match, or a synthetic default rule with defaultAction
+// ("" is ask) carrying default layer origin.
 func Evaluate(surface, pattern string, rules Ruleset, f PathFlavor, defaultAction string) Rule {
 	if r, ok := lastMatch(rules, func(r Rule) bool { return ruleMatches(r, surface, pattern, f) }); ok {
 		return r
@@ -81,7 +84,7 @@ func Evaluate(surface, pattern string, rules Ruleset, f PathFlavor, defaultActio
 	if defaultAction == "" {
 		defaultAction = "ask"
 	}
-	return Rule{Surface: surface, Pattern: pattern, Action: defaultAction, Origin: "builtin"}
+	return Rule{Surface: surface, Pattern: pattern, Action: defaultAction, Origin: RuleOrigin{Layer: "default"}}
 }
 
 // IsSurfaceFullyDenied reports whether every value on the surface resolves to deny, probing the catch-all and each configured pattern.
@@ -152,9 +155,63 @@ func EvaluateAnyValue(surface string, values []string, rules Ruleset, f PathFlav
 	return Found{Evaluate(surface, fallback, rules, f, ""), fallback}
 }
 
+// evaluateWithSessionLayer evaluates the composed rules first; a composed deny is final, and only
+// otherwise do session rules take part, last-match-wins (ADR 0016 §7).
+func evaluateWithSessionLayer(surface string, values []string, composed, session Ruleset, f PathFlavor) Found {
+	found := EvaluateAnyValue(surface, values, composed, f)
+	if found.Rule.Action == "deny" || len(session) == 0 {
+		return found
+	}
+	all := make(Ruleset, 0, len(composed)+len(session))
+	all = append(all, composed...)
+	all = append(all, session...)
+	return EvaluateAnyValue(surface, values, all, f)
+}
+
+// denyPatternsCoveredBy returns the deny patterns on surface that a session pattern would cover, given its
+// spellings, so a suggestion can say so before it is offered. Each deny pattern is probed as a value.
+func denyPatternsCoveredBy(surface string, spellings []string, rules Ruleset, f PathFlavor) []string {
+	matchOptions := pathMatchOptions(surface, f)
+	var out []string
+	seen := map[string]bool{}
+	for _, rule := range rules {
+		if rule.Action != "deny" || !WildcardMatch(rule.Surface, surface, nil) || seen[rule.Pattern] {
+			continue
+		}
+		value := expandHomePath(rule.Pattern)
+		valueAbsolute := isAbsolutePolicyValue(value)
+		matched := false
+		for _, sp := range spellings {
+			if pathSurfaces[surface] && valueAbsolute && !isAbsolutePolicyValue(sp) {
+				continue
+			}
+			if WildcardMatch(sp, value, matchOptions) {
+				matched = true
+				break
+			}
+		}
+		if matched && Evaluate(surface, value, rules, f, "").Action == "deny" {
+			seen[rule.Pattern] = true
+			out = append(out, rule.Pattern)
+		}
+	}
+	return out
+}
+
+func isAbsolutePolicyValue(v string) bool {
+	if strings.HasPrefix(v, "/") || strings.HasPrefix(v, `\`) {
+		return true
+	}
+	if len(v) >= 3 && v[1] == ':' && (v[2] == '/' || v[2] == '\\') {
+		return true
+	}
+	return false
+}
+
 // CheckResult is the part of the original's PermissionCheckResult the restrictiveness helpers read.
 type CheckResult struct {
-	ToolName, State, MatchedPattern, Origin string
+	ToolName, State, MatchedPattern string
+	Origin                          RuleOrigin
 }
 
 var restrictiveness = map[string]int{"allow": 0, "ask": 1, "deny": 2}
@@ -180,7 +237,8 @@ func PickMostRestrictive(results []*CheckResult) *CheckResult {
 
 // ---- config merging ----
 
-// MergeFlatPermissions overlays `override` on `base`: two pattern maps merge key by key, anything else is replaced.
+// MergeFlatPermissions overlays `override` on `base`: two pattern maps merge key by key, a pattern-map override
+// keeps a string base as its "*" entry unless it sets its own, and anything else is replaced.
 func MergeFlatPermissions(base, override *jsObject) *jsObject {
 	merged := base.clone()
 	for _, k := range override.order() {
@@ -191,13 +249,25 @@ func MergeFlatPermissions(base, override *jsObject) *jsObject {
 		}
 		bo, bok := merged.vals[k].(*jsObject)
 		vo, vok := v.(*jsObject)
-		if bok && vok {
+		switch {
+		case vok && bok:
 			m := bo.clone()
 			for _, pk := range vo.order() {
 				m.set(pk, vo.vals[pk])
 			}
 			merged.set(k, m)
-		} else {
+		case vok:
+			if s, isString := merged.vals[k].(string); isString {
+				m := newObject()
+				m.set("*", s)
+				for _, pk := range vo.order() {
+					m.set(pk, vo.vals[pk])
+				}
+				merged.set(k, m)
+			} else {
+				merged.set(k, v)
+			}
+		default:
 			merged.set(k, v)
 		}
 	}
@@ -207,6 +277,7 @@ func MergeFlatPermissions(base, override *jsObject) *jsObject {
 // Scope is one config scope's permission map (nil when it has none).
 type Scope struct {
 	Name       string
+	File       string
 	Permission *jsObject
 }
 
@@ -236,6 +307,17 @@ func MergeScopesWithOrigins(scopes []Scope) Merged {
 				for _, p := range vo.order() {
 					origins[surface][p] = sc.Name
 				}
+			} else if _, baseIsString := merged.vals[surface].(string); baseIsString && valueObject {
+				// A pattern-map override keeps a string base as its "*" catch-all; that entry keeps the
+				// origin of the scope that wrote the string.
+				so := origins[surface]
+				if so == nil {
+					so = map[string]string{}
+				}
+				for _, p := range vo.order() {
+					so[p] = sc.Name
+				}
+				origins[surface] = so
 			} else {
 				so := map[string]string{}
 				if _, isString := value.(string); isString {
@@ -354,21 +436,21 @@ func NormalizeFlatConfig(permission *jsObject) Ruleset {
 		switch value := permission.vals[surface].(type) {
 		case string:
 			if a, ok := isPermissionState(value); ok {
-				rules = append(rules, Rule{Surface: surface, Pattern: "*", Action: a, Origin: "builtin"})
+				rules = append(rules, Rule{Surface: surface, Pattern: "*", Action: a})
 			}
 		case *jsObject:
 			for _, pattern := range value.order() {
 				action := value.vals[pattern]
 				if reason, ok := denyWithReason(action); ok {
-					rules = append(rules, Rule{Surface: surface, Pattern: pattern, Action: "deny", Reason: reason, Origin: "builtin"})
+					rules = append(rules, Rule{Surface: surface, Pattern: pattern, Action: "deny", Reason: reason})
 				} else if a, ok := isPermissionState(action); ok {
-					rules = append(rules, Rule{Surface: surface, Pattern: pattern, Action: a, Origin: "builtin"})
+					rules = append(rules, Rule{Surface: surface, Pattern: pattern, Action: a})
 				}
 			}
 		case []any:
 			for i, action := range value {
 				if a, ok := isPermissionState(action); ok {
-					rules = append(rules, Rule{Surface: surface, Pattern: itoa(i), Action: a, Origin: "builtin"})
+					rules = append(rules, Rule{Surface: surface, Pattern: itoa(i), Action: a})
 				}
 			}
 		}

@@ -1,9 +1,14 @@
 import type { AccessPath } from "#src/access-intent/access-path";
 import type { ToolPathSource } from "#src/access-intent/tool-input-path";
 import { classifyToolKind } from "#src/access-intent/tool-kind";
+import type { Decider } from "#src/authority/decider";
+import {
+  type DecisionOutcome,
+  resolutionFor,
+  setterOf,
+} from "#src/authority/decision-resolution";
 import type { ForwardedAccessFacts } from "#src/authority/permission-forwarding";
 import type { PromptPermissionDetails } from "#src/authority/permission-prompter";
-import type { PermissionDecisionResolution } from "#src/service/permission-events";
 import type { PermissionCheckResult } from "#src/types";
 import type { DecisionEventFacts } from "./descriptor";
 import type { ToolCallContext } from "./types";
@@ -133,52 +138,30 @@ export function deriveDecisionValue(
  * that is otherwise duplicated across the session-hit path and the gate-result
  * path in `runGateCheck`. The request id is stamped by the runner, which is
  * where it was minted.
+ *
+ * The result and the resolution are both read off the decider and the outcome
+ * here, so the two fields of one event cannot disagree.
+ *
+ * Constraint: see constraints.md, "A decider becomes a resolution in one
+ * place".
  */
 export function buildDecisionEvent(
   decision: { surface: string; value: string },
-  check: Pick<PermissionCheckResult, "origin" | "matchedPattern">,
+  check: Pick<PermissionCheckResult, "origin" | "ruleFloor" | "matchedPattern">,
   agentName: string | null,
-  result: "allow" | "deny",
-  resolution: PermissionDecisionResolution,
+  decidedBy: Decider,
+  outcome: DecisionOutcome,
 ): DecisionEventFacts {
   return {
     surface: decision.surface,
     value: decision.value,
-    result,
-    resolution,
+    result: outcome.approved ? "allow" : "deny",
+    resolution: resolutionFor(decidedBy, outcome),
     // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- ?? null normalises undefined to null for the log record
     origin: check.origin ?? null,
     agentName: agentName ?? null,
     matchedPattern: check.matchedPattern ?? null,
+    setter: setterOf(decidedBy),
+    ruleFloor: check.ruleFloor ?? null,
   };
-}
-
-/**
- * The standing yolo grant covering a gate's resolved check, or `null` when
- * yolo does not answer it.
- *
- * yolo is primarily recorded authority: `rewriteAsksToYolo` turns every `ask`
- * rule into an `allow` tagged `origin: "yolo"` at composition (#526), and the
- * first arm recognizes that grant. The second arm covers an `ask` synthesized
- * *after* resolution — the bash wrapper floor (#481, #490) and the two
- * fail-closed parse sentinels, `<unparseable-bash-command>` (#452) and
- * `<unparsed-bash-subtree>` (#840) — which the ruleset rewrite cannot reach
- * because the floor is a property of a parsed command unit, not of a pattern
- * (#712). The synthetic `matchedPattern` is preserved so the review
- * log still shows why the ask was raised, while `origin: "yolo"` records why it
- * was granted.
- *
- * A `deny` matches neither arm, so an explicit deny survives yolo.
- */
-export function resolveYoloGrant(
-  check: PermissionCheckResult,
-  yoloEnabled: boolean,
-): PermissionCheckResult | null {
-  if (check.state === "allow" && check.origin === "yolo") {
-    return check;
-  }
-  if (check.state === "ask" && yoloEnabled) {
-    return { ...check, state: "allow", origin: "yolo" };
-  }
-  return null;
 }

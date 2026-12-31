@@ -36,7 +36,8 @@ Two distinct discriminated unions encode the seam, with exactly one converter be
 - `ResolvedAccessIntent = ToolAccessIntent | PathValuesAccessIntent` — what the manager consumes.
 
 `PermissionResolver.toResolvedIntent` is the **only** function that converts `access-path` → `path-values`, calling `path.matchValues()` exactly once.
-Its JSDoc already states the intent: "Tell-Don't-Ask: the resolver asks an `AccessPath` for its `matchValues()`, so the low-level manager never imports the value object." `PermissionManager.check` consumes `ResolvedAccessIntent` and has zero imports from `access-intent/access-path` — the manager's entire path contract is a `string[]` plus a surface name.
+Its JSDoc already states the intent: "Tell-Don't-Ask: the resolver asks an `AccessPath` for its `matchValues()`, so the low-level manager never imports the value object."
+`PermissionManager.check` consumes `ResolvedAccessIntent` and has zero imports from `access-intent/access-path` — the manager's entire path contract is a `string[]` plus a surface name.
 
 ## Decision
 
@@ -52,6 +53,11 @@ To keep the invariant from eroding silently, an ESLint `no-restricted-imports` r
 Collapsing the boundary would then require an explicit, reviewed lint exception rather than an unremarked import.
 
 This decision is non-breaking: no runtime behavior changes, no public type changes, no config changes.
+
+Note, 2026-12-23: the resolver is no longer the only producer of `path-values`, nor the only caller of `matchValues()`.
+A forwarded request builds a `path-values` intent from the match values the child fixed (`buildResolvedIntentFromMatchValues`), and a service query on `mcp` builds one from the target it names (`buildAccessIntentForSurface`).
+`accessFactsFromPath`, which fixes the values a forwarded request carries, and the bash path resolver also call `matchValues()`.
+The boundary itself is unchanged: the resolver is still the only place an `access-path` intent becomes `path-values`, gates never emit `path-values`, and the manager never imports `AccessPath`.
 
 ## Consequences
 

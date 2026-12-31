@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 
-	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 	pitypesafe "github.com/MichaelKinsy/pigpen/components/pi-typesafe-api"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 const ownModelMsg = "Submitted state and questions will be sent to the provider of the model PiG is configured with (the own-model backend) and may incur charges there. Nothing is sent to api.typesafe.ai. Do not include secrets. The extension does not collect files or conversation history. Results are model judgments, not proof or authorization."
@@ -16,7 +16,11 @@ func disclosure(backend string) string {
 	if backend == pitypesafe.BackendOwnModel {
 		return ownModelMsg
 	}
-	return typesafeMsg
+	route := routeFor(backend)
+	if !route.valid {
+		return typesafeMsg
+	}
+	return route.consent
 }
 
 // sampleJSON is the request the playground edits and the tool guidelines show: the payload shape is what models get
@@ -26,11 +30,35 @@ const sampleJSON = `{"state":{"message":"I was charged twice for my subscription
 	`"urgent":{"type":"noul","instructions":"Does the sender request help today?"},` +
 	`"frustration":{"type":"score","instructions":"How frustrated does the sender sound?","criteria":["Neutral request","Frustrated but civil","Angry or threatening"]}}}`
 
-func toolDescription(backend string) string {
-	return "Evaluate supplied state with independent Choice, Score, and Noul questions in one TypeSafe request. " +
+func toolMaxInputBytes(route sessionRoute) int {
+	if route.valid && route.config.Local {
+		return pitypesafe.LocalMaxInputBytes
+	}
+	return pitypesafe.DefaultMaxInputBytes
+}
+
+func toolDescriptionFor(route sessionRoute) string {
+	if !route.valid {
+		return "Evaluate supplied state with TypeSafe. Unavailable: " + route.err + " Fix or unset " + envBackend + " before calling this tool."
+	}
+	return "Evaluate supplied state with independent Choice, Score, and Noul questions in one " + route.config.Label + " request. " +
 		"Each question judges the whole state, so when several items are involved, put each item in a named state field (e.g. `reports.r1`) and ask one question per item per dimension (e.g. `r1_owner`, `r2_owner`), naming the field in the instructions; never aggregate several items into one question. " +
-		disclosure(backend) + " Requires operator opt-in via /typesafe enable or PI_TYPESAFE_ENABLED=1. " +
-		fmt.Sprintf("Limit: 32 questions, %d KiB JSON, %d attempts per session; no retries.", pitypesafe.DefaultMaxInputBytes/1024, pitypesafe.DefaultMaxRequests)
+		route.consent + " Requires operator opt-in via /typesafe enable or PI_TYPESAFE_ENABLED=1. " +
+		fmt.Sprintf("Limit: 32 questions, %d KiB JSON, %d attempts per session; no retries.", toolMaxInputBytes(route)/1024, pitypesafe.DefaultMaxRequests)
+}
+
+func toolDescription(backend string) string {
+	return toolDescriptionFor(routeFor(backend))
+}
+
+func promptSnippetFor(route sessionRoute) string {
+	if !route.valid {
+		return "TypeSafe unavailable: invalid " + envBackend + " configuration"
+	}
+	if route.config.Local {
+		return "Ask batched structured questions with " + route.config.Label + " (local 127.0.0.1 daemon; operator opt-in required)"
+	}
+	return "Ask batched structured questions with " + route.config.Label + " (external service; operator opt-in required)"
 }
 
 func toolGuidelines() []string {
@@ -67,12 +95,12 @@ func toMap(v any) any {
 // registerTool (re)registers typesafe_evaluate; registering a name again replaces the definition, which is how
 // a backend switch updates the disclosure in the tool description.
 func (s *state) registerTool() {
-	backend := s.currentBackend()
+	route := s.currentRoute()
 	s.ext.RegisterTool(sdk.ToolDefinition{
 		Name:             toolName,
 		Label:            "TypeSafe",
-		Description:      toolDescription(backend),
-		PromptSnippet:    "Ask batched structured questions with TypeSafe (external service; operator opt-in required)",
+		Description:      toolDescriptionFor(route),
+		PromptSnippet:    promptSnippetFor(route),
 		PromptGuidelines: toolGuidelines(),
 		Parameters:       pitypesafe.EvaluationSchema(),
 		// Pi validates against `parameters` after this hook.
@@ -93,13 +121,19 @@ func (s *state) registerTool() {
 var admitted = func() {}
 
 func (s *state) execute(ctx sdk.Context, params map[string]any) (any, error) {
+	route := s.currentRoute()
+	if !route.valid {
+		return nil, &pitypesafe.IntegrationError{Code: pitypesafe.CodeConfiguration, Message: route.err}
+	}
 	enabled, consent := s.admit()
 	if !enabled {
 		return nil, &pitypesafe.IntegrationError{Code: pitypesafe.CodeConfiguration, Message: "TypeSafe is disabled. Ask the operator to run /typesafe enable; do not enable it by editing configuration or environment files."}
 	}
 	admitted()
+	maxInputBytes := toolMaxInputBytes(route)
+	limits := route.config.Limits
 	// The tool admits through the same rule as the library; EvaluateRaw re-runs it idempotently.
-	request, err := pitypesafe.PrepareEvaluationRequest(params, pitypesafe.PrepareOptions{})
+	request, err := pitypesafe.PrepareEvaluationRequest(params, pitypesafe.PrepareOptions{MaxInputBytes: maxInputBytes, Limits: &limits})
 	if err != nil {
 		return nil, err
 	}
@@ -108,14 +142,15 @@ func (s *state) execute(ctx sdk.Context, params map[string]any) (any, error) {
 		return nil, err
 	}
 	if err != nil {
-		return nil, s.report(ctx, err)
+		return nil, s.report(ctx, route, err)
 	}
 	goCtx, cancel := goContext(ctx)
 	defer cancel()
 	result, err := client.EvaluateRaw(goCtx, request)
 	if err != nil {
-		return nil, s.report(ctx, err)
+		return nil, s.report(ctx, route, err)
 	}
+	s.resetCallout()
 	content, err := result.MarshalJSON()
 	if err != nil {
 		return nil, err
@@ -127,31 +162,56 @@ func (s *state) execute(ctx sdk.Context, params map[string]any) (any, error) {
 	return sdk.ToolResult{Content: string(content), Details: json.RawMessage(details)}, nil
 }
 
-// report classifies a failure and, when it means every later judgment is skipped, calls it out once.
-func (s *state) report(ctx sdk.Context, err error) error {
-	safe := pitypesafe.SafeError(err, s.currentBackend())
-	// Authentication degradation is louder than a single failed call: it means every later judgment is skipped.
-	rejected := safe.Code == pitypesafe.CodeHTTP && (safe.Status == 401 || safe.Status == 403)
-	if rejected || safe.Code == pitypesafe.CodeConfiguration {
-		status := ""
-		if safe.Status != 0 {
-			status = fmt.Sprint(safe.Status)
+func (s *state) notifyInfo(ctx sdk.Context, text string) {
+	if ctx.HasUI() {
+		ctx.Notify(text, "info")
+		return
+	}
+	_ = ctx.SendMessage(statusType, text, true, sdk.SendMessageOptions{})
+}
+
+// report classifies a failure and, when it means every later judgment will fail, calls it out once.
+func (s *state) report(ctx sdk.Context, route sessionRoute, err error) error {
+	safe := pitypesafe.SafeError(err, route.backend)
+	if pitypesafe.IsKeyRejection(safe.Status) {
+		auth, aerr := pitypesafe.GetAuthState(pitypesafe.AuthOptions{Backend: route.backend})
+		text := safe.Message
+		if aerr == nil {
+			if desc, derr := pitypesafe.DescribeAuth(auth); derr == nil {
+				text = desc.Text
+			}
 		}
-		text := "TypeSafe is not authenticated (" + safe.Message + ") Judgments will fail until the key is fixed."
-		if s.currentBackend() == pitypesafe.BackendOwnModel {
-			// The own-model backend has no key of this extension: name what failed instead.
-			text = "The own-model backend cannot answer (" + safe.Message + ") Judgments will fail until this is fixed."
+		s.callOut(ctx, fmt.Sprintf("run:%s:%d", safe.Code, safe.Status), text+" Judgments will fail until the key is fixed.")
+		return safe
+	}
+	if safe.Code == pitypesafe.CodeConfiguration {
+		hint := ""
+		if !route.config.Local {
+			if auth, aerr := pitypesafe.GetAuthState(pitypesafe.AuthOptions{Backend: route.backend}); aerr == nil && auth.Kind == pitypesafe.KeyMissing {
+				hint = s.consumeHint(hintMissingCloudKey)
+			}
 		}
-		s.callOut(ctx, "run:"+string(safe.Code)+":"+status, text)
+		s.callOut(ctx, "run:"+string(safe.Code), withOptionalLines(safe.Message+" Judgments will fail until that is fixed.", hint))
+		return safe
+	}
+	if !route.config.Local && (pitypesafe.IsContextLimitError(safe) || safe.Code == pitypesafe.CodeTimeout) {
+		kind := hintCloudContextLimit
+		if safe.Code == pitypesafe.CodeTimeout {
+			kind = hintCloudTimeout
+		}
+		if hint := s.consumeHint(kind); hint != "" {
+			s.notifyInfo(ctx, hint)
+		}
 	}
 	return safe
 }
 
 func (s *state) renderCall(_ sdk.Context, args map[string]any, _ sdk.ToolRenderContext, width int) ([]string, error) {
 	questions, _ := args["questions"].(map[string]any)
+	route := s.currentRoute()
 	where := "external request"
-	if s.currentBackend() == pitypesafe.BackendOwnModel {
-		where = "configured model"
+	if route.valid && route.config.Local {
+		where = "local 127.0.0.1"
 	}
 	return wrapText(fmt.Sprintf("TypeSafe · %d questions · %s", len(questions), where), width), nil
 }
@@ -182,8 +242,8 @@ func (s *state) renderEntry(_ sdk.Context, entry map[string]any, opts sdk.EntryR
 	return wrapText(format(data, opts.Expanded), width), nil
 }
 
-// ToolDescription is the typesafe_evaluate description for a backend: the original's text, with the own-model
-// disclosure when that backend is selected.
+// ToolDescription is the typesafe_evaluate description for a backend: the original's text, with the
+// destination disclosure of that backend.
 func ToolDescription(backend string) string { return toolDescription(backend) }
 
 // ToolGuidelines are the prompt guidelines of typesafe_evaluate, the request-shape example first.

@@ -99,10 +99,13 @@ func registerGoalEvents(c *core) {
 	// Transients are keyed per session (eventSessionKey).
 	liveRetention := newLiveTailRetention()
 	var continuationAfterSettleFor, networkErrorRecoveryAfterSettleFor *string
+	var stopLedgerEvents func()
 
 	c.pi.on("before_provider_request", func(c *core, data map[string]any) (any, error) {
+		payload := eventJS(data["payload"])
+		c.requestTrace.observe(c.eventSessionKey(), payload)
 		contents, _ := liveRetention.contents(c.eventSessionKey())
-		if out := cacheGoalHistory(eventJS(data["payload"]), contents); out != nil {
+		if out := cacheGoalHistory(payload, contents); out != nil {
 			return out, nil
 		}
 		return nil, nil
@@ -221,7 +224,9 @@ func registerGoalEvents(c *core) {
 			}
 			state += "\n\n" + buildPostCompactionGoalDelta(postCompactionDeltaArgs{goal: g, ledgerEvents: events, otherOpenCount: otherOpenCount})
 		}
-		counters = &parts.counters
+		if parts.counters != "" {
+			counters = &parts.counters
+		}
 		return state, counters, true
 	}
 
@@ -299,9 +304,15 @@ func registerGoalEvents(c *core) {
 				"Goal " + *checkpoint + " has been paused, cleared, or replaced. " +
 				"End the turn with a brief summary and yield to the user."}, nil
 		}
+		if toolName != "get_goal" {
+			c.scheduler.noteTool()
+		}
 		// Track Oracle work attempts; this does not authorize scheduling.
 		if isMeaningfulProgressToolCall(toolName, eventJS(data["args"])) {
 			c.goalWorkToolCalledThisTurn = true
+			if toolName != "update_goal" && toolName != "update_goal_task" {
+				c.scheduler.recordWork()
+			}
 			// Issue #26: record a meaningful work attempt against armed Oracle advice.
 			if c.focused != nil && hasPendingOracleAdviceForFocusedGoal(*c.focused) {
 				if armed, ok := consumeOracleFollowupMarker(*c.focused); ok {
@@ -314,16 +325,45 @@ func registerGoalEvents(c *core) {
 	})
 
 	c.pi.on("tool_execution_end", func(c *core, _ map[string]any) (any, error) {
+		if c.scheduler.isDenied() {
+			return nil, nil
+		}
 		c.touchGoalActivity() // F5
 		c.accountProgress(0)
 		return nil, nil
 	})
 
 	c.pi.on("turn_end", func(c *core, data map[string]any) (any, error) {
+		if c.scheduler.isDenied() {
+			return nil, nil
+		}
 		message := eventJS(data["message"])
 		tokens := assistantTurnTokens(message)
 		c.touchGoalActivity() // F5
 		c.accountProgress(tokens)
+		if !isAbortedAssistantMessage(message) && !isErrorAssistantMessage(message) {
+			raw := asRecord(message)
+			var usage *jsObject
+			if raw != nil {
+				usage = asRecord(raw.vals["usage"])
+			}
+			goalID := ""
+			if g := c.state(); g != nil {
+				goalID = gstr(g, "id")
+			}
+			if warning := c.cacheStats.record(usage, goalID); warning != "" {
+				note := c.requestTrace.note()
+				if note != "" {
+					warning += " " + note
+				}
+				c.h.Notify(warning, "warning")
+				if goalID != "" {
+					pct, prompt, read := c.cacheStats.lastMiss()
+					c.goalService.appendEvents(c.st, []*jsObject{ledgerEvent("goal_cache_warning", "goalId", goalID,
+						"pct", pct, "prompt", prompt, "read", read, "at", nowIso())})
+				}
+			}
+		}
 
 		if isAbortedAssistantMessage(message) {
 			// Pause only on a genuine user abort (signal fired). A provider- or transport-side abort without the signal routes into
@@ -374,6 +414,20 @@ func registerGoalEvents(c *core) {
 		invalidateGoalSettingsCache()
 		invalidateGoalPoolCache()
 		invalidateGoalLedgerCache()
+		if stopLedgerEvents != nil {
+			stopLedgerEvents()
+		}
+		outbound := newGoalOutbound(c, c.h.Cwd())
+		c.outbound = outbound
+		stopLedgerEvents = addGoalLedgerListener(func(events []*jsObject) {
+			for _, event := range events {
+				outbound.emitBus(event)
+			}
+			now := loadGoalSettings(outbound.cwd)
+			if now.module != nil || len(now.hooks) > 0 || now.sinks.jsonl != "" || now.sinks.webhook != "" || now.sinks.markdown != "" {
+				outbound.send(events, false)
+			}
+		})
 		_, _ = c.goalService.flushTurn(c.st) // P1-3: persist any buffered transaction before reload
 		if err := c.loadState(); err != nil {
 			return nil, err
@@ -510,6 +564,9 @@ func registerGoalEvents(c *core) {
 		c.runningGoalID = nil
 		continuationAfterSettleFor = nil
 		networkErrorRecoveryAfterSettleFor = nil
+		if c.scheduler.isDenied() {
+			return nil, nil
+		}
 		messages := eventJSList(data["messages"])
 
 		// Account for any tokens from aborted in-flight assistant messages so they are not silently lost (charged to the goal
@@ -594,6 +651,10 @@ func registerGoalEvents(c *core) {
 
 	c.pi.on("session_shutdown", func(c *core, _ map[string]any) (any, error) {
 		c.auditMessages.clear()
+		if stopLedgerEvents != nil {
+			stopLedgerEvents()
+			stopLedgerEvents = nil
+		}
 		c.scheduler.shutdown()
 		continuationAfterSettleFor = nil
 		networkErrorRecoveryAfterSettleFor = nil
@@ -609,6 +670,9 @@ func registerGoalEvents(c *core) {
 		c.clearGoalWidget() // Cancel UI work queued by final accounting before ctx is invalidated.
 		key := c.eventSessionKey()
 		liveRetention.clear(&key)
+		if c.outbound != nil {
+			c.outbound.waitOutbound(outboundWaitMax)
+		}
 		return nil, nil
 	})
 }

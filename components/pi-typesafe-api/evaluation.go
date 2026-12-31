@@ -21,13 +21,21 @@ func (e *Evaluation) MarshalJSON() ([]byte, error) {
 		return nil, newError(CodeResponse, "TypeSafe returned an unreadable or unexpected response.")
 	}
 	out := NewObject()
+	if e.ID != "" {
+		out.Set("id", e.ID)
+	}
+	if e.Provider != "" {
+		out.Set("provider", e.Provider)
+	}
 	if v, ok := source.Get("model"); ok {
 		out.Set("model", v)
 	}
 	if v, ok := source.Get("answers"); ok {
 		out.Set("answers", e.orderAnswers(v))
 	}
-	if v, ok := source.Get("usage"); ok {
+	if e.RawUsage != nil {
+		out.Set("usage", e.RawUsage)
+	} else if v, ok := source.Get("usage"); ok {
 		out.Set("usage", v)
 	}
 	for _, k := range source.Keys() {

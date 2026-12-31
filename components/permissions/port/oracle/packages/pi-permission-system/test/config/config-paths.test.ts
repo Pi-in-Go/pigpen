@@ -3,21 +3,22 @@ import { describe, expect, it } from "vitest";
 
 import {
   DEBUG_LOG_FILENAME,
+  getGlobalAgentsDir,
   getGlobalConfigDir,
   getGlobalConfigPath,
+  getGlobalLocalConfigPath,
   getGlobalLogsDir,
-  getLegacyExtensionConfigPath,
   getLegacyGlobalPolicyPath,
   getLegacyProjectPolicyPath,
   getProjectAgentsDir,
   getProjectConfigPath,
+  getProjectLocalConfigPath,
   REVIEW_LOG_FILENAME,
 } from "#src/config/config-paths";
 
 describe("config-paths", () => {
   const agentDir = "/home/user/.pi/agent";
   const cwd = "/projects/my-app";
-  const extensionRoot = "/opt/extensions/pi-permission-system";
 
   describe("new layout paths", () => {
     it("getGlobalConfigDir returns extensions/pi-permission-system under agentDir", () => {
@@ -44,8 +45,37 @@ describe("config-paths", () => {
       );
     });
 
+    it("getGlobalAgentsDir returns agents under agentDir", () => {
+      expect(getGlobalAgentsDir(agentDir)).toBe("/home/user/.pi/agent/agents");
+    });
+
     it("getProjectAgentsDir returns .pi/agents under cwd", () => {
       expect(getProjectAgentsDir(cwd)).toBe(join(cwd, ".pi", "agents"));
+    });
+  });
+
+  describe("machine-local files", () => {
+    it("getGlobalLocalConfigPath returns config.local.json beside the global config.json", () => {
+      expect(getGlobalLocalConfigPath(agentDir)).toBe(
+        join(
+          agentDir,
+          "extensions",
+          "pi-permission-system",
+          "config.local.json",
+        ),
+      );
+    });
+
+    it("getProjectLocalConfigPath returns config.local.json beside the project config.json", () => {
+      expect(getProjectLocalConfigPath(cwd)).toBe(
+        join(
+          cwd,
+          ".pi",
+          "extensions",
+          "pi-permission-system",
+          "config.local.json",
+        ),
+      );
     });
   });
 
@@ -59,12 +89,6 @@ describe("config-paths", () => {
     it("getLegacyProjectPolicyPath returns .pi/agent/pi-permissions.jsonc under cwd", () => {
       expect(getLegacyProjectPolicyPath(cwd)).toBe(
         join(cwd, ".pi", "agent", "pi-permissions.jsonc"),
-      );
-    });
-
-    it("getLegacyExtensionConfigPath returns config.json under extensionRoot", () => {
-      expect(getLegacyExtensionConfigPath(extensionRoot)).toBe(
-        join(extensionRoot, "config.json"),
       );
     });
   });

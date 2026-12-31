@@ -43,11 +43,16 @@ func TestModelSettings(t *testing.T) {
 	eq(t, []any{d.defaultModel, d.model["scout"]}, []any{"p/project", nil}, "scope project reads no user settings")
 
 	for body, msg := range map[string]string{
-		`{"subagents": {"defaultModel": " "}}`:                             "Subagent settings in '" + projectSettings + "' have invalid 'defaultModel'; expected a non-empty string.",
-		`{"subagents": {"defaultThinking": 1}}`:                            "have invalid 'defaultThinking'; expected a non-empty string.",
-		`{"subagents": {"agentOverrides": {"scout": "p/x"}}}`:              "Builtin override 'scout' in '" + projectSettings + "' must be an object.",
-		`{"subagents": {"agentOverrides": {"scout": {"model": true}}}}`:    "Builtin override 'scout' in '" + projectSettings + "' has invalid 'model'; expected a string or false.",
-		`{"subagents": {"agentOverrides": {"scout": {"thinking": null}}}}`: "has invalid 'thinking'; expected a string or false.",
+		`{"subagents": {"defaultModel": " "}}`:                                                     "Subagent settings in '" + projectSettings + "' have invalid 'defaultModel'; expected a non-empty string.",
+		`{"subagents": {"defaultThinking": 1}}`:                                                    "have invalid 'defaultThinking'; expected a non-empty string.",
+		`{"subagents": {"agentOverrides": {"scout": "p/x"}}}`:                                      "Builtin override 'scout' in '" + projectSettings + "' must be an object.",
+		`{"subagents": {"agentOverrides": {"scout": {"model": true}}}}`:                            "Builtin override 'scout' in '" + projectSettings + "' has invalid 'model'; expected a string or false.",
+		`{"subagents": {"agentOverrides": {"scout": {"thinking": null}}}}`:                         "has invalid 'thinking'; expected one of off, minimal, low, medium, high, xhigh, max, or false.",
+		`{"subagents": {"agentOverrides": {"scout": {"thinking": "hgih"}}}}`:                       "has invalid 'thinking'; expected one of off, minimal, low, medium, high, xhigh, max, or false.",
+		`{"subagents": {"agentOverrides": {"worker": {"modle": "x/y"}}}}`:                          "Builtin override 'worker' in '" + projectSettings + "' has unknown field 'modle'. Did you mean 'model'?",
+		`{"subagents": {"agentOverridesByProvider": {"openai": {"worker": {"toolz": ["read"]}}}}}`: "Builtin override 'agentOverridesByProvider.openai.worker' in '" + projectSettings + "' has unknown field 'toolz'. Did you mean 'tools'?",
+		`{"subagents": {"agentOverridesByProvider": []}}`:                                          "have invalid 'agentOverridesByProvider'; expected an object keyed by provider.",
+		`{"subagents": {"agentOverridesByProvider": {"openai": []}}}`:                              "have invalid 'agentOverridesByProvider.openai'; expected an object keyed by agent.",
 	} {
 		writeFile(t, projectSettings, body)
 		_, err = subagentSettingsFor(cwd, ScopeBoth)
@@ -56,6 +61,11 @@ func TestModelSettings(t *testing.T) {
 	writeFile(t, projectSettings, `{"subagents": {"agentOverrides": ["scout"]}}`)
 	_, err = subagentSettingsFor(cwd, ScopeBoth)
 	eq(t, err, nil, "an agentOverrides that is not an object is ignored, as in the original")
+
+	writeFile(t, projectSettings, `{"subagents": {"agentOverrides": {"scout": {"thinking": "high"}}, "agentOverridesByProvider": {"openai": {"worker": {"thinking": "low"}}}}}`)
+	d, err = subagentSettingsFor(cwd, ScopeBoth)
+	eq(t, err, nil, "valid provider overrides are accepted")
+	eq(t, d.thinking["scout"], "high", "an override's valid thinking level")
 }
 
 func TestModelSettingsFromTheHost(t *testing.T) {

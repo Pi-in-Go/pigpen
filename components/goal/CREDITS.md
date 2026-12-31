@@ -1,11 +1,11 @@
 # Credits
 
-`extensions/pi-goal-x` is a Go port of **pi-goal-x** 0.32.3, https://github.com/tmonk/pi-goal-x, by **Lucas (tmonk)** (its LICENSE reads
+`extensions/pi-goal-x` is a Go port of **pi-goal-x** 0.39.4, https://github.com/tmonk/pi-goal-x, by **Lucas (tmonk)** (its LICENSE reads
 "Copyright (c) 2026 Lucas").
 
 - License: MIT, from the original's `LICENSE` file, kept unmodified at [`port/oracle/LICENSE`](port/oracle/LICENSE) and used as
   the upstream `licenseFile` in `provenance.json`.
-- Commit: `64c5ace87f3400c0b55ef87f2d2912167f53dbaa` (v0.32.3).
+- Commit: `7af53e400bd8a2386c66fec7e4199bd2fd6ecaea` (v0.39.4); the port began from 0.32.3 (`64c5ace87f3400c0b55ef87f2d2912167f53dbaa`).
 - The unmodified original (its tests included, the two screenshots omitted) is kept at [`port/oracle/`](port/oracle) as the
   equivalence oracle.
 

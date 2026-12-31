@@ -464,3 +464,141 @@ func TestLineDiffEmitsTwoHunksForDifferencesAtLine5AndLine50(t *testing.T) {
 func TestSkippedTwinsStuckEvidence(t *testing.T) {
 	t.Skip("stuck.evidence (parsed failures, edit diffs, digest for the judge) is deferred: owner decision needed; the port ships the tails-only state upstream documents as stuck.evidence:false")
 }
+
+func pushAt(w *AttemptWindow, tool string, input map[string]any, out string, failed bool, dir string) {
+	w.Push(MakeAttemptAt(tool, input, text(out), failed, dir))
+}
+
+func TestStuckEditRevertDetectsAnExactAToBToAOscillation(t *testing.T) {
+	dir := t.TempDir()
+	config := stuckConfig()
+	w := NewAttemptWindow(12)
+	pushAt(w, "edit", map[string]any{"path": "src/a.ts", "oldText": "A", "newText": "B"}, "ok", false, dir)
+	if kind, _, _ := w.pendingOscillation(config); kind != "" {
+		t.Fatalf("a single edit is not a revert: %s", kind)
+	}
+	pushAt(w, "edit", map[string]any{"path": "src/a.ts", "oldText": "B", "newText": "A"}, "ok", false, dir)
+	if kind, _, _ := w.pendingOscillation(config); kind != OscillationRevert {
+		t.Fatalf("A -> B -> A not detected: %q", kind)
+	}
+	if !w.ShouldJudge(config) {
+		t.Error("oscillation does not trigger the stuck pass")
+	}
+	j := stuckJudge(0, 0, 0)
+	v := evalStuck(w, "fix the parser", config, j)
+	if !v.Stuck || v.Source != "repeat" || v.Oscillation != OscillationRevert || len(j.calls()) != 0 {
+		t.Fatalf("verdict %+v calls=%d", v, len(j.calls()))
+	}
+	mustMatch(t, v.Reasons[0], `reverted the file to an earlier state from this run \(A → B → A oscillation\)`, "reason")
+	mustMatch(t, StuckNudge(v), `Stop toggling between two edits`, "nudge")
+	// The same revert is nudged once.
+	if kind, _, _ := w.pendingOscillation(config); kind != "" {
+		t.Errorf("the same revert fired twice: %s", kind)
+	}
+	config.EditRevert = false
+	w2 := NewAttemptWindow(12)
+	pushAt(w2, "edit", map[string]any{"path": "src/a.ts", "oldText": "A", "newText": "B"}, "ok", false, dir)
+	pushAt(w2, "edit", map[string]any{"path": "src/a.ts", "oldText": "B", "newText": "A"}, "ok", false, dir)
+	if kind, _, _ := w2.pendingOscillation(config); kind != "" {
+		t.Errorf("editRevert false still fired: %s", kind)
+	}
+}
+
+func TestStuckFileThrashCountsUnverifiedEditsUntilAPassingCheck(t *testing.T) {
+	dir := t.TempDir()
+	config := stuckConfig()
+	config.FileThrashThreshold = 3
+	w := NewAttemptWindow(12)
+	for _, v := range []string{"v1", "v2"} {
+		pushAt(w, "write", map[string]any{"path": "src/a.go", "content": v}, "ok", false, dir)
+	}
+	if kind, _, _ := w.pendingOscillation(config); kind != "" {
+		t.Fatalf("below threshold: %s", kind)
+	}
+	pushAt(w, "write", map[string]any{"path": "src/a.go", "content": "v3"}, "ok", false, dir)
+	j := stuckJudge(0, 0, 0)
+	v := evalStuck(w, "edit the handler", config, j)
+	if !v.Stuck || v.Oscillation != OscillationThrash || len(j.calls()) != 0 {
+		t.Fatalf("verdict %+v calls=%d", v, len(j.calls()))
+	}
+	mustMatch(t, v.Reasons[0], `3 edits to src/a\.go without a passing check`, "reason")
+	mustMatch(t, StuckNudge(v), `Stop making unverified edits`, "nudge")
+	// A passing check resets the streak.
+	pushAt(w, "bash", cmd("go test ./..."), "ok  \tpkg\t0.1s", false, dir)
+	pushAt(w, "write", map[string]any{"path": "src/a.go", "content": "v4"}, "ok", false, dir)
+	if kind, _, _ := w.pendingOscillation(config); kind != "" {
+		t.Errorf("a passing check did not reset the edit streak: %s", kind)
+	}
+	config.FileThrashThreshold = 0
+	w2 := NewAttemptWindow(12)
+	for _, v := range []string{"v1", "v2", "v3"} {
+		pushAt(w2, "write", map[string]any{"path": "src/b.go", "content": v}, "ok", false, dir)
+	}
+	if kind, _, _ := w2.pendingOscillation(config); kind != "" {
+		t.Errorf("fileThrashThreshold 0 still fired: %s", kind)
+	}
+}
+
+func TestStuckLongCycleDetectsFailureRecurrencePastTheWindow(t *testing.T) {
+	dir := t.TempDir()
+	config := stuckConfig()
+	config.Window = 5
+	config.MinFailures = 3
+	config.LongCycleThreshold = 3
+	w := NewAttemptWindow(5)
+	pushFailure := func(name, out string) {
+		pushAt(w, "bash", cmd("pytest "+name), out, true, dir)
+	}
+	pushFailure("a", "err1")
+	pushFailure("b", "err2")
+	pushFailure("c", "err3")
+	pushFailure("d", "err4")
+	pushFailure("a", "err1")
+	pushFailure("b", "err2")
+	pushFailure("c", "err3")
+	pushFailure("b", "err2")
+	if w.ExactRepeats() >= config.MinFailures {
+		t.Fatalf("the sliding window alone would decide this: %d", w.ExactRepeats())
+	}
+	j := stuckJudge(0, 0, 0)
+	v := evalStuck(w, "fix the tests", config, j)
+	if !v.Stuck || v.Oscillation != OscillationCycle || len(j.calls()) != 0 {
+		t.Fatalf("verdict %+v calls=%d", v, len(j.calls()))
+	}
+	mustMatch(t, v.Reasons[0], `the same failure recurred 3 times across this run`, "reason")
+	mustMatch(t, StuckNudge(v), `across a long loop`, "nudge")
+	config.LongCycleThreshold = 0
+	w2 := NewAttemptWindow(5)
+	for i := 0; i < 4; i++ {
+		pushAt(w2, "bash", cmd("pytest x"), "boom", true, dir)
+	}
+	if kind, _, _ := w2.pendingOscillation(config); kind != "" {
+		t.Errorf("longCycleThreshold 0 still fired: %s", kind)
+	}
+}
+
+func TestBoundedWaitsAreExemptFromLoopDetection(t *testing.T) {
+	dir := t.TempDir()
+	config := stuckConfig()
+	w := NewAttemptWindow(12)
+	for _, c := range []string{"gh run watch 42", "gh pr checks 12 --watch", "kubectl wait --for=condition=Ready pod/api", "job wait 7"} {
+		a := MakeAttemptAt("bash", cmd(c), text("still waiting"), true, dir)
+		if !isBoundedWait(a) {
+			t.Errorf("%q is a bounded wait", c)
+		}
+		pushAt(w, "bash", cmd(c), "still waiting", true, dir)
+	}
+	if w.Failures() != 0 || w.ExactRepeats() != 0 || w.ChurnCount() != 0 {
+		t.Errorf("bounded waits counted as loops: failures=%d exact=%d churn=%d", w.Failures(), w.ExactRepeats(), w.ChurnCount())
+	}
+	if w.ShouldJudge(config) {
+		t.Error("bounded waits triggered the stuck pass")
+	}
+	j := stuckJudge(0, 0, 0)
+	if v := evalStuck(w, "wait for CI", config, j); v.Stuck || len(j.calls()) != 0 {
+		t.Errorf("bounded waits produced a verdict: %+v calls=%d", v, len(j.calls()))
+	}
+	if isBoundedWait(MakeAttemptAt("bash", cmd("gh pr checks 12"), text("ok"), false, dir)) {
+		t.Error("a plain status call is not a bounded wait")
+	}
+}

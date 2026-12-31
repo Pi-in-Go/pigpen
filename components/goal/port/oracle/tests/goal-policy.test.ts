@@ -7,10 +7,8 @@ import {
 	clearGoalCommandMessage,
 	shouldArmPostCompactReminder,
 	shouldInjectPostCompactReminder,
-	shouldQueueContinuation,
 	validateGoalBlock,
 	validateGoalCompletion,
-	validateResumeGoal,
 	type GoalPolicyRecordLike,
 } from "../extensions/goal-policy.ts";
 
@@ -63,12 +61,7 @@ test("update_goal(blocked) policy applies only to an active goal", () => {
 	assert.match(rejectedMessage(validateGoalBlock({ goal: null })), /No goal is set/);
 });
 
-test("resume and clear policy preserve human-owned lifecycle affordances", () => {
-	assert.match(rejectedMessage(validateResumeGoal(null)), /No goal is set/);
-	assert.match(rejectedMessage(validateResumeGoal(goal({ status: "complete" }))), /Goal is complete/);
-	assert.match(rejectedMessage(validateResumeGoal(goal({ status: "active", autoContinue: true }))), /already running/);
-	assert.deepEqual(validateResumeGoal(goal({ status: "paused", autoContinue: false })), { ok: true });
-
+test("clear policy preserves human-owned lifecycle affordances", () => {
 	assert.equal(clearGoalCommandMessage({ archived: true }), "Goal cleared and archived.");
 	assert.equal(clearGoalCommandMessage({ archived: false }), "No goal is set.");
 
@@ -129,10 +122,7 @@ test("resume and clear policy preserve human-owned lifecycle affordances", () =>
 	assert.ok(!skipPrecedence.includes("<approved/>"), "auditorReport must be ignored when auditSkippedReason is present");
 });
 
-test("continuation and compaction policies are deterministic", () => {
-	assert.equal(shouldQueueContinuation(goal({ status: "active", autoContinue: true })), true);
-	assert.equal(shouldQueueContinuation(goal({ status: "paused", autoContinue: true })), false);
-
+test("compaction policies are deterministic", () => {
 	assert.equal(shouldArmPostCompactReminder(sisyphus({ status: "active" })), true);
 	assert.equal(shouldArmPostCompactReminder(sisyphus({ status: "paused", autoContinue: false })), false);
 	assert.equal(shouldInjectPostCompactReminder({ pending: true, goal: sisyphus() }), true);

@@ -363,7 +363,7 @@ func readMcpServerNames(path string) []string {
 // path-bearing tools alone).
 func (p *Policy) decideMcp(tool string, targets []string, session Ruleset) Verdict {
 	surface, _, values := normalizeMcpTargets(targets)
-	found := EvaluateAnyValue(surface, values, p.sessionWith(session), PosixPathFlavor)
+	found := evaluateWithSessionLayer(surface, values, p.rules, session, PosixPathFlavor)
 	return p.outcome(found.Rule, mcpAsk(tool, found))
 }
 

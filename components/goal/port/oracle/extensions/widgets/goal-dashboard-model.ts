@@ -1,4 +1,5 @@
-import { schedulerSummary } from "../goal-scheduler-state.ts";
+import type { GoalCommands } from "../goal-controls.ts";
+import { schedulerSummaryParts } from "../goal-scheduler-state.ts";
 import { taskIndex } from "../goal-task-index.ts";
 /**
  * Shared dashboard view model (plan §6) — the single source of truth for the
@@ -11,7 +12,9 @@ import { taskIndex } from "../goal-task-index.ts";
  * the durable ledger.
  */
 
-import { displayObjectiveTitle, formatDuration, statusLabel } from "../goal-core.ts";
+import { displayObjectiveTitle, displayStatusLabel, formatDuration } from "../goal-display.ts";
+import { t } from "../i18n/index.ts";
+import { formatCompactTokens, percentageOf } from "./dashboard-format.ts";
 import type { GoalLedgerEvent } from "../goal-ledger.ts";
 import type { GoalRecord, GoalTask } from "../goal-record.ts";
 import { deriveGoalActivity, type GoalActivityItem } from "../goal-activity.ts";
@@ -24,6 +27,7 @@ export type DashboardStatusCode = "running" | "idle" | "paused" | "blocked" | "b
 
 export interface GoalDashboardModel {
 	scheduling: string[];
+	idlePacing?: string;
 	goalId: string;
 	title: string;
 
@@ -95,14 +99,18 @@ export interface DashboardTaskNode {
 	evidence?: string;
 	/** Completion timestamp (when status is complete) — the scroll anchor (§9.6). */
 	completedAt?: string;
+	/** Whole seconds a finished task took, or how long the running one has been going. Missing when the ledger no longer holds its start. */
+	seconds?: number;
 	/** Direct-child subtask total — 0 for a leaf task (§9.3 rule: direct children only). */
 	totalSubtasks: number;
 	/** Direct children complete or skipped (same "done" rule as §9.1). */
 	completedSubtasks: number;
 }
 
-export interface GoalDashboardModelOptions {
+interface GoalDashboardModelOptions {
+	commands?: GoalCommands;
 	maxAutonomousRuns?: number;
+	idleContinuationBackoff?: boolean;
 	/** Report the runs line for a finite allowance (default on). */
 	showAutonomousRuns?: boolean;
 	focused: boolean;
@@ -111,13 +119,15 @@ export interface GoalDashboardModelOptions {
 	activityLimit?: number;
 	/** §9.5: omit task sections when tasks are disabled by settings. */
 	tasksDisabled?: boolean;
+	/** The clock for the running task's elapsed time (tests pass one; default is now). */
+	now?: number;
 }
 
 // ---------------------------------------------------------------------------
 // Status derivation
 // ---------------------------------------------------------------------------
 
-export interface DashboardGoalStatus {
+interface DashboardGoalStatus {
 	code: DashboardStatusCode;
 	label: string;
 	/** Footer-status label (goal-core statusLabel: running / paused (agent) /
@@ -136,25 +146,25 @@ export function deriveGoalStatus(goal: GoalRecord): DashboardGoalStatus {
 	switch (goal.status) {
 		case "active":
 			return goal.autoContinue
-				? { code: "running", label: "In progress", footerLabel: statusLabel(goal) }
-				: { code: "idle", label: "Idle", footerLabel: statusLabel(goal) };
+				? { code: "running", label: t("In progress"), footerLabel: displayStatusLabel(goal) }
+				: { code: "idle", label: t("Idle"), footerLabel: displayStatusLabel(goal) };
 		case "paused": {
-			const who = goal.stopReason === "agent" ? " (agent)" : goal.stopReason === "user" ? " (user)" : "";
-			const status: DashboardGoalStatus = { code: "paused", label: `Paused${who}`, footerLabel: statusLabel(goal) };
+			const label = goal.stopReason === "agent" ? t("Paused (agent)") : goal.stopReason === "user" ? t("Paused (user)") : t("Paused");
+			const status: DashboardGoalStatus = { code: "paused", label, footerLabel: displayStatusLabel(goal) };
 			if (goal.pauseReason) status.reason = goal.pauseReason;
 			if (goal.pauseSuggestedAction) status.suggestedAction = goal.pauseSuggestedAction;
 			return status;
 		}
 		case "blocked": {
-			const status: DashboardGoalStatus = { code: "blocked", label: "Blocked", footerLabel: statusLabel(goal) };
+			const status: DashboardGoalStatus = { code: "blocked", label: t("Blocked"), footerLabel: displayStatusLabel(goal) };
 			if (goal.pauseReason) status.reason = goal.pauseReason;
 			if (goal.pauseSuggestedAction) status.suggestedAction = goal.pauseSuggestedAction;
 			return status;
 		}
 		case "budget_limited":
-			return { code: "budget_limited", label: "Budget limited", footerLabel: statusLabel(goal) };
+			return { code: "budget_limited", label: t("Budget limited"), footerLabel: displayStatusLabel(goal) };
 		case "complete":
-			return { code: "complete", label: "Complete", footerLabel: statusLabel(goal) };
+			return { code: "complete", label: t("Complete"), footerLabel: displayStatusLabel(goal) };
 	}
 }
 
@@ -162,7 +172,7 @@ export function deriveGoalStatus(goal: GoalRecord): DashboardGoalStatus {
 // Task progress (plan §9)
 // ---------------------------------------------------------------------------
 
-export interface TaskProgress {
+interface TaskProgress {
 	completed: number;
 	total: number;
 	percentage: number;
@@ -180,11 +190,6 @@ export function deriveTopLevelTaskProgress(goal: GoalRecord): TaskProgress | und
 	return { completed, total: tasks.length, percentage: percentageOf(completed, tasks.length) };
 }
 
-function percentageOf(done: number, total: number): number {
-	if (total <= 0) return 0;
-	return Math.min(100, Math.max(0, Math.round((done / total) * 100)));
-}
-
 // ---------------------------------------------------------------------------
 // Task tree (plan §9.2)
 // ---------------------------------------------------------------------------
@@ -195,20 +200,24 @@ function percentageOf(done: number, total: number): number {
  * so the tree and the current-task block always agree.
  */
 export function flattenTaskTree(tasks: readonly GoalTask[] | undefined, currentTaskId?: string): DashboardTaskNode[] {
- const index = taskIndex(tasks);
- return index.ordered.map(({task: t, depth}) => ({
-  id: t.id, title: t.title, status: t.status, depth, isCurrent: t.id === currentTaskId,
-  verificationContract: t.verificationContract, evidence: t.evidence, completedAt: t.completedAt,
-  totalSubtasks: t.subtasks?.length ?? 0,
-  completedSubtasks: t.subtasks?.filter(c => c.status === "complete" || c.status === "skipped").length ?? 0,
- }));
+	return flattenTaskIndex(taskIndex(tasks), currentTaskId);
+}
+
+/** flattenTaskTree for a task index the caller already has, so it is not looked up (and compared) twice. */
+function flattenTaskIndex(index: ReturnType<typeof taskIndex>, currentTaskId?: string): DashboardTaskNode[] {
+	return index.ordered.map(({task: t, depth}) => ({
+		id: t.id, title: t.title, status: t.status, depth, isCurrent: t.id === currentTaskId,
+		verificationContract: t.verificationContract, evidence: t.evidence, completedAt: t.completedAt,
+		totalSubtasks: t.subtasks?.length ?? 0,
+		completedSubtasks: t.subtasks?.filter(c => c.status === "complete" || c.status === "skipped").length ?? 0,
+		}));
 }
 
 // ---------------------------------------------------------------------------
 // Current task (plan §7.2, §9.3)
 // ---------------------------------------------------------------------------
 
-export interface CurrentTaskSubtaskProgress {
+interface CurrentTaskSubtaskProgress {
 	completedSubtasks: number;
 	totalSubtasks: number;
 	subtaskPercentage: number;
@@ -233,7 +242,7 @@ export function deriveCurrentTaskSubtaskProgress(current: { id: string }, tasks:
 	};
 }
 
-export interface DashboardCurrentTask extends CurrentTaskSubtaskProgress {
+interface DashboardCurrentTask extends CurrentTaskSubtaskProgress {
 	id: string;
 	title: string;
 	depth: number;
@@ -272,120 +281,18 @@ export function deriveCurrentTask(goal: GoalRecord, nodes: DashboardTaskNode[]):
 }
 
 // ---------------------------------------------------------------------------
-// Task-list viewport / scroll (plan §9.6)
-//
-// The task list is a window over the rendered rows. Pure functions only: the
-// widget owns the mutable offset and the re-anchor rule; the renderer owns
-// the box drawing. Anchoring means the default viewport is positioned so the
-// most recently completed task is visible — "scrolled down" to recent work
-// instead of always showing the earliest tasks.
+// Task-list viewport (task-viewport.ts)
 // ---------------------------------------------------------------------------
 
-/**
- * Index of the most recently completed node: the node with status
- * "complete" and the greatest completedAt; ties resolve to the LAST such
- * node in plan order. Returns -1 when nothing qualifies (e.g. legacy tasks
- * without a completion timestamp), in which case the viewport stays at the
- * top.
- */
-export function latestCompletedNodeIndex(nodes: readonly DashboardTaskNode[]): number {
-	let bestIndex = -1;
-	let bestAt = "";
-	for (let i = 0; i < nodes.length; i++) {
-		const node = nodes[i]!;
-		if (node.status !== "complete" || !node.completedAt) continue;
-		// `>=` keeps the LAST node among equal timestamps (most recent plan
-		// position), matching how a viewer reads "most recently done".
-		if (bestIndex === -1 || node.completedAt >= bestAt) {
-			bestIndex = i;
-			bestAt = node.completedAt;
-		}
-	}
-	return bestIndex;
-}
-
-/** Highest valid scroll offset for a list of totalRows shown in rows rows. */
-export function maxScrollOffset(totalRows: number, rows: number): number {
-	return Math.max(0, totalRows - rows);
-}
-
-/** Clamp an offset into [0, maxScrollOffset]. */
-export function clampScrollOffset(offset: number, totalRows: number, rows: number): number {
-	return Math.min(Math.max(0, Math.floor(offset)), maxScrollOffset(totalRows, rows));
-}
-
-/**
- * Default viewport offset, bottom-anchored to the most recently completed
- * task: the anchor is the LAST visible row, so the view shows the recent
- * completions (and whatever follows them in plan order) instead of the
- * earliest tasks. With no completed (or timestamped) tasks the viewport
- * starts at the top.
- */
-export function anchoredScrollOffset(nodes: readonly DashboardTaskNode[], rows: number): number {
-	const anchor = latestCompletedNodeIndex(nodes);
-	if (anchor < 0 || rows <= 0) return 0;
-	return clampScrollOffset(anchor - (rows - 1), nodes.length, rows);
-}
-
-/**
- * Task-row budget for the compact viewport by terminal width (§5.5 buckets:
- * wide ≥100, medium 70–99, narrow 50–69, minimal <50). The expanded view
- * derives its own rows from the render height.
- */
-export function compactTaskViewportRows(width: number): number {
-	if (width >= 100) return 5;
-	if (width >= 70) return 4;
-	if (width >= 50) return 3;
-	return 2;
-}
-
-/**
- * Task-row budget for the expanded dashboard's task-tree window by terminal
- * width. The widget uses this to keep the expanded panel bounded and
- * scrollable; callers that want the full tree pass rows = totalRows.
- */
-export function expandedTaskViewportRows(width: number): number {
-	if (width >= 100) return 20;
-	if (width >= 70) return 16;
-	if (width >= 50) return 12;
-	return 8;
-}
-
-/** PgUp/PgDn step: one viewport (a page) of rows. */
-export function taskViewportPageSize(rows: number): number {
-	return Math.max(1, Math.floor(rows));
-}
-
-export interface TaskListViewport {
-	totalRows: number;
-	rows: number;
-	offset: number;
-	maxOffset: number;
-	/** Rows hidden above the window (offset > 0). */
-	hiddenAbove: number;
-	/** Rows hidden below the window (offset + rows < total). */
-	hiddenBelow: number;
-}
-
-/**
- * Derive the viewport window for a list of totalRows given a clamped offset
- * and row budget. The renderer uses hiddenAbove/hiddenBelow to draw the
- * `↑ N more` / `… +N more` indicator rows.
- */
-export function deriveTaskListViewport(totalRows: number, rows: number, offset: number): TaskListViewport {
-	const safeRows = Math.max(0, Math.floor(rows));
-	const clamped = clampScrollOffset(offset, totalRows, safeRows);
-	const maxOffset = maxScrollOffset(totalRows, safeRows);
-	const visible = Math.min(safeRows, Math.max(0, totalRows - clamped));
-	return {
-		totalRows,
-		rows: safeRows,
-		offset: clamped,
-		maxOffset,
-		hiddenAbove: clamped,
-		hiddenBelow: Math.max(0, totalRows - (clamped + visible)),
-	};
-}
+export {
+	anchoredScrollOffset,
+	clampScrollOffset,
+	compactTaskViewportRows,
+	deriveTaskListViewport,
+	latestCompletedNodeIndex,
+	maxScrollOffset,
+	taskViewportPageSize,
+} from "./task-viewport.ts";
 
 function findTask(tasks: readonly GoalTask[], id: string): GoalTask | undefined {
 	for (const t of tasks) {
@@ -402,43 +309,12 @@ function findTask(tasks: readonly GoalTask[], id: string): GoalTask | undefined 
 // Activity (re-exported from the durable-ledger mapping, §12)
 // ---------------------------------------------------------------------------
 
-export { deriveGoalActivity };
-export type { GoalActivityItem, GoalActivityKind } from "../goal-activity.ts";
 
 // ---------------------------------------------------------------------------
-// Formatting helpers
+// Formatting helpers (dashboard-format.ts)
 // ---------------------------------------------------------------------------
 
-/** Compact elapsed duration, e.g. `12m47s` (shared formatter from goal-core). */
-export function formatDashboardDuration(seconds: number): string {
-	return formatDuration(seconds);
-}
-
-/** Audit header duration label from milliseconds (§15.3). */
-export function formatAuditElapsed(elapsedMs: number): string {
-	return formatDuration(Math.floor(Math.max(0, elapsedMs) / 1000));
-}
-
-/**
- * Compact token count, e.g. `18.2K`, `2.5M`, `999`. Shared display label for
- * the dashboard header and budget rows.
- */
-export function formatCompactTokens(value: number): string {
-	const safe = Math.max(0, Math.floor(value));
-	if (safe >= 1_000_000) return `${trimZero((safe / 1_000_000).toFixed(1))}M`;
-	if (safe >= 1_000) return `${trimZero((safe / 1_000).toFixed(1))}K`;
-	return String(safe);
-}
-
-function trimZero(value: string): string {
-	return value.replace(/\.0$/, "");
-}
-
-/** Budget summary, e.g. `18.2K / 50K · 36%`. */
-export function formatBudget(used: number, total: number): string {
-	const pct = total > 0 ? Math.min(100, Math.max(0, Math.round((used / total) * 100))) : 0;
-	return `${formatCompactTokens(used)} / ${formatCompactTokens(total)} · ${pct}%`;
-}
+export { formatBudget, formatCompactTokens, formatDashboardDuration } from "./dashboard-format.ts";
 
 // ---------------------------------------------------------------------------
 // Whole-model derivation
@@ -446,20 +322,45 @@ export function formatBudget(used: number, total: number): string {
 
 const presentationCache = new WeakMap<object, Map<string, {taskProgress: TaskProgress | undefined; taskTree: DashboardTaskNode[]; currentTask: DashboardCurrentTask | undefined; taskTitles: Map<string, string>}>>();
 function taskPresentation(goal: GoalRecord, disabled: boolean) {
- const index = taskIndex(disabled ? [] : goal.taskList?.tasks);
- let entries = presentationCache.get(index);
- if (!entries) { entries = new Map(); presentationCache.set(index, entries); }
- const key = `${disabled}:${goal.currentTaskId ?? ""}`;
- const hit = entries.get(key);
- if (hit) return hit;
- const taskProgress = disabled ? undefined : deriveTopLevelTaskProgress(goal);
- const tree = disabled ? [] : flattenTaskTree(index.tasks);
- const currentTask = disabled ? undefined : deriveCurrentTask(goal, tree);
- const taskTree = tree.map(n => n.id === currentTask?.id ? {...n, isCurrent: true} : n);
- const value = {taskProgress, taskTree, currentTask, taskTitles: new Map(taskTree.map(n => [n.id, n.title]))};
- if (entries.size >= 64) entries.delete(entries.keys().next().value!);
- entries.set(key, value);
- return value;
+	const index = taskIndex(disabled ? [] : goal.taskList?.tasks);
+	let entries = presentationCache.get(index);
+	if (!entries) { entries = new Map(); presentationCache.set(index, entries); }
+	const key = `${disabled}:${goal.currentTaskId ?? ""}`;
+	const hit = entries.get(key);
+	if (hit) return hit;
+	const taskProgress = disabled ? undefined : deriveTopLevelTaskProgress(goal);
+	const tree = disabled ? [] : flattenTaskIndex(index);
+	const currentTask = disabled ? undefined : deriveCurrentTask(goal, tree);
+	const taskTree = tree.map(n => n.id === currentTask?.id ? {...n, isCurrent: true} : n);
+	const value = {taskProgress, taskTree, currentTask, taskTitles: new Map(taskTree.map(n => [n.id, n.title]))};
+	if (entries.size >= 64) entries.delete(entries.keys().next().value!);
+	entries.set(key, value);
+	return value;
+}
+
+/**
+ * Add how long each task took, from the ledger's `task_started` events: a
+ * finished task runs from its start to its completion time, and the running
+ * task of an active goal runs from its start to now. A task with no recorded
+ * start (an old goal, or events the ledger has since dropped) gets no time.
+ * Returns the shared tree when there is nothing to add.
+ */
+function withTaskSeconds(tree: DashboardTaskNode[], goal: GoalRecord, events: readonly GoalLedgerEvent[], now: number): DashboardTaskNode[] {
+	if (tree.length === 0 || events.length === 0) return tree;
+	const started = new Map<string, number>();
+	for (const event of events) {
+		if (event.type !== "task_started" || event.goalId !== goal.id) continue;
+		const at = Date.parse(event.at);
+		if (Number.isFinite(at)) started.set(event.taskId, at);
+	}
+	if (started.size === 0) return tree;
+	const running = goal.status === "active" && goal.autoContinue;
+	return tree.map((node) => {
+		const from = started.get(node.id);
+		if (from === undefined) return node;
+		const to = node.status === "complete" ? Date.parse(node.completedAt ?? "") : node.isCurrent && running ? now : Number.NaN;
+		return Number.isFinite(to) && to >= from ? { ...node, seconds: Math.floor((to - from) / 1000) } : node;
+	});
 }
 
 /**
@@ -475,10 +376,12 @@ export function deriveGoalDashboardModel(
 	const { focused, otherOpenGoals, ledgerEvents = [], activityLimit, tasksDisabled = false } = options;
 
 	const status = deriveGoalStatus(goal);
-	if (goal.status === "active" && goal.scheduler?.phase === "waiting") { status.code = "idle"; status.label = "Waiting"; status.footerLabel = "waiting"; }
+	if (goal.status === "active" && goal.scheduler?.phase === "interrupted") { status.code = "idle"; status.label = t("Waiting for you"); status.footerLabel = t("waiting for you"); }
+	if (goal.status === "active" && goal.scheduler?.phase === "waiting") { status.code = "idle"; status.label = t("Waiting"); status.footerLabel = t("waiting"); }
 	// §9.5: with tasks disabled, omit task sections entirely (status,
 	// verification, usage, path, and focus remain).
- const {taskProgress, taskTree, currentTask, taskTitles} = taskPresentation(goal, tasksDisabled);
+	const {taskProgress, taskTree: plainTree, currentTask, taskTitles} = taskPresentation(goal, tasksDisabled);
+	const taskTree = withTaskSeconds(plainTree, goal, ledgerEvents, options.now ?? Date.now());
 
 	const budget =
 		goal.tokenBudget !== undefined
@@ -499,8 +402,10 @@ export function deriveGoalDashboardModel(
 	if (goal.usage.activeSeconds > 0) footerUsageBits.push(formatDuration(goal.usage.activeSeconds));
 	if (goal.usage.tokensUsed > 0) footerUsageBits.push(formatCompactTokens(goal.usage.tokensUsed));
 
+	const scheduling = schedulerSummaryParts(goal.scheduler, options.maxAutonomousRuns, options.showAutonomousRuns !== false, options.idleContinuationBackoff === true, options.commands, true);
 	return {
-		scheduling: schedulerSummary(goal.scheduler, options.maxAutonomousRuns, options.showAutonomousRuns !== false).split("\n").filter(Boolean),
+		scheduling: [scheduling.runs, ...scheduling.instructions.split("\n")].filter(Boolean),
+		idlePacing: scheduling.idlePacing,
 		goalId: goal.id,
 		title: displayObjectiveTitle(goal.objective),
 		status,

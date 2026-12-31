@@ -20,6 +20,8 @@ type accountingChargeOpts struct {
 type goalAccounting struct {
 	activeGoalID    *string
 	lastAccountedAt *int64
+	// stoppedGoalID is the goal that was being timed when accounting stopped, so its last turn can still be billed.
+	stoppedGoalID *string
 }
 
 // begin starts accounting for a goal id (or clears it when nil or empty).
@@ -28,6 +30,7 @@ func (a *goalAccounting) begin(goalID *string) {
 		goalID = nil
 	}
 	a.activeGoalID = goalID
+	a.stoppedGoalID = nil
 	if goalID != nil {
 		now := clockMs()
 		a.lastAccountedAt = &now
@@ -37,8 +40,24 @@ func (a *goalAccounting) begin(goalID *string) {
 }
 
 func (a *goalAccounting) clear() {
+	if a.activeGoalID != nil {
+		id := *a.activeGoalID
+		a.stoppedGoalID = &id
+	}
 	a.activeGoalID = nil
 	a.lastAccountedAt = nil
+}
+
+func (a *goalAccounting) reset() {
+	a.clear()
+	a.stoppedGoalID = nil
+}
+
+// takeStopped is true once if accounting stopped for this goal during the current turn.
+func (a *goalAccounting) takeStopped(goalID string) bool {
+	hit := a.stoppedGoalID != nil && *a.stoppedGoalID == goalID
+	a.stoppedGoalID = nil
+	return hit
 }
 
 func (a *goalAccounting) goalId() *string { return a.activeGoalID }

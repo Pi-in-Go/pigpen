@@ -338,7 +338,7 @@ func TestQuestionNotificationCarriesTheQuestionAndTheCall(t *testing.T) {
 	if !strings.Contains(content, "may I touch kicad/?") {
 		t.Errorf("the question: %q", content)
 	}
-	if !strings.Contains(content, "needs direction") || !strings.Contains(content, `action: "reply"`) {
+	if !strings.Contains(content, "needs direction") || !strings.Contains(content, `subagent_reply({replyTo:`) {
 		t.Errorf("the wake and the call: %q", content)
 	}
 	if !strings.Contains(content, run.id) {

@@ -1,12 +1,21 @@
 #!/usr/bin/env python3
-"""Writes extensions/pi-subagents/tooldefs.json: the four tool definitions the model sees (description and JSON Schema), taken
-from the request the ORIGINAL sent under Pi 1.0.0 (port/golden/list.jsonl), so the Go port declares the same tools."""
-import json, os
+"""Validates extensions/pi-subagents/tooldefs.json: the eight v0.91.0 core tool definitions (description and JSON Schema).
+
+The v0.73.1 oracle under port/oracle/ and its recorded golden/ request cannot generate the v0.91.0 schemas: that tool
+surface was replaced by the typed core tools in upstream src/tools/core-tools.ts. tooldefs.json was updated by hand from
+that commit (ada4dc147625ea31552940842c69357b9e1c5483) and is covered by the Go extension tests.
+"""
+import json, os, sys
 here = os.path.dirname(os.path.abspath(__file__))
-reqs = [json.loads(l) for l in open(os.path.join(here, "golden", "list.jsonl"))]
-reqs = [e["data"] for e in reqs if e.get("ch") == "llm"]
-tools = {t["name"]: t for t in reqs[1]["tools"]}
-out = {n: {"description": tools[n]["description"], "parameters": tools[n]["parameters"]} for n in ("bg_wait", "subagents_enable", "subagent_supervisor", "subagent")}
-with open(os.path.join(here, "..", "extensions", "pi-subagents", "tooldefs.json"), "w") as f:
-    json.dump(out, f, indent=1, ensure_ascii=False)
-    f.write("\n")
+path = os.path.join(here, "..", "extensions", "pi-subagents", "tooldefs.json")
+tools = json.load(open(path))
+want = ["subagent", "subagent_agents", "subagent_status", "subagent_steer", "subagent_resume", "subagent_stop", "subagent_wait", "subagent_reply"]
+missing = [n for n in want if n not in tools]
+stale = [n for n in ("subagents_enable", "bg_wait", "subagent_supervisor") if n in tools]
+if missing or stale or sorted(tools) != sorted(want):
+    sys.exit(f"tooldefs.json is not the v0.91.0 core set: missing={missing} stale={stale} have={sorted(tools)}")
+for name in want:
+    entry = tools[name]
+    if not entry.get("description") or not isinstance(entry.get("parameters"), dict):
+        sys.exit(f"{name}: needs a description and parameters schema")
+print("tooldefs.json matches the v0.91.0 core tool set")

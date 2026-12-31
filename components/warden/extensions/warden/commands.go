@@ -100,8 +100,11 @@ func (w *warden) showStatus(ctx sdk.Context) {
 	if cfg.Backend == BackendTypeSafe && w.opts.Getenv("TYPESAFE_API_KEY") == "" {
 		b.WriteString("  ! TYPESAFE_API_KEY is not set in this environment; judged checks are skipped.\n")
 	}
-	fmt.Fprintf(&b, "  checked %d calls, judged %d, held %d, warned %d, approved %d; %d steers sent (%d skipped as repeats or over budget), %d stuck, %d done-checks (%d unverified), %d judge errors\n",
+	fmt.Fprintf(&b, "  checked %d calls, judged %d, held %d, warned %d, approved %d; %d notices recorded (%d held back as repeats), %d stuck, %d done-checks (%d unverified), %d judge errors\n",
 		s.Inspected, s.Judged, s.Held, s.Warned, s.Approved, s.Steers, s.SteersSkipped, s.Stuck, s.DoneChecks, s.Unverified, s.Errors)
+	if len(cfg.Warnings) > 0 {
+		b.WriteString("  config warnings: " + strings.Join(cfg.Warnings, "; ") + "\n")
+	}
 	fmt.Fprintf(&b, "  judge requests this session: %d of %d\n\n", w.budget.Used(), cfg.MaxRequests)
 	b.WriteString(Disclosure(cfg.Backend, target))
 	w.show(ctx, b.String())

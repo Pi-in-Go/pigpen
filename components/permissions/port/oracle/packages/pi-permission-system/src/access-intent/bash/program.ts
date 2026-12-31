@@ -1,3 +1,4 @@
+import type { DeclaredCommandEffects } from "#src/config/command-effects-config";
 import type { PathNormalizer } from "#src/path/path-normalizer";
 import {
   type BashExternalPath,
@@ -10,11 +11,26 @@ import {
   collectSalvagedCommands,
 } from "./command-enumeration";
 import { WordReader } from "./node-text";
-import { getParser } from "./parser";
+import { parseUnresolvedWithin } from "./parse-health";
+import { type BashReparser, getParser, getWarmBashParser } from "./parser";
 import { ShellVariables } from "./shell-variable-expansion";
 import { withSalvagedRoots } from "./unresolved-salvage";
 
 export type { BashCommand, BashExternalPath, BashPathRuleCandidate };
+
+/** What a caller may tell {@link BashProgram.parse} beyond the command text. */
+export interface BashParseOptions {
+  /**
+   * An aliased shell tool's working directory (#574), which seeds the initial
+   * effective base as if the command were prefixed with `cd <workdir>`.
+   */
+  readonly workdir?: string;
+  /**
+   * The user's `commandEffects` declarations, consulted for a command the
+   * pure-reader core proves nothing about. Absent means none.
+   */
+  readonly commandEffects?: DeclaredCommandEffects;
+}
 
 /**
  * A bash command parsed once into a born-ready representation.
@@ -32,6 +48,7 @@ export class BashProgram {
     private readonly commandUnits: readonly BashCommand[],
     private readonly resolvedExternalAccesses: readonly BashExternalPath[],
     private readonly resolvedRuleCandidates: readonly BashPathRuleCandidate[],
+    private readonly spelledVerbatim: boolean,
   ) {}
 
   /**
@@ -56,30 +73,62 @@ export class BashProgram {
   static async parse(
     command: string,
     normalizer: PathNormalizer,
-    options?: { workdir?: string },
+    options?: BashParseOptions,
   ): Promise<BashProgram> {
-    const parser = await getParser();
+    return BashProgram.build(await getParser(), command, normalizer, options);
+  }
+
+  /**
+   * Parse a bash command synchronously over the warmed parser, or answer `null`
+   * in the pre-warm window so the caller can fall back rather than block.
+   *
+   * Builds exactly the program {@link parse} builds; the service's advisory
+   * query uses it so its answer resolves the same slices the gate does (#309).
+   */
+  static parseSync(
+    command: string,
+    normalizer: PathNormalizer,
+    options?: BashParseOptions,
+  ): BashProgram | null {
+    const parser = getWarmBashParser();
+    if (!parser) return null;
+    return BashProgram.build(parser, command, normalizer, options);
+  }
+
+  /** Parse `command` with `parser` and resolve every slice synchronously. */
+  private static build(
+    parser: BashReparser,
+    command: string,
+    normalizer: PathNormalizer,
+    options?: BashParseOptions,
+  ): BashProgram {
     const tree = parser.parse(command);
-    if (!tree) return new BashProgram(command, [], [], []);
+    if (!tree) return new BashProgram(command, [], [], [], false);
 
     try {
       return withSalvagedRoots(tree.rootNode, parser, (salvaged) => {
         const words = new WordReader(
           ShellVariables.scan([tree.rootNode, ...salvaged]),
         );
-        const { externalAccesses, ruleCandidates } = new BashPathResolver(
-          normalizer,
-          words,
-          options?.workdir,
-        ).resolve(tree.rootNode, salvaged);
+        const { externalAccesses, ruleCandidates, argumentSpellings } =
+          new BashPathResolver(
+            normalizer,
+            words,
+            options?.workdir,
+            options?.commandEffects,
+          ).resolve(tree.rootNode, salvaged, command);
         return new BashProgram(
           command,
           [
-            ...collectCommands(tree.rootNode, words),
-            ...salvaged.flatMap((root) => collectSalvagedCommands(root, words)),
+            ...collectCommands(tree.rootNode, words, parser, argumentSpellings),
+            ...salvaged.flatMap((root) =>
+              collectSalvagedCommands(root, words, parser),
+            ),
           ],
           externalAccesses,
           ruleCandidates,
+          !parseUnresolvedWithin(tree.rootNode) &&
+            !LINE_CONTINUATION.test(command),
         );
       });
     } finally {
@@ -140,12 +189,35 @@ export class BashProgram {
    * Resolved eagerly at parse time through the `PathNormalizer` supplied to
    * `parse()` (platform + cwd baked in).
    * Each token is resolved against the effective working directory in force at
-   * the token's position (folding literal current-shell `cd` commands), while
+   * the token's position (folding the current-shell `cd` commands whose target
+   * the source and the startup home settle), while
    * raw and project-relative aliases are retained for backward-compatible
-   * relative rules. A token after a non-literal `cd` keeps only its literal
+   * relative rules. A token after any other `cd` keeps only its literal
    * value so no spurious absolute rule can match (#393).
    */
   pathRuleCandidates(): BashPathRuleCandidate[] {
     return [...this.resolvedRuleCandidates];
   }
+
+  /**
+   * Whether every token the slices hold is spelled as bash will read it: the
+   * grammar read the whole command without error recovery, and no
+   * backslash-newline continuation joins two lines into one word.
+   *
+   * Where either fails, a token can stand truncated (`/@(etc|var)` read as
+   * `/@`, `/e\<newline>tc` as `/e`) and the slices name paths the command does
+   * not reach. They stay usable for asking, which only ever surfaces more.
+   *
+   * Constraint: a fact that would *relieve* an ask, such as the nothing-on-disk
+   * delegation license, must not be read from the slices when this is `false`.
+   */
+  readsVerbatim(): boolean {
+    return this.spelledVerbatim;
+  }
 }
+
+/**
+ * A backslash-newline, which bash removes before splitting words. Quoting is
+ * not modelled: the fact this feeds only ever withholds.
+ */
+const LINE_CONTINUATION = /\\\r?\n/;

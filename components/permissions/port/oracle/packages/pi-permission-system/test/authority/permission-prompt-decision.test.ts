@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   initialPromptState,
+  type PromptEvent,
   type PromptModelConfig,
   type PromptOutcome,
   reducePrompt,
+  saveRows,
   visibleActions,
 } from "#src/authority/permission-prompt-decision";
 import { DEFAULT_DIALOG_KEYS } from "#src/config/dialog-keys";
@@ -649,6 +651,356 @@ describe("reducePrompt", () => {
       });
       assertRender(outcome);
       expect(outcome.state.hint).toBe("Press n again to deny.");
+    });
+  });
+
+  describe("edit step", () => {
+    const PROPOSAL = [
+      { surface: "path_read", pattern: "/r/a" },
+      { surface: "path_read", pattern: "/r/a/*" },
+    ];
+
+    /** Apply `events` in order from the initial state, failing on a decision. */
+    function walk(config: PromptModelConfig, ...events: PromptEvent[]) {
+      let state = initialPromptState(config);
+      for (const event of events) {
+        const outcome = reducePrompt(config, state, event);
+        assertRender(outcome);
+        state = outcome.state;
+      }
+      return state;
+    }
+
+    it("is offered iff the ask has a proposal", () => {
+      expect(visibleActions(makeConfig())).not.toContain("editPattern");
+      expect(visibleActions(makeConfig({ proposal: [] }))).not.toContain(
+        "editPattern",
+      );
+      expect(visibleActions(makeConfig({ proposal: PROPOSAL }))).toEqual([
+        "approve",
+        "approveSession",
+        "deny",
+        "denyWithReason",
+        "editPattern",
+      ]);
+    });
+
+    it("opens at the first grant on the first press, even with double-press on", () => {
+      const state = walk(makeConfig({ proposal: PROPOSAL }), {
+        type: "hotkey",
+        action: "editPattern",
+      });
+      expect(state.step).toBe("edit");
+      expect(state.edit).toEqual({ index: 0, pending: PROPOSAL });
+    });
+
+    it("walks the grants and returns with the edited proposal", () => {
+      const state = walk(
+        makeConfig({ proposal: PROPOSAL }),
+        { type: "hotkey", action: "editPattern" },
+        { type: "submitPattern", draft: "  /r  " },
+        { type: "submitPattern", draft: "/r/*" },
+      );
+      expect(state.step).toBe("decision");
+      expect(state.edit).toBeUndefined();
+      expect(state.editedProposal).toEqual([
+        { surface: "path_read", pattern: "/r" },
+        { surface: "path_read", pattern: "/r/*" },
+      ]);
+    });
+
+    it("drops a grant whose pattern is emptied", () => {
+      const state = walk(
+        makeConfig({ proposal: PROPOSAL }),
+        { type: "hotkey", action: "editPattern" },
+        { type: "submitPattern", draft: " " },
+        { type: "submitPattern", draft: "/r/a/*" },
+      );
+      expect(state.editedProposal).toEqual([PROPOSAL[1]]);
+    });
+
+    it("refuses to drop the last remaining grant", () => {
+      const state = walk(
+        makeConfig({ proposal: PROPOSAL }),
+        { type: "hotkey", action: "editPattern" },
+        { type: "submitPattern", draft: "" },
+        { type: "submitPattern", draft: "" },
+      );
+      expect(state.step).toBe("edit");
+      expect(state.edit).toEqual({
+        index: 1,
+        pending: [null, PROPOSAL[1]],
+        error: "At least one pattern is required.",
+      });
+    });
+
+    it("returns on escape with the proposal unchanged", () => {
+      const state = walk(
+        makeConfig({ proposal: PROPOSAL }),
+        { type: "hotkey", action: "editPattern" },
+        { type: "submitPattern", draft: "/elsewhere" },
+        { type: "cancel" },
+      );
+      expect(state.step).toBe("decision");
+      expect(state.edit).toBeUndefined();
+      expect(state.editedProposal).toBeUndefined();
+    });
+
+    it("counts an edit that restores every pattern as no edit", () => {
+      const state = walk(
+        makeConfig({ proposal: PROPOSAL }),
+        { type: "hotkey", action: "editPattern" },
+        { type: "submitPattern", draft: "/r/a" },
+        { type: "submitPattern", draft: "/r/a/*" },
+      );
+      expect(state.editedProposal).toBeUndefined();
+    });
+
+    it("ignores hotkeys while editing", () => {
+      const config = makeConfig({ proposal: PROPOSAL });
+      const editing = walk(config, { type: "hotkey", action: "editPattern" });
+      expect(
+        reducePrompt(config, editing, { type: "hotkey", action: "approve" }),
+      ).toEqual({ kind: "render", state: editing });
+    });
+
+    describe("a session choice", () => {
+      it("carries the edited grants", () => {
+        const config = makeConfig({
+          proposal: PROPOSAL,
+          doublePressToConfirm: false,
+        });
+        const edited = walk(
+          config,
+          { type: "hotkey", action: "editPattern" },
+          { type: "submitPattern", draft: "/r" },
+          { type: "submitPattern", draft: "/r/*" },
+        );
+        expect(
+          reducePrompt(config, edited, {
+            type: "hotkey",
+            action: "approveSession",
+          }),
+        ).toEqual({
+          kind: "decision",
+          decision: {
+            approved: true,
+            state: "approved_for_session",
+            narrowedGrants: [
+              { surface: "path_read", pattern: "/r" },
+              { surface: "path_read", pattern: "/r/*" },
+            ],
+          },
+        });
+      });
+
+      it("carries the edited grants through a forwarded ask's scope step", () => {
+        const config = makeConfig({
+          proposal: PROPOSAL,
+          doublePressToConfirm: false,
+          sessionScope: {
+            subagentLabel: "This subagent only",
+            servingSessionLabel: "The whole session",
+          },
+        });
+        const scoping = walk(
+          config,
+          { type: "hotkey", action: "editPattern" },
+          { type: "submitPattern", draft: "" },
+          { type: "submitPattern", draft: "/r/a/*" },
+          { type: "hotkey", action: "approveSession" },
+          { type: "nav", direction: "down" },
+        );
+        expect(reducePrompt(config, scoping, { type: "confirm" })).toEqual({
+          kind: "decision",
+          decision: {
+            approved: true,
+            state: "approved_for_serving_session",
+            narrowedGrants: [PROPOSAL[1]],
+          },
+        });
+      });
+
+      it("keeps an edit carried over to a prompt shown again", () => {
+        const edited = [PROPOSAL[1]];
+        const config = makeConfig({
+          proposal: PROPOSAL,
+          editedProposal: edited,
+          doublePressToConfirm: false,
+        });
+        expect(
+          reducePrompt(config, initialPromptState(config), {
+            type: "hotkey",
+            action: "approveSession",
+          }),
+        ).toEqual({
+          kind: "decision",
+          decision: {
+            approved: true,
+            state: "approved_for_session",
+            narrowedGrants: edited,
+          },
+        });
+      });
+
+      it("treats a carried-over proposal equal to the suggestion as unedited", () => {
+        const config = makeConfig({
+          proposal: PROPOSAL,
+          editedProposal: [...PROPOSAL],
+        });
+        expect(initialPromptState(config).editedProposal).toBeUndefined();
+      });
+
+      it("names no grants when the proposal was not edited", () => {
+        const config = makeConfig({
+          proposal: PROPOSAL,
+          doublePressToConfirm: false,
+        });
+        expect(
+          reducePrompt(config, initialPromptState(config), {
+            type: "hotkey",
+            action: "approveSession",
+          }),
+        ).toStrictEqual({
+          kind: "decision",
+          decision: { approved: true, state: "approved_for_session" },
+        });
+      });
+    });
+  });
+
+  describe("save step", () => {
+    const PROPOSAL = [{ surface: "bash", pattern: "git push *" }];
+
+    function walk(config: PromptModelConfig, ...events: PromptEvent[]) {
+      let state = initialPromptState(config);
+      for (const event of events) {
+        const outcome = reducePrompt(config, state, event);
+        assertRender(outcome);
+        state = outcome.state;
+      }
+      return state;
+    }
+
+    it("is offered iff the ask has a proposal and somewhere to save it", () => {
+      expect(
+        visibleActions(makeConfig({ saveScopes: ["global"] })),
+      ).not.toContain("saveRule");
+      expect(
+        visibleActions(makeConfig({ proposal: PROPOSAL, saveScopes: [] })),
+      ).not.toContain("saveRule");
+      expect(
+        visibleActions(
+          makeConfig({ proposal: PROPOSAL, saveScopes: ["global"] }),
+        ),
+      ).toEqual([
+        "approve",
+        "approveSession",
+        "deny",
+        "denyWithReason",
+        "editPattern",
+        "saveRule",
+      ]);
+    });
+
+    it("lists allow then deny rows for each scope, on the first press", () => {
+      const config = makeConfig({
+        proposal: PROPOSAL,
+        saveScopes: ["project", "global"],
+      });
+      const state = walk(config, { type: "hotkey", action: "saveRule" });
+      expect(state.step).toBe("save");
+      expect(state.saveHighlight).toBe(0);
+      expect(saveRows(config)).toEqual([
+        { action: "allow", scope: "project" },
+        { action: "allow", scope: "global" },
+        { action: "deny", scope: "project" },
+        { action: "deny", scope: "global" },
+      ]);
+    });
+
+    it("commits the highlighted row with the current proposal", () => {
+      const config = makeConfig({
+        proposal: PROPOSAL,
+        saveScopes: ["global"],
+      });
+      const state = walk(
+        config,
+        { type: "hotkey", action: "editPattern" },
+        { type: "submitPattern", draft: "git push origin *" },
+        { type: "hotkey", action: "saveRule" },
+        { type: "nav", direction: "down" },
+      );
+      expect(reducePrompt(config, state, { type: "confirm" })).toEqual({
+        kind: "save",
+        save: {
+          action: "deny",
+          scope: "global",
+          grants: [{ surface: "bash", pattern: "git push origin *" }],
+        },
+      });
+    });
+
+    it("wraps the highlight from the last row to the first", () => {
+      const config = makeConfig({
+        proposal: PROPOSAL,
+        saveScopes: ["global"],
+      });
+      const state = walk(
+        config,
+        { type: "hotkey", action: "saveRule" },
+        { type: "nav", direction: "up" },
+      );
+      expect(state.saveHighlight).toBe(1);
+    });
+
+    it("returns to the decision step on escape", () => {
+      const config = makeConfig({
+        proposal: PROPOSAL,
+        saveScopes: ["global"],
+      });
+      const state = walk(
+        config,
+        { type: "hotkey", action: "saveRule" },
+        { type: "cancel" },
+      );
+      expect(state.step).toBe("decision");
+    });
+
+    describe("deny-only roster", () => {
+      const config = makeConfig({
+        proposal: PROPOSAL,
+        saveScopes: ["project", "global"],
+        widthLabel: "Yes, both",
+        restriction: "deny-only",
+      });
+
+      it("offers only the rows that deny", () => {
+        expect(visibleActions(config)).toEqual([
+          "deny",
+          "denyWithReason",
+          "editPattern",
+          "saveRule",
+        ]);
+      });
+
+      it("lists only deny rows in the save step", () => {
+        expect(saveRows(config)).toEqual([
+          { action: "deny", scope: "project" },
+          { action: "deny", scope: "global" },
+        ]);
+      });
+
+      it("highlights the first row it offers", () => {
+        expect(initialPromptState(config).highlightedAction).toBe("deny");
+      });
+
+      it("ignores an approve hotkey", () => {
+        const state = initialPromptState(config);
+        expect(
+          reducePrompt(config, state, { type: "hotkey", action: "approve" }),
+        ).toEqual({ kind: "render", state });
+      });
     });
   });
 });

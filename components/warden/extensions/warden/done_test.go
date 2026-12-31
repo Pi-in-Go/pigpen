@@ -2,6 +2,7 @@ package warden
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 )
@@ -53,9 +54,10 @@ func TestClassifyToolResultSeparatesReadsMutationsAndChecks(t *testing.T) {
 		{"bash", cmd("npx tsc --noEmit && npm run lint"), false, "check-pass", ""},
 		{"bash", cmd("cargo test"), false, "check-pass", ""},
 		{"bash", cmd("pytest -q"), true, "check-fail", ""},
-		{"ctx_execute", map[string]any{"language": "shell", "code": "cd app && npm test 2>&1 | tail -5"}, false, "check-pass", "context-mode shell runs count"},
+		{"ctx_execute", map[string]any{"language": "shell", "code": "cd app && npm test 2>&1 | tail -5"}, false, "unknown", "a pipe hides the exit code and no runner summary is present"},
+		{"ctx_execute", map[string]any{"language": "shell", "code": "cd app && npm test 2>&1"}, false, "check-pass", "context-mode shell runs count"},
 		{"ctx_execute", map[string]any{"language": "javascript", "code": "console.log(require('fs').readdirSync('.'))"}, false, "unknown", "non-shell code is neither read nor check"},
-		{"ctx_batch_execute", map[string]any{"commands": []any{map[string]any{"label": "t", "command": "pytest -q"}, map[string]any{"label": "s", "command": "git status"}}}, true, "check-fail", ""},
+		{"ctx_batch_execute", map[string]any{"commands": []any{map[string]any{"label": "t", "command": "pytest -q"}, map[string]any{"label": "s", "command": "git status"}}}, true, "unknown", "a following command hides the exit code and no runner summary is present"},
 		{"ctx_execute", map[string]any{"language": "shell", "code": "ls -la && git log -3"}, false, "read", ""},
 		{"mcp_something", map[string]any{"query": "x"}, false, "unknown", ""},
 	}
@@ -391,4 +393,70 @@ func TestEvaluateDoneAUIChangeWithNoVisualCheckIsUnverifiedEvenWhenTestsPass(t *
 	neither := evalDone("restyle the header", "Done.", both, doneJudge(0.9, 0.1, "complete", 0.9))
 	mustEqual(t, neither.Reasons, []string{"reports completion (0.90) after 1 file change with no test, build, or lint run since the last change", "no browser, screenshot, or device check since the last UI change"}, "reasons")
 	mustMatch(t, DoneNudge(neither), `Run the project's tests.*say so explicitly instead of presenting the work as done\. You changed `+"`web/app\\.css`", "combined nudge")
+}
+
+func TestCheckRunnerClassificationWrappersPipesAndZeroTests(t *testing.T) {
+	cases := []struct {
+		name   string
+		tool   string
+		in     map[string]any
+		failed bool
+		out    string
+		want   ToolOutcome
+	}{
+		{"timeout wrapper", "bash", cmd("timeout 5 npm test"), false, "", OutcomeCheckPass},
+		{"env wrapper", "bash", cmd("env CI=1 npm test"), false, "", OutcomeCheckPass},
+		{"pnpm exec", "bash", cmd("pnpm exec tsc --noEmit"), false, "", OutcomeCheckPass},
+		{"path prefix", "bash", cmd(".venv/bin/pytest -q"), false, "", OutcomeCheckPass},
+		{"python -m", "bash", cmd("python -m pytest -q"), false, "", OutcomeCheckPass},
+		{"shell -c", "bash", cmd("bash -c 'npm test'"), false, "", OutcomeCheckPass},
+		{"pipe hides exit code", "bash", cmd("npm test | tail -5"), false, "", OutcomeUnknown},
+		{"summary covers hidden pipe", "bash", cmd("npm test | tail -5"), false, "Tests: 4 passed, 4 total\n", OutcomeCheckPass},
+		{"visible failure with passing summary", "bash", cmd("npm test | tail -5"), true, "Tests: 4 passed, 4 total\n", OutcomeCheckFail},
+		{"pipefail makes pipe visible", "bash", cmd("set -o pipefail; npm test | tail -5"), false, "", OutcomeCheckPass},
+		{"following command hides exit code", "bash", cmd("npm test; echo done"), false, "", OutcomeUnknown},
+		{"printed exit code 0", "bash", cmd("npm test; echo $?"), false, "0\n", OutcomeCheckPass},
+		{"printed exit code 1", "bash", cmd("npm test; echo \"EXIT=$?\""), false, "EXIT=1\n", OutcomeCheckFail},
+		{"trailing separator changes nothing", "bash", cmd("npm test;"), false, "", OutcomeCheckPass},
+		{"zero node tests", "bash", cmd("npm test"), false, "ℹ tests 0\nℹ pass 0\nℹ fail 0\n", OutcomeUnknown},
+		{"zero jest tests", "bash", cmd("npm test"), false, "Tests: 0 total\n", OutcomeUnknown},
+		{"cargo doc-test zero after real results", "bash", cmd("cargo test"), false, "running 2 tests\ntest result: ok. 2 passed; 0 failed\nrunning 0 tests\ntest result: ok. 0 passed; 0 failed\n", OutcomeCheckPass},
+		{"go filter skipped package", "bash", cmd("go test ./..."), false, "ok  \tpkg\t[no tests to run]\n", OutcomeUnknown},
+		{"failure summary wins over exit code 0", "bash", cmd("pytest -q"), false, "1 failed, 2 passed in 0.31s\n", OutcomeCheckFail},
+		{"generic make failure with runner", "bash", cmd("make test"), false, "make: *** [test] Error 1\n", OutcomeCheckFail},
+		{"runner name in argument", "bash", cmd("grep -n jest package.json"), false, "", OutcomeRead},
+		{"silent runner pass-through", "bash", cmd("tsc --noEmit | cat"), false, "", OutcomeCheckPass},
+		{"install is not a check", "bash", cmd("npm install"), false, "", OutcomeUnknown},
+	}
+	for _, c := range cases {
+		if got := ClassifyToolResultAt(c.tool, c.in, c.failed, c.out, cwd); got != c.want {
+			t.Errorf("%s: got %q want %q", c.name, got, c.want)
+		}
+	}
+	if reason := CheckSkipReason("bash", cmd("npm test | tail -5"), false, "", cwd); !strings.Contains(reason, "exit code hidden by | tail") {
+		t.Errorf("hidden pipe reason %q", reason)
+	}
+	if reason := CheckSkipReason("bash", cmd("npm test"), false, "ℹ tests 0\nℹ pass 0\nℹ fail 0\n", cwd); !strings.Contains(reason, "zero tests") {
+		t.Errorf("zero test reason %q", reason)
+	}
+	if got := ClassifyToolResultAt("write", map[string]any{"path": "../outside.txt", "content": "x"}, false, "", cwd); got != OutcomeUnknown {
+		t.Errorf("a write outside the project is not a project mutation: %q", got)
+	}
+}
+
+func TestDoneNoteLineAndEntryParsing(t *testing.T) {
+	note := DoneNote{Reasons: []string{"reports completion (0.95) after 1 file change with no test, build, or lint run since the last change"}, At: 1700000000000}
+	if got := DoneNoteLine(note); got != "pi-warden · done-check · "+note.Reasons[0] {
+		t.Errorf("note line %q", got)
+	}
+	parsed, ok := DoneNoteFromEntry(map[string]any{"data": map[string]any{
+		"reasons": []any{note.Reasons[0]},
+		"at":      float64(note.At),
+	}})
+	if !ok || len(parsed.Reasons) != 1 || parsed.Reasons[0] != note.Reasons[0] || parsed.At != note.At {
+		t.Errorf("parsed %+v ok=%v", parsed, ok)
+	}
+	if _, ok := DoneNoteFromEntry(map[string]any{"data": map[string]any{}}); ok {
+		t.Error("an empty note parses")
+	}
 }

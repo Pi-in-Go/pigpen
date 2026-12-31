@@ -2,8 +2,8 @@
 
 | Input | Identity |
 |---|---|
-| Original | `DevMortimer/pi-warden` 0.80.0, commit `a12b2703b2c7ac32401fe13f4ce037d673a5f113`, MIT (Ryan Gapac). Kept unmodified at `port/oracle` |
-| Judge seam | `DevMortimer/pi-typesafe` commit `ed439f834665ad6fc652787f5ba7c23852566d49` (`ask`, questions, `errors.ts`), MIT |
+| Original | `DevMortimer/pi-warden` **v2.23.1**, commit `79f863a8f768ff01b5819cdd254b1c42042c9924`, MIT (Ryan Gapac). The in-scope Go port is synced to this release; the unmodified 0.80.0 original (commit `a12b2703b2c7ac32401fe13f4ce037d673a5f113`) is kept at `port/oracle` as the differential-equivalence oracle |
+| Judge seam | `DevMortimer/pi-typesafe` **v0.19.2**, commit `8c5c8e6aa81da366cf16a1cf07f74e4503aa02e4` (`ask`, questions, `errors.ts`), MIT |
 | Oracle | Pi 0.87.1 hosting the original; Node 24.19.0 |
 | Target | PiG 0.3.0+0.87.1, SDK of a 0.3.0 pre-release build (`63c6ba456`) (host getters return `(value, error)`), go1.27.1; shared client `components/typesafe` |
 | Original's tests | 1,264 cases in `port/oracle/tests`; 90 have a Go twin, 1,174 are named skipped subtests with a reason (see below) |
@@ -15,12 +15,15 @@
 | `guard.ts` `SHELL_RULES`, `SENSITIVE_PATH`, `classifyRm`, git state, `matchPatterns`, `unknownExemptIds`, `EXEMPTABLE_IDS` | `patterns.go` | RE2 has no lookahead or backreference: `printenv`/`echo` secret rules, the `.env` example exclusion, `git checkout/restore` and `git push -f` are small functions with the same behavior (each cites the regexp it replaces) |
 | `guard.ts` `splitShell`, `headOf`, `stripDataText`, `blankQuotes`, `blankMessageFlags`, `isReadOnlyCommand` (+ `sed`, `git grep`), `isVisibleCommand` | `shell.go` | |
 | `guard.ts` `describeAction`, `truncate`, `sample`, `displayPath` | `describe.go`, `jsstr.go` | strings are cut in UTF-16 units like JavaScript |
-| `guard.ts` `evaluateAction`, `buildRequest`, `intentSteer`, `offTaskSteer`, `shouldProceedMessage`, `steerReason`, `textApproves`, `steerFingerprint`, `SteerRepeatWindow` | `guard.go` | messages keep the `pi-warden:` prefix |
+| `guard.ts` `evaluateAction`, `buildRequest`, `buildTraceRequest`, `intentSteer`, `offTaskSteer`, `shouldProceedMessage`, `steerReason`, `textApproves`, `steerFingerprint`, `SteerRepeatWindow`, `traceSampled` | `guard.go` | acting request carries only `irreversible`/`mutates`/`visible`/`intent_mismatch`/`approved`; sampled trace-only request carries `off_task`/`scope`/`should_proceed` and context; messages keep the `pi-warden:` prefix |
 | `guard.ts` `authorize`, `scopeMatches`, `hitViolations` (rm family) | `authorize.go` | a prompt that names the deletion and its target releases an `rm`; nothing releases `rm-recursive-dangerous-target` |
 | `guard.ts` `questions`, `visibleQuestion`, `intentQuestion`, `shouldProceedQuestion`, `approvalQuestion`; `stuck.ts` `stuckQuestions`; `done.ts` `doneQuestions` | `questions.json` + `questions.go` | verbatim, dumped from the pinned source |
 | `action-guard.ts` | `action_guard.go` | hold and approval, sibling prejudging; safe for concurrent use; `Wait()` added |
-| `stuck.ts` (attempt window, `evaluateStuck`, nudges, `stuckDiff`) | `stuck.go`, `stuckdiff.go` | attempt keys are SHA-1 of the sorted-key JSON of the input (equality only) |
-| `done.ts` (evidence, `checkSummary`, UI proof, `evaluateDone`, `doneNudge`) | `done.go` | glob matcher from `rules.ts` `globToRegExp` |
+| `ask-gate.ts` | `askgate.go` | the ask gate: which calls can reach the judge at all; story of the write/edit and shell shapes |
+| `config.ts` project layer (`applyProjectOverrides`, project config path) | `configfile.go` | stricter-only project config under `<cwd>/.pi/pi-warden.json`, user-file-only keys, removed-key warnings, `action.shouldProceed.hold` migration, session config snapshot |
+| `stuck.ts` (attempt window, `evaluateStuck`, nudges, `stuckDiff`, oscillation `editRevert`/`fileThrashThreshold`/`longCycleThreshold`, bounded-wait exemptions) | `stuck.go`, `stuckdiff.go` | attempt keys are SHA-1 of the sorted-key JSON of the input (equality only) |
+| `done.ts` (evidence, `classifyToolResult`, `checkSummary`, wrapper/pipe/zero-test detection, UI proof, `evaluateDone`, `doneNudge`, `doneNoteLine`) | `done.go` | glob matcher from `rules.ts` `globToRegExp`; session done ledger, dim `pi-warden-done` entry |
+| `guard.ts` `CONFIG_HOLD_ID`, `configWriteTargets`, `shell-writes.ts` | `patterns.go` | `warden-config-write` floor: write/edit path + shell redirect/tee/copy/move/rm/sed -i/dd/curl -o/wget -O, wrappers and `sh -c`; script bodies not read (deferred) |
 | `shape.ts` `taskSpine` | `spine.go` | |
 | `widget.ts` templates and tokens (action, stuck, done) | `widget.go` | `toFixed` rounds ties up like JavaScript |
 | `redact.ts` | `redact.go` | `VALUE_AMPERSAND` lookahead written as a scan |
@@ -33,24 +36,33 @@
 
 ## Scope
 
-Ported: the action guard (offline pattern floor, judged irreversible / off-task / off-plan / should-proceed / approval,
-hold and release, sibling prejudging, user command and deny rules, exempt rules), the stuck guard (exact and
-successful repeats, churn, quick repeat, judged loops, stuck diff), the done-check (evidence, UI proof, false claims),
-the task spine, steer delivery with the per-run budget and repeat window, and the trace widget.
+Ported (in-scope v2.23.1 sync): the action guard (offline pattern floor, ask gate, acting request plus sampled
+trace-only request, judged irreversible / off-task / off-plan / should-proceed / approval, hold and release, sibling
+prejudging, user command and deny rules, exempt rules including `warden-config-write`, built-in evidence floor capped
+at `confirm`), stricter-only trusted project config and the session config snapshot, removed-key warnings, the stuck
+guard (exact and successful repeats, churn, quick repeat, judged loops, stuck diff, deterministic oscillation
+`editRevert`/`fileThrashThreshold`/`longCycleThreshold`, bounded-wait exemptions), the done-check (session evidence
+ledger, improved check-runner classification with wrappers/pipes/zero-tests, UI proof, false claims, dim completion
+note), the task spine, the v2.0 notice channel (trace/status notices, repeat window, standing prompt text for
+stuck/repeat guidance, no conversation steers), and the trace widget.
 
-Not ported (each upstream case is a named skipped subtest in `skipped_twins_test.go`, generated by
-`port/gen-skipped-twins.py`; OWNER DECISION NEEDED to add any of them): the rules guard (`pi-warden.md`), slop and prose
-guards, security masking and secret detection, runaway output, context saver and relevance compaction, conscience,
-preferences and loops, subagent supervision, call-waste, adaptive steering, path and arming rules, session scratch,
-host paths, SQL target classification (`sql-delete-local`, `sql-hosted*`; the plain `sql-*` rules still apply),
-shell-write summaries, the large-output steer, jev violation escalation (the `violation_i` questions), the hold
-feedback database and regret question, learning, the config schema migration, and stuck evidence (runs as upstream's
-documented `stuck.evidence: false`).
+Not ported (each upstream case is a named skipped subtest in `skipped_twins_test.go`, generated from the 0.80.0
+oracle by `port/gen-skipped-twins.py`; OWNER DECISION NEEDED to add any of them): the rules guard (`pi-warden.md`),
+slop and prose guards, security masking and secret detection, runaway output, context saver and relevance compaction,
+conscience and learning, preferences and loops, subagent supervision, call-waste, adaptive steering, path and arming
+rules, session scratch, ephemeral roots, host paths, SQL target classification (`sql-delete-local`, `sql-hosted*`; the
+plain `sql-*` rules still apply), shell-write summaries, the large-output notice, jev violation escalation (the
+`violation_i` questions), the hold feedback database and regret question, the config schema migration, and stuck
+evidence (runs as upstream's documented `stuck.evidence: false`).
+
+Out-of-slice upstream features deferred from the v2.23.1 sync (documented, not ported): the Warden-S1 local
+MLX/ONNX daemon, the APPA taint firewall, the Claude/Codex/OpenCode hosts, and conscience/learning (already listed
+above).
 
 Refused, not silent: the `/warden` actions `rules` (and `rules check|audit|calibrate|tune`), `report`, `config`, `init`,
-`audit`, `index`, `prefs`, `loops`, `recommend`, `unmute` and `bench` answer with a command notification: "@pi-in-go/pigpen-warden
-(Go port) does not support <feature> yet. Install the original extension, npm:pi-warden@0.80.0, which runs unchanged in
-PiG." The tools `warden_remember`, `warden_loops` and `warden_recall` are not registered (not yet ported), so the model is
+`audit`, `index`, `prefs`, `loops`, `recommend` and `bench` answer with a command notification: "@pi-in-go/pigpen-warden
+(Go port) does not support <feature> yet. Install the original extension, npm:pi-warden@2.23.1, which runs unchanged in
+PiG." (`/warden unmute` was removed upstream in 2.0 and answers as an unknown subcommand.) The tools `warden_remember`, `warden_loops` and `warden_recall` are not registered (not yet ported), so the model is
 not offered them. Also not yet ported: the trace panel shortcut and the upstream events with no Go handler (message_*,
 input, compaction, agent_settled).
 
@@ -61,14 +73,17 @@ input, compaction, agent_settled).
 | D1 | on by default | **off until `/warden enable`** (or `PIGPEN_WARDEN_ENABLED=1` for a headless run) | opt-in, task requirement |
 | D2 | sends to the judge as soon as a key exists | **consent per backend**, shown with the full data flow before the first request; a backend without a matching consent runs offline and says so (a notice, and the status line reads `warden: offline (… not agreed to)`) | disclose data flow |
 | D3 | TypeSafe (and OpenRouter, CommandCode) backends | `typesafe` and **`own-model`** (the session's model through PiG's model registry); no key ever read from a file or written | own-model backend must work |
-| D4 | steers hidden and notices off by default | `steerVisible` and `notices` on | launch-demo clarity |
-| D5 | `/warden` subcommands of the original | `/warden [status|enable|disable|mode|backend|test|trace]`; `test` runs synthetic dangerous calls and executes nothing | UX |
-| D6 | `PI_WARDEN_*` environment | `PIGPEN_WARDEN_ENABLED`, `_BACKEND` (the consent, headless), `_MODE`, `_STEER_VISIBLE`; they apply to that run only and are never written to the config file by a `/warden` command | not colliding with the original |
+| D4 | `steerVisible`/`steerBudget` drove hidden custom messages (0.80.0); v2.0 removed the conversation-steer channel | all guard notices are trace/status-only; standing text the agent must follow (stuck/repeat guidance) is appended to the next run's system prompt; holds still reach the agent as the tool result. `steerVisible`, `steerBudget`, `action.shouldProceed.steer`, `action.offTask.steer`/`confirm`, `action.intentTraceOnly` and `steers.*` load with one removal warning and are ignored; notices are on by default | v2.0 notice channel + launch clarity |
+| D5 | `/warden` subcommands of the original | `/warden [status|enable|disable|mode|backend|test|trace]`; `test` runs synthetic dangerous calls and executes nothing. `/warden unmute` was removed upstream in 2.0 and answers as an unknown subcommand | UX |
+| D6 | `PI_WARDEN_*` environment | `PIGPEN_WARDEN_ENABLED`, `_BACKEND` (the consent, headless), `_MODE`; they apply to that run only and are never written to the config file by a `/warden` command. `PIGPEN_WARDEN_STEER_VISIBLE` is gone with the steer channel | not colliding with the original |
 | D7 | judge retries per SDK defaults | no automatic retry; failures fail open with a safe message and the offline patterns decide | a late judgment is worth less than the tool call it gates |
 | D8 | `~/.pi/agent/auth.json` not a sensitive path | `pig/agent/auth.json` added to `SENSITIVE_PATH` | PiG's auth file |
 | D9 | user rules are JavaScript regexps | Go (RE2) regexps; a pattern that does not compile is skipped | language |
 | D10 | request state keys in insertion order | sorted | Go maps |
 | D11 | the stuck and done requests send the user's request as typed (`stuck.ts` `buildStuckRequest`, `done.ts` `buildDoneRequest`) | redacted, like the action request's task | the disclosure promises a redacted request; a secret pasted into a prompt must not leave on a stuck or done check (review) |
+| D12 | config files read on each call / on demand | both the user file and the trusted project file are read once at session start into a snapshot; `/warden` commands update the snapshot immediately, a mid-session edit applies at the next session; project file values that weaken the action guard are ignored with warnings shown once per session and in `/warden status` | v2.0 config snapshot and stricter-only project config |
+| D13 | done nudge is a follow-up turn (`deliverAs: followUp`, `triggerTurn`) in 0.80.0 | the unverified claim appends a dim `pi-warden-done` entry under the reply and records the trace; nothing is sent to the model and no follow-up turn starts | v2.0 owner-only completion note |
+| D14 | `action.shouldProceed.threshold` named `hold` in 0.80.0 | `threshold` is the key; the legacy `hold` name is still read; the old `steer`/`offTask.steer` keys warn as removed | v2.23.1 config schema |
 
 ## Results
 
@@ -93,6 +108,12 @@ input, compaction, agent_settled).
   mutant kept with its reason (`judge-when-disabled`).
 
 ## Equivalence (live: Pi original vs Go port)
+
+> Historical baseline: the scenarios and golden traces below were recorded from the 0.80.0 original
+> (`a12b2703`). The port's Go code has since been synced to the v2.23.1 in-scope deltas (ask gate, sampled trace
+> requests, notice channel without conversation steers, completion note, stuck oscillation, project config), so
+> these traces are the 0.80.0 equivalence record, not a fresh equivalence run against v2.23.1; the unit and
+> fake-host tests cover the synced behaviour.
 
 `port/scenarios` holds 19 offline scenarios, `port/golden` their traces recorded **from the original under Pi 0.87.1**
 (`port/eq-entry.ts` loads the vendored, unmodified `port/oracle` from source; `npm ci --ignore-scripts` in

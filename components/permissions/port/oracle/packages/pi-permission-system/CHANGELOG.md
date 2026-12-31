@@ -5,6 +5,724 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [58.1.3](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v58.1.2...pi-permission-system-v58.1.3) (2026-12-31)
+
+
+### Bug Fixes
+
+* **pi-permission-system:** check an unquoted $HOME against the path rules ([#1209](https://github.com/gotgenes/pi-packages/issues/1209)) ([2c4cfe3](https://github.com/gotgenes/pi-packages/commit/2c4cfe3d6acdace90d679314a2716b3c777a7ed3)), closes [#1209](https://github.com/gotgenes/pi-packages/issues/1209)
+
+### Documentation
+
+* **pi-permission-system:** drop the bare $HOME gap from the known limits ([#1209](https://github.com/gotgenes/pi-packages/issues/1209)) ([10c1447](https://github.com/gotgenes/pi-packages/commit/10c14476ebaae64bbfb959c6133bd398d8eec85e))
+
+## [58.1.2](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v58.1.1...pi-permission-system-v58.1.2) (2026-12-31)
+
+
+### Documentation
+
+* **pi-permission-system:** record that reading paths from bash is best-effort and frozen ([#1240](https://github.com/gotgenes/pi-packages/issues/1240)) ([fae5f6e](https://github.com/gotgenes/pi-packages/commit/fae5f6e3e1e7ed0f5fa28114b64cc59cc8fc3aab))
+* **pi-permission-system:** say what bash path rules do not catch ([#1240](https://github.com/gotgenes/pi-packages/issues/1240)) ([8fb1173](https://github.com/gotgenes/pi-packages/commit/8fb117339002dd0d919165a9b87dbc9639489e99))
+* **pi-permission-system:** list more bash paths the rules miss, wildcards and braces included ([#1240](https://github.com/gotgenes/pi-packages/issues/1240)) ([f260bfe](https://github.com/gotgenes/pi-packages/commit/f260bfec98ca90b613a795add7b32847116761b7))
+* **pi-permission-system:** correct what the brace and cd limits say ([#1240](https://github.com/gotgenes/pi-packages/issues/1240)) ([2bb2734](https://github.com/gotgenes/pi-packages/commit/2bb2734371a1b6118c94a12eda2920937d14ce80))
+* **pi-permission-system:** claim only the brace cases that were run ([#1240](https://github.com/gotgenes/pi-packages/issues/1240)) ([f727bbb](https://github.com/gotgenes/pi-packages/commit/f727bbb33b208235bbb95f5c3e7bd49bd447ea91))
+
+## [58.1.1](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v58.1.0...pi-permission-system-v58.1.1) (2026-12-27)
+
+
+### Bug Fixes
+
+* **pi-permission-system:** an allow on a directory no longer covers a bash or extension-tool path that uses .. to leave it ([0ae1dbd](https://github.com/gotgenes/pi-packages/commit/0ae1dbdf1c2e603183a4bd63a4415923bb104cd2)), closes [#1230](https://github.com/gotgenes/pi-packages/issues/1230)
+* **pi-permission-system:** an allow on a directory no longer covers a file tool's relative path that uses .. to leave it ([2fb8a4e](https://github.com/gotgenes/pi-packages/commit/2fb8a4eed0b0dbe34e23b7667f51688d31882fdf)), closes [#1230](https://github.com/gotgenes/pi-packages/issues/1230)
+
+### Documentation
+
+* **pi-permission-system:** say that path rules see .. resolved ([602ddbc](https://github.com/gotgenes/pi-packages/commit/602ddbc66d9ebbe4d08bb47e655ba8cedf4273e6)), closes [#1230](https://github.com/gotgenes/pi-packages/issues/1230)
+* **pi-permission-system:** name the bash paths whose .. is not resolved ([18a9018](https://github.com/gotgenes/pi-packages/commit/18a901852bfca131d3c967e5037e0a2981573218)), closes [#1230](https://github.com/gotgenes/pi-packages/issues/1230)
+
+## [58.1.0](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v58.0.0...pi-permission-system-v58.1.0) (2026-12-25)
+
+
+### Features
+
+* **pi-permission-system:** suspend a config rule for the session from the rules view ([03a732b](https://github.com/gotgenes/pi-packages/commit/03a732b73caefad1748cc1fb5ca35a56d117f35f)), closes [#1201](https://github.com/gotgenes/pi-packages/issues/1201)
+
+### Documentation
+
+* **pi-permission-system:** document suspended config rules ([2edafef](https://github.com/gotgenes/pi-packages/commit/2edafefd9c4a0b0a09c48c7a1ee301456eaab565))
+
+## [58.0.0](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v57.0.0...pi-permission-system-v58.0.0) (2026-12-23)
+
+
+### Bug Fixes
+
+* **pi-permission-system:** a rule on a single-file skill no longer covers the folder around it ([37dc06d](https://github.com/gotgenes/pi-packages/commit/37dc06dbc9d78064c98690159c93384951d9f27c))
+* **pi-permission-system:** a skill rule edited mid-run decides the next read of the skill's files ([b1e1952](https://github.com/gotgenes/pi-packages/commit/b1e19522103215fa62732e4b07a7b171810885af))
+* **pi-permission-system:** **breaking:** a skill deny blocks reading the skill's files ([71df925](https://github.com/gotgenes/pi-packages/commit/71df92563451536c7f2f9316b353d714cc3cae60)), closes [#1218](https://github.com/gotgenes/pi-packages/issues/1218)
+* **pi-permission-system:** **breaking:** a skill rule covers skills hidden from the model ([b57e3f5](https://github.com/gotgenes/pi-packages/commit/b57e3f5bd5a3fa37199c4500cf5378543573647d)), closes [#1218](https://github.com/gotgenes/pi-packages/issues/1218)
+* **pi-permission-system:** **breaking:** a skill rule covers a symlinked skill read by its real path ([4d8dd4c](https://github.com/gotgenes/pi-packages/commit/4d8dd4cce27f35d5db72f573f73e241a167ab2f8)), closes [#1218](https://github.com/gotgenes/pi-packages/issues/1218)
+
+### Documentation
+
+* account for every module-tree constraint ([#1217](https://github.com/gotgenes/pi-packages/issues/1217)) ([9082eb7](https://github.com/gotgenes/pi-packages/commit/9082eb7b1c81d9b2074287aaa1c5cc2a18ee4fa3))
+* **pi-permission-system:** say what a skill rule covers ([9b4c7d3](https://github.com/gotgenes/pi-packages/commit/9b4c7d3f9da911df46c3dfde2e685ee77546d01b))
+
+## [57.0.0](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v56.0.1...pi-permission-system-v57.0.0) (2026-12-22)
+
+
+### Bug Fixes
+
+* **pi-permission-system:** **breaking:** resolve paths after a cd to the home directory where the shell reads them ([#1083](https://github.com/gotgenes/pi-packages/issues/1083)) ([c31e13c](https://github.com/gotgenes/pi-packages/commit/c31e13c2f5a124f5814e728a27823555a6d60df9)), closes [#1084](https://github.com/gotgenes/pi-packages/issues/1084)
+* **pi-permission-system:** **breaking:** resolve a redirect on a cd where the shell opens it ([#1083](https://github.com/gotgenes/pi-packages/issues/1083)) ([f4dada4](https://github.com/gotgenes/pi-packages/commit/f4dada40c53c6973493a593fead6d6127a5281db))
+
+### Documentation
+
+* **pi-permission-system:** describe a cd to the home directory ([#1083](https://github.com/gotgenes/pi-packages/issues/1083)) ([8c7a68b](https://github.com/gotgenes/pi-packages/commit/8c7a68b54225c8102febe77533478e7b671f0d4b)), closes [#1084](https://github.com/gotgenes/pi-packages/issues/1084)
+
+## [56.0.1](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v56.0.0...pi-permission-system-v56.0.1) (2026-12-22)
+
+
+### Documentation
+
+* **pi-permission-system:** correct the gate surface of a read outside the working directory ([#1207](https://github.com/gotgenes/pi-packages/issues/1207)) ([2c6946c](https://github.com/gotgenes/pi-packages/commit/2c6946c8f81489f0e154e8c3540ac90df3c5ce6a))
+
+## [56.0.0](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v55.0.0...pi-permission-system-v56.0.0) (2026-12-22)
+
+
+### Features
+
+* **pi-permission-system:** auto-approve completes whole arguments and shows its usage when run bare ([#1103](https://github.com/gotgenes/pi-packages/issues/1103)) ([45b4d96](https://github.com/gotgenes/pi-packages/commit/45b4d967e499ac955df69b619c0ed7ea51b880e3)), closes [#1192](https://github.com/gotgenes/pi-packages/issues/1192)
+* **pi-permission-system:** /permission-system:rules lists every rule in effect, filtered as you type ([#1103](https://github.com/gotgenes/pi-packages/issues/1103)) ([e502832](https://github.com/gotgenes/pi-packages/commit/e5028326d8bfb72e1814b2eac9f04110ffc594a9))
+* **pi-permission-system:** a session rule can be removed or changed to allow, ask, or deny from the rules view ([#1103](https://github.com/gotgenes/pi-packages/issues/1103)) ([53e7625](https://github.com/gotgenes/pi-packages/commit/53e76250d57b0b4d7e3d64f5599bb6a4db05d722))
+* **pi-permission-system:** **breaking:** the settings command is /permission-system:settings ([#1103](https://github.com/gotgenes/pi-packages/issues/1103)) ([af78a13](https://github.com/gotgenes/pi-packages/commit/af78a130dcc1ba4517abdeebb83b0c4dc8ef136a))
+
+### Documentation
+
+* **pi-permission-system:** document the rules view, session-layer editing, and the command namespace ([#1103](https://github.com/gotgenes/pi-packages/issues/1103)) ([78a380d](https://github.com/gotgenes/pi-packages/commit/78a380d6c1a9b6bbe81278b9772cfb58f58b3501))
+* **pi-permission-system:** document per-field rules search, the order toggle, and the detail dialog ([#1103](https://github.com/gotgenes/pi-packages/issues/1103)) ([1dd864f](https://github.com/gotgenes/pi-packages/commit/1dd864f2a48135e61e12ec095f6d481ea5bad436))
+* **pi-permission-system:** state what the rules search matches and does not ([#1103](https://github.com/gotgenes/pi-packages/issues/1103)) ([66be035](https://github.com/gotgenes/pi-packages/commit/66be035c663f660ce87b1b9a777c74e3f3c77b1b))
+
+## [55.0.0](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v54.1.0...pi-permission-system-v55.0.0) (2026-12-20)
+
+
+### Features
+
+* **pi-permission-system:** **breaking:** only a human approves an agent's edit to the policy files or the forwarding tree ([bb9c6cb](https://github.com/gotgenes/pi-packages/commit/bb9c6cbe2b4955f40b124fd7de43712c9c1db9f9)), closes [#1121](https://github.com/gotgenes/pi-packages/issues/1121)
+
+### Documentation
+
+* **pi-permission-system:** document self-protection ([ff879af](https://github.com/gotgenes/pi-packages/commit/ff879af7d33584cade890d8af31d383a7b978d57)), closes [#1121](https://github.com/gotgenes/pi-packages/issues/1121)
+* **pi-permission-system:** say what a protected ask's session answer does and what self-protection misses ([8e481fa](https://github.com/gotgenes/pi-packages/commit/8e481facc87f27ad36399d72a953b8fb66086857))
+
+## [54.1.0](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v54.0.0...pi-permission-system-v54.1.0) (2026-12-19)
+
+
+### Features
+
+* **pi-permission-system:** allow everything, denies included, with --unrestricted or /permission-system:unrestricted ([71ad463](https://github.com/gotgenes/pi-packages/commit/71ad463b6ede684a71769a5800972478b277a157)), closes [#1119](https://github.com/gotgenes/pi-packages/issues/1119)
+* **pi-permission-system:** in-process subagents inherit unrestricted mode from their parent ([e7f5d80](https://github.com/gotgenes/pi-packages/commit/e7f5d803f03dd4aca8c6225279cc5d387874dc6a)), closes [#1119](https://github.com/gotgenes/pi-packages/issues/1119)
+
+### Documentation
+
+* **pi-permission-system:** document unrestricted mode ([fc8163a](https://github.com/gotgenes/pi-packages/commit/fc8163a2f70df78f11002839427ce865c10d0423)), closes [#1119](https://github.com/gotgenes/pi-packages/issues/1119)
+* **pi-permission-system:** say how long unrestricted mode lasts, and that setterOf covers it ([83ec6cf](https://github.com/gotgenes/pi-packages/commit/83ec6cf764d7ffbb1d6fbe4445ab7120c87ef834)), closes [#1119](https://github.com/gotgenes/pi-packages/issues/1119)
+
+## [54.0.0](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v53.0.0...pi-permission-system-v54.0.0) (2026-12-19)
+
+
+### Bug Fixes
+
+* **pi-permission-system:** **breaking:** fail closed on an agent file whose frontmatter never closes ([d50d348](https://github.com/gotgenes/pi-packages/commit/d50d348190d4ccb5be092fd4bcbe1a1d3064d770))
+
+### Documentation
+
+* **pi-permission-system:** document that an unclosed agent frontmatter fails closed ([445b485](https://github.com/gotgenes/pi-packages/commit/445b48518acd0cfeae4fb3bcb4e323fed8564f7c))
+
+## [53.0.0](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v52.1.0...pi-permission-system-v53.0.0) (2026-12-16)
+
+
+### Bug Fixes
+
+* **pi-permission-system:** name the agent file and its problem when an agent scope fails closed ([f9e41bb](https://github.com/gotgenes/pi-packages/commit/f9e41bb3a5b4d733e9d425d4f5b16bbb32eb6ace))
+* **pi-permission-system:** **breaking:** read an agent's frontmatter as YAML ([10c2a37](https://github.com/gotgenes/pi-packages/commit/10c2a374e4f9e69af032cb0498318920e1b25442)), closes [#1127](https://github.com/gotgenes/pi-packages/issues/1127)
+* **pi-permission-system:** **breaking:** fail closed on a malformed agent permission block ([d0593bd](https://github.com/gotgenes/pi-packages/commit/d0593bd878d6f10a756799fc06216ddadceaa110)), closes [#1127](https://github.com/gotgenes/pi-packages/issues/1127)
+* **pi-permission-system:** **breaking:** reject a pattern map under the universal "*" key ([15a3d9c](https://github.com/gotgenes/pi-packages/commit/15a3d9cb373eb4b64af494deeed73eccd4aa5349)), closes [#1127](https://github.com/gotgenes/pi-packages/issues/1127)
+* **pi-permission-system:** fail closed on a YAML tag, anchor, or alias in an agent permission block ([dc94ba5](https://github.com/gotgenes/pi-packages/commit/dc94ba571b074de3e2a4f8fb267b6e19bbec7dd2)), closes [#1127](https://github.com/gotgenes/pi-packages/issues/1127)
+* **pi-permission-system:** fail closed on a permission key written as a YAML alias ([5506c2b](https://github.com/gotgenes/pi-packages/commit/5506c2b40ef1a36d06e5a7d315d6f5411857999b)), closes [#1127](https://github.com/gotgenes/pi-packages/issues/1127)
+* **pi-permission-system:** fail closed on an alias key that shadows a literal permission key ([1d20f5e](https://github.com/gotgenes/pi-packages/commit/1d20f5ea9bdd78aca86ea3e54024e0809e058307)), closes [#1127](https://github.com/gotgenes/pi-packages/issues/1127)
+* **pi-permission-system:** read only an agent's permission block unless an alias key spells permission ([e20f301](https://github.com/gotgenes/pi-packages/commit/e20f30161428568bbafbb0c2c762268901f5ab57)), closes [#1127](https://github.com/gotgenes/pi-packages/issues/1127)
+* **pi-permission-system:** check the permission block Pi's parse returned, however its key is spelled ([165f7f4](https://github.com/gotgenes/pi-packages/commit/165f7f4f98b883b1e59ee10beda2f32e929deb3b)), closes [#1127](https://github.com/gotgenes/pi-packages/issues/1127)
+* **pi-permission-system:** compare key order when matching the permission block Pi returned ([1701521](https://github.com/gotgenes/pi-packages/commit/1701521a1f4f20c1de2eb6cac7eb9922de330e03)), closes [#1127](https://github.com/gotgenes/pi-packages/issues/1127)
+
+### Documentation
+
+* **pi-permission-system:** document strict agent frontmatter ([7f02714](https://github.com/gotgenes/pi-packages/commit/7f02714b035c94a49c532446da22231cb1eb8199))
+* **pi-permission-system:** document that a YAML tag or anchor in an agent permission block fails closed ([29d891a](https://github.com/gotgenes/pi-packages/commit/29d891ac96c7b7c6eeb85f58d479316c98e15fe3))
+
+## [52.1.0](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v52.0.0...pi-permission-system-v52.1.0) (2026-12-15)
+
+
+### Features
+
+* **pi-permission-system:** the session pattern is editable at the prompt ([b14f7e0](https://github.com/gotgenes/pi-packages/commit/b14f7e0798e6668ae18a182805d24cf4915438b4)), closes [#1123](https://github.com/gotgenes/pi-packages/issues/1123)
+* **pi-permission-system:** save an approval or a denial from the prompt into config.local.json ([de97025](https://github.com/gotgenes/pi-packages/commit/de9702545f037188d4bce26f1c7ba074ee15b038)), closes [#1123](https://github.com/gotgenes/pi-packages/issues/1123)
+* **pi-permission-system:** the project save summary can be turned off ([4661272](https://github.com/gotgenes/pi-packages/commit/4661272d0d4711c65848f2234b7c766ec3afdefc))
+* **pi-permission-system:** the select fallback offers edit and save ([a3f0730](https://github.com/gotgenes/pi-packages/commit/a3f07306cdb88cc6798f2fc9c14ecd6afd0356a9)), closes [#1123](https://github.com/gotgenes/pi-packages/issues/1123)
+
+### Bug Fixes
+
+* **pi-permission-system:** a /permission-system save refuses a symlinked config.local.json ([1a37ba9](https://github.com/gotgenes/pi-packages/commit/1a37ba9cb14dde9b05324afa493438cad1614442))
+* **pi-permission-system:** a config save that does not read back restores the original file ([a7be75c](https://github.com/gotgenes/pi-packages/commit/a7be75c8a9a917c02998c3379a47f220ac96f144))
+* **pi-permission-system:** a remapped edit or save hotkey never binds both rows to one key ([fbc68b9](https://github.com/gotgenes/pi-packages/commit/fbc68b9a9738a84b1b0573f3d90519630fd4907b)), closes [#1123](https://github.com/gotgenes/pi-packages/issues/1123)
+* **pi-permission-system:** a /permission-system save refused for a symlinked file says so, not that the file has problems ([3bca86a](https://github.com/gotgenes/pi-packages/commit/3bca86a80c8bbb979f1cf470ef2da30f956fe999)), closes [#1123](https://github.com/gotgenes/pi-packages/issues/1123)
+
+### Documentation
+
+* **pi-permission-system:** list alternative Pi permission, approval, and sandbox extensions ([195fd4a](https://github.com/gotgenes/pi-packages/commit/195fd4a92d8adab4f674914d6cae2fb9fc3755c9))
+* **pi-permission-system:** record the complexity review and its instruments ([d9cb762](https://github.com/gotgenes/pi-packages/commit/d9cb762b0cfc3c1b8530552b8c7b963bf9fbed65)), closes [#1128](https://github.com/gotgenes/pi-packages/issues/1128)
+* **pi-permission-system:** document saving a rule from the prompt ([c169b34](https://github.com/gotgenes/pi-packages/commit/c169b347feb53f8a70cbd137f4e59129ce3aa675))
+
+## [52.0.0](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v51.1.1...pi-permission-system-v52.0.0) (2026-12-13)
+
+
+### Bug Fixes
+
+* **pi-permission-system:** **breaking:** a bash deny written with an absolute path reaches the command a wrapper runs ([bd96fe7](https://github.com/gotgenes/pi-packages/commit/bd96fe722fb9434f2d38e5ffc6e29a2e3427f28f)), closes [#1128](https://github.com/gotgenes/pi-packages/issues/1128)
+* **pi-permission-system:** **breaking:** time, timeout, nice, stdbuf, and setsid match the command they run in its absolute-path spelling ([8a25ab1](https://github.com/gotgenes/pi-packages/commit/8a25ab18eb768fc483fd42bd76369c31534ff0d9)), closes [#1128](https://github.com/gotgenes/pi-packages/issues/1128)
+* **pi-permission-system:** a word after \; or + behind a wrapper is matched as part of the command it runs ([5c6c90c](https://github.com/gotgenes/pi-packages/commit/5c6c90c8d8ffb4469759954ea50d9dcd62f1cc43)), closes [#1128](https://github.com/gotgenes/pi-packages/issues/1128)
+
+### Documentation
+
+* **pi-permission-system:** state where a wrapped command's spellings differ from the bare command's ([3840807](https://github.com/gotgenes/pi-packages/commit/38408071adef40a6e57c5663063c77a2ea4e306f))
+
+## [51.1.1](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v51.1.0...pi-permission-system-v51.1.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* **pi-permission-system:** a narrowed bash chain ask keeps the gate's deny-aware session patterns ([b0f69c4](https://github.com/gotgenes/pi-packages/commit/b0f69c47bcc65dc010f382ffd28c80e076f4a4f7)), closes [#1174](https://github.com/gotgenes/pi-packages/issues/1174)
+* **pi-permission-system:** a narrowed bash chain ask never offers a session grant the original ask did not ([545f5dc](https://github.com/gotgenes/pi-packages/commit/545f5dcefb49131ae5c7f125ee8d4b9461cfa287)), closes [#1174](https://github.com/gotgenes/pi-packages/issues/1174)
+
+### Documentation
+
+* **pi-permission-system:** document narrowed asks keeping the gate's deny-aware patterns ([99339c4](https://github.com/gotgenes/pi-packages/commit/99339c401178e6571cab88e508dc80f5bbf82a3d)), closes [#1174](https://github.com/gotgenes/pi-packages/issues/1174)
+* **pi-permission-system:** say a narrowed ask from an older requester grants only offered patterns ([0ae35a3](https://github.com/gotgenes/pi-packages/commit/0ae35a324585dc67543a496e3ffa9532a0354ece)), closes [#1174](https://github.com/gotgenes/pi-packages/issues/1174)
+
+## [51.1.0](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v51.0.0...pi-permission-system-v51.1.0) (2026-12-12)
+
+
+### Features
+
+* **pi-permission-system:** a path session suggestion that would cover a config deny names it and grants the exact path ([ddd657b](https://github.com/gotgenes/pi-packages/commit/ddd657b7fa01d0fd73fcc493fb78ece9e1012998)), closes [#1172](https://github.com/gotgenes/pi-packages/issues/1172)
+
+### Documentation
+
+* **pi-permission-system:** document deny-aware path session suggestions ([d5c1d12](https://github.com/gotgenes/pi-packages/commit/d5c1d12735d7a5139e63aea91b594639afe26810))
+* **pi-permission-system:** correct the path deny-aware suggestion examples and residuals ([40db44a](https://github.com/gotgenes/pi-packages/commit/40db44ad3b3a465dc7da1cdd8d1f793b6e218597))
+
+## [51.0.0](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v50.0.0...pi-permission-system-v51.0.0) (2026-12-11)
+
+
+### Bug Fixes
+
+* **pi-permission-system:** a forwarded ask's review entry names a floor only when it decided ([f5af2d7](https://github.com/gotgenes/pi-packages/commit/f5af2d778ae5c17d9142298fc77e45a7e0a30bb5)), closes [#1178](https://github.com/gotgenes/pi-packages/issues/1178)
+* **pi-permission-system:** **breaking:** a parent's allow no longer approves a subagent's forwarded wrapper its own gate would prompt for ([8ec5062](https://github.com/gotgenes/pi-packages/commit/8ec5062a3fed3c7168b6e810c6c56eddf7165202)), closes [#1178](https://github.com/gotgenes/pi-packages/issues/1178)
+
+### Documentation
+
+* **pi-permission-system:** a forwarded wrapper keeps its floor whatever rule the subagent asked on ([b5b7300](https://github.com/gotgenes/pi-packages/commit/b5b7300b7f20ac9fe5853750447436709f07aa66)), closes [#1178](https://github.com/gotgenes/pi-packages/issues/1178)
+* **pi-permission-system:** name a forwarded unit's floor as the one its allow takes ([6017664](https://github.com/gotgenes/pi-packages/commit/6017664fc554884daf22411ed2e0f98dea81922c)), closes [#1178](https://github.com/gotgenes/pi-packages/issues/1178)
+
+## [50.0.0](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v49.0.0...pi-permission-system-v50.0.0) (2026-12-11)
+
+
+### Bug Fixes
+
+* **pi-permission-system:** **breaking:** a parent's deny on the command a forwarded wrapper runs denies it ([eb09db1](https://github.com/gotgenes/pi-packages/commit/eb09db125d7fa575e49ff0342c64a65a3b38ab7b)), closes [#1176](https://github.com/gotgenes/pi-packages/issues/1176)
+
+### Documentation
+
+* **pi-permission-system:** a parent's deny on the command a forwarded wrapper runs denies it ([fa9eb05](https://github.com/gotgenes/pi-packages/commit/fa9eb05899bcaa50d372e584e818588e5beb57b8))
+
+## [49.0.0](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v48.0.0...pi-permission-system-v49.0.0) (2026-12-10)
+
+
+### Bug Fixes
+
+* **pi-permission-system:** **breaking:** a deny on the command a wrapper runs denies the wrapper ([384b7d3](https://github.com/gotgenes/pi-packages/commit/384b7d3381b6af812036023779e48604ae481be1)), closes [#1164](https://github.com/gotgenes/pi-packages/issues/1164)
+
+### Documentation
+
+* **pi-permission-system:** a deny on the command a wrapper runs denies the wrapper ([1d3e0ad](https://github.com/gotgenes/pi-packages/commit/1d3e0ad5b9bc6c93d618cac5092c86e9dcccfd52))
+* **pi-permission-system:** a wrapper's executed command now decides a deny at the gate ([2f2c5b7](https://github.com/gotgenes/pi-packages/commit/2f2c5b7799dda092509def20a0f1533cb147e5c2))
+
+## [48.0.0](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v47.0.0...pi-permission-system-v48.0.0) (2026-12-10)
+
+
+### Features
+
+* **pi-permission-system:** a bash session suggestion that would cover a config deny names it and grants the exact command ([ac92218](https://github.com/gotgenes/pi-packages/commit/ac92218989f34bd70435c8d5b25c36f9ce090884)), closes [#1120](https://github.com/gotgenes/pi-packages/issues/1120)
+
+### Bug Fixes
+
+* **pi-permission-system:** **breaking:** a config deny outranks every session rule ([89119b9](https://github.com/gotgenes/pi-packages/commit/89119b95e1eee10b8ce4aae6a961f1fb9ad396a6)), closes [#1120](https://github.com/gotgenes/pi-packages/issues/1120)
+
+### Documentation
+
+* **pi-permission-system:** session rules rank below every config deny ([3f02b18](https://github.com/gotgenes/pi-packages/commit/3f02b18fb955d57153978f80721752fe1acedca3))
+
+## [47.0.0](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v46.1.1...pi-permission-system-v47.0.0) (2026-12-09)
+
+
+### Features
+
+* **pi-permission-system:** the decision event names what turned on auto-approve ([94e449f](https://github.com/gotgenes/pi-packages/commit/94e449fe7927e8db38dc9a03aec84bf089a83329)), closes [#1124](https://github.com/gotgenes/pi-packages/issues/1124)
+* **pi-permission-system:** every gate's review-log record names the asking rule's origin ([773db06](https://github.com/gotgenes/pi-packages/commit/773db06ffcb4403d82133113a8f2eac882c0995c)), closes [#1124](https://github.com/gotgenes/pi-packages/issues/1124)
+* **pi-permission-system:** **breaking:** a decision's origin names its layer, scope, and policy file ([f3ffbff](https://github.com/gotgenes/pi-packages/commit/f3ffbff0a6fbe4b37216f547ae1d6c94cd912514)), closes [#1124](https://github.com/gotgenes/pi-packages/issues/1124)
+* **pi-permission-system:** a session rule's origin names how it was granted ([d681312](https://github.com/gotgenes/pi-packages/commit/d681312d979fd0b124b9402c76520e69989ca036)), closes [#1124](https://github.com/gotgenes/pi-packages/issues/1124)
+
+### Bug Fixes
+
+* **pi-permission-system:** skill reads and unparseable commands report the rule they resolved ([a8e531d](https://github.com/gotgenes/pi-packages/commit/a8e531da9794b7790a437975246b744e13f1377e)), closes [#1124](https://github.com/gotgenes/pi-packages/issues/1124)
+* **pi-permission-system:** a skill read names the fail-closed floor that rewrote its rule ([e7dc65c](https://github.com/gotgenes/pi-packages/commit/e7dc65c44e2b9c42a0a388d844d85c1557dd87a8)), closes [#1124](https://github.com/gotgenes/pi-packages/issues/1124)
+* **pi-permission-system:** an unparseable command names the fail-closed floor of the rule it overrode ([d9c3267](https://github.com/gotgenes/pi-packages/commit/d9c326739c8eeaf1dbb54ae8ac183320fe651003)), closes [#1124](https://github.com/gotgenes/pi-packages/issues/1124)
+
+### Documentation
+
+* **pi-permission-system:** describe the structured rule origin ([8191c5d](https://github.com/gotgenes/pi-packages/commit/8191c5d9476874da47dc61970611e60815ad7300)), closes [#1124](https://github.com/gotgenes/pi-packages/issues/1124)
+
+## [46.1.1](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v46.1.0...pi-permission-system-v46.1.1) (2026-12-02)
+
+
+### Documentation
+
+* **pi-permission-system:** define policy, policy source, and rule origin in the glossary ([bf08260](https://github.com/gotgenes/pi-packages/commit/bf0826038079be7aa6b50925d446fddf02aadf99)), closes [#1165](https://github.com/gotgenes/pi-packages/issues/1165)
+* **pi-permission-system:** define check, request, and command unit in the glossary ([1e8486a](https://github.com/gotgenes/pi-packages/commit/1e8486af6adbb05003a463bd1bde276da0dcea8d)), closes [#1165](https://github.com/gotgenes/pi-packages/issues/1165)
+* **pi-permission-system:** list the glossary's open questions ([309032a](https://github.com/gotgenes/pi-packages/commit/309032ad1aff447e5493dc080f17e929fcd03205)), closes [#1165](https://github.com/gotgenes/pi-packages/issues/1165)
+* **pi-permission-system:** walk the domain model from units to compositions ([06a2e7d](https://github.com/gotgenes/pi-packages/commit/06a2e7d020ca968a45868bebf814d410bee4ebac)), closes [#1165](https://github.com/gotgenes/pi-packages/issues/1165)
+* **pi-permission-system:** correct the worked example and request wording ([4864cbc](https://github.com/gotgenes/pi-packages/commit/4864cbc524c8ed3af0daef7ad390e74141ed5d48)), closes [#1165](https://github.com/gotgenes/pi-packages/issues/1165)
+* **pi-permission-system:** name the gates that raise no request ([2950a19](https://github.com/gotgenes/pi-packages/commit/2950a1994023c2a670568a2c97d2701d3c239865)), closes [#1165](https://github.com/gotgenes/pi-packages/issues/1165)
+* **pi-permission-system:** leave each gate to judge when it raises a request ([2408b08](https://github.com/gotgenes/pi-packages/commit/2408b08d0540b3b238e9988457841d9f589be3d7)), closes [#1165](https://github.com/gotgenes/pi-packages/issues/1165)
+
+## [46.1.0](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v46.0.1...pi-permission-system-v46.1.0) (2026-11-28)
+
+
+### Features
+
+* **pi-permission-system:** read permission rules from a machine-local config.local.json at the global and project scopes ([ee50d2d](https://github.com/gotgenes/pi-packages/commit/ee50d2dec3510ad93ddd55924ed997f4dd994f80)), closes [#1122](https://github.com/gotgenes/pi-packages/issues/1122)
+* **pi-permission-system:** read runtime settings and commandEffects from config.local.json ([76a139e](https://github.com/gotgenes/pi-packages/commit/76a139e7e8b40b737e6d4508ed8981c57193961e)), closes [#1122](https://github.com/gotgenes/pi-packages/issues/1122)
+* **pi-permission-system:** name the file in each config validation warning ([b38d527](https://github.com/gotgenes/pi-packages/commit/b38d5275e31cbbb0abea63f22de2c7088cbff7a8)), closes [#1122](https://github.com/gotgenes/pi-packages/issues/1122)
+* **pi-permission-system:** save /permission-system settings to the global config.local.json ([75e22bc](https://github.com/gotgenes/pi-packages/commit/75e22bce1bbf4909532b95409d13fbe9e34afcb2)), closes [#1122](https://github.com/gotgenes/pi-packages/issues/1122)
+
+### Bug Fixes
+
+* **pi-permission-system:** save only the setting a /permission-system toggle changed ([c337141](https://github.com/gotgenes/pi-packages/commit/c337141354993a79ad82670f3e9105e45d9645c7)), closes [#1142](https://github.com/gotgenes/pi-packages/issues/1142)
+
+### Documentation
+
+* **pi-permission-system:** document the machine-local config files ([6b6b312](https://github.com/gotgenes/pi-packages/commit/6b6b312de656c6500152efe475dc73266f40f475)), closes [#1122](https://github.com/gotgenes/pi-packages/issues/1122)
+
+## [46.0.1](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v46.0.0...pi-permission-system-v46.0.1) (2026-11-28)
+
+
+### Bug Fixes
+
+* **pi-permission-system:** apply runtime knob and commandEffects edits at the next tool call ([2574215](https://github.com/gotgenes/pi-packages/commit/257421539f584d2221a08b960e2467a2abb4d900)), closes [#1125](https://github.com/gotgenes/pi-packages/issues/1125)
+
+### Documentation
+
+* **pi-permission-system:** record one config read and next-tool-call knob propagation ([0ffbd73](https://github.com/gotgenes/pi-packages/commit/0ffbd73aeb2f1fb6ec3ddf6ef8670c42ae673ae2))
+
+## [46.0.0](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v45.1.0...pi-permission-system-v46.0.0) (2026-11-28)
+
+
+### Features
+
+* **pi-permission-system:** **breaking:** stop looking for a config.json in the install directory ([9334e03](https://github.com/gotgenes/pi-packages/commit/9334e038fbaf5f6096642373689418fa04b40d40)), closes [#1126](https://github.com/gotgenes/pi-packages/issues/1126)
+* **pi-permission-system:** **breaking:** stop reading the legacy config files ([99a82c6](https://github.com/gotgenes/pi-packages/commit/99a82c6d6c50a664d86099641bb0938340626da7)), closes [#1126](https://github.com/gotgenes/pi-packages/issues/1126)
+
+### Bug Fixes
+
+* **pi-permission-system:** notice a legacy policy file once when Pi runs from the home directory ([c95f504](https://github.com/gotgenes/pi-packages/commit/c95f5048b2a1f879c768a81e870a6fcf3acfe28a)), closes [#1126](https://github.com/gotgenes/pi-packages/issues/1126)
+
+### Documentation
+
+* **pi-permission-system:** document the legacy config files no longer read ([6502af1](https://github.com/gotgenes/pi-packages/commit/6502af1250cddcb039ad505c5093069a8ad7f4ec))
+
+## [45.1.0](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v45.0.0...pi-permission-system-v45.1.0) (2026-11-27)
+
+
+### Features
+
+* **pi-permission-system:** report a waiting permission prompt as blocked to the terminal ([bdaaeee](https://github.com/gotgenes/pi-packages/commit/bdaaeee8cbc2d2c3b80afdff5b1d1ba5809688dd)), closes [#1091](https://github.com/gotgenes/pi-packages/issues/1091)
+
+## [45.0.0](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v44.0.2...pi-permission-system-v45.0.0) (2026-11-27)
+
+
+### Features
+
+* **pi-permission-system:** auto-approve asks with --auto-approve or /permission-system:auto-approve ([3d080e1](https://github.com/gotgenes/pi-packages/commit/3d080e1e9e4e474514b50f8dfb4c74765b38e2ec)), closes [#1118](https://github.com/gotgenes/pi-packages/issues/1118)
+* **pi-permission-system:** a headless session serves forwarded asks while auto-approve covers them ([632ca45](https://github.com/gotgenes/pi-packages/commit/632ca453ceb91da5238534752c83f3ccf339fe8c)), closes [#1118](https://github.com/gotgenes/pi-packages/issues/1118)
+* **pi-permission-system:** **breaking:** auto-approve replaces yolo ([9a4b663](https://github.com/gotgenes/pi-packages/commit/9a4b66360dfab516af0de500873c22134f2062a3)), closes [#1118](https://github.com/gotgenes/pi-packages/issues/1118)
+* **pi-permission-system:** the config schema describes each authorizerChain entry ([e9b0eed](https://github.com/gotgenes/pi-packages/commit/e9b0eed57059df9801cdd908835aef50a7fa0408)), closes [#868](https://github.com/gotgenes/pi-packages/issues/868)
+
+### Documentation
+
+* **pi-permission-system:** document auto-approve and retire yolo from the docs ([4ca08e3](https://github.com/gotgenes/pi-packages/commit/4ca08e3d97e5085495f238b027966abd83723d1a)), closes [#1118](https://github.com/gotgenes/pi-packages/issues/1118)
+* **pi-permission-system:** say a floored ask reaches auto-approve, not that yoloMode re-permits it ([1e7d992](https://github.com/gotgenes/pi-packages/commit/1e7d992c4d86a012167701a86eea96cde406748d)), closes [#1118](https://github.com/gotgenes/pi-packages/issues/1118)
+
+## [44.0.2](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v44.0.1...pi-permission-system-v44.0.2) (2026-11-26)
+
+
+### Bug Fixes
+
+* **pi-permission-system:** the forwarding directory follows a relocated PI_CODING_AGENT_SESSION_DIR ([a9786a3](https://github.com/gotgenes/pi-packages/commit/a9786a358e657cf1deab7a16746d47f00677c9d1)), closes [#1115](https://github.com/gotgenes/pi-packages/issues/1115)
+* **pi-permission-system:** an idle serving session rewrites its heartbeat every 30 seconds, not every second ([05c67f7](https://github.com/gotgenes/pi-packages/commit/05c67f718568d2a529a3aa976cd2eaed0e3b43cc)), closes [#1115](https://github.com/gotgenes/pi-packages/issues/1115), closes [#1052](https://github.com/gotgenes/pi-packages/issues/1052)
+
+### Documentation
+
+* **pi-permission-system:** note heartbeat timing skew between parent and child versions ([b50bb79](https://github.com/gotgenes/pi-packages/commit/b50bb799e1418175482cc337c1a34df89acad8ab)), closes [#1115](https://github.com/gotgenes/pi-packages/issues/1115)
+
+## [44.0.1](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v44.0.0...pi-permission-system-v44.0.1) (2026-11-26)
+
+
+### Bug Fixes
+
+* **pi-permission-system:** drop a forwarded request whose id could name a path outside the inbox ([06f6202](https://github.com/gotgenes/pi-packages/commit/06f6202f9ad66627ccb909109fee4195aee0b5cc)), closes [#1067](https://github.com/gotgenes/pi-packages/issues/1067)
+* **pi-permission-system:** answer a forwarded request in the file it arrived in ([0e40e44](https://github.com/gotgenes/pi-packages/commit/0e40e441a6b398186d9dc61dcb883e05ecc16f83)), closes [#1067](https://github.com/gotgenes/pi-packages/issues/1067)
+* **pi-permission-system:** keep a dot-only session id's forwarding files under sessions/ ([98f3ed9](https://github.com/gotgenes/pi-packages/commit/98f3ed9822707b2687e18e66de2660ba4bed6f3f)), closes [#1068](https://github.com/gotgenes/pi-packages/issues/1068)
+
+## [44.0.0](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v43.0.0...pi-permission-system-v44.0.0) (2026-11-26)
+
+
+### Bug Fixes
+
+* **pi-permission-system:** **breaking:** place a later scope's patterns after an earlier scope's ([aab986a](https://github.com/gotgenes/pi-packages/commit/aab986abcb807164f7f7b8cc2bfca26c97846221)), closes [#1108](https://github.com/gotgenes/pi-packages/issues/1108)
+* **pi-permission-system:** **breaking:** let a later scope's mcp rules override an earlier scope's top-level mcp__ key ([f5214b8](https://github.com/gotgenes/pi-packages/commit/f5214b8bc643315c727c54356fd7e87a2102ca01)), closes [#1108](https://github.com/gotgenes/pi-packages/issues/1108)
+* **pi-permission-system:** stop warning that bash is ungated when an earlier scope's bash catch-all still applies ([dab7d0e](https://github.com/gotgenes/pi-packages/commit/dab7d0ed00024216b5bb8506a31795d679485325)), closes [#1108](https://github.com/gotgenes/pi-packages/issues/1108)
+
+### Documentation
+
+* **pi-permission-system:** document scope-by-scope rule placement ([7169fc6](https://github.com/gotgenes/pi-packages/commit/7169fc6c0c71acdd52c2e6b8b46e1ceabda51efa)), closes [#1108](https://github.com/gotgenes/pi-packages/issues/1108)
+* **pi-permission-system:** show the composed config band in scope order ([378738c](https://github.com/gotgenes/pi-packages/commit/378738c4a97034c2c50d6e959cb486e0f8293372)), closes [#1108](https://github.com/gotgenes/pi-packages/issues/1108)
+
+## [43.0.0](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v42.2.1...pi-permission-system-v43.0.0) (2026-11-25)
+
+
+### Features
+
+* **pi-permission-system:** **breaking:** list the config scopes in precedence order in config.resolved ([e5cc34c](https://github.com/gotgenes/pi-packages/commit/e5cc34c472562623aa944a990d67723b6dd66048)), closes [#1134](https://github.com/gotgenes/pi-packages/issues/1134)
+
+## [42.2.1](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v42.2.0...pi-permission-system-v42.2.1) (2026-11-23)
+
+
+### Bug Fixes
+
+* **pi-permission-system:** the double-press setting survives the next prompt ([5f8f2cf](https://github.com/gotgenes/pi-packages/commit/5f8f2cf26e070e2bf9f03f72a35db406fc428d08)), closes [#1102](https://github.com/gotgenes/pi-packages/issues/1102)
+* **pi-permission-system:** /permission-system show lists the double-press setting ([9c64262](https://github.com/gotgenes/pi-packages/commit/9c642625f6d0b092c54db34a9c2656784508733b)), closes [#1102](https://github.com/gotgenes/pi-packages/issues/1102)
+* **pi-permission-system:** /permission-system reset reports success only when the settings were saved ([1aa6256](https://github.com/gotgenes/pi-packages/commit/1aa62562c1f1066b0c152fb934faf364361b4ec5)), closes [#1102](https://github.com/gotgenes/pi-packages/issues/1102)
+* **pi-permission-system:** a /permission-system save refuses a config file that fails to parse or validate ([186a1a7](https://github.com/gotgenes/pi-packages/commit/186a1a78023a202972c1cdf45600200d52d88ef4)), closes [#1102](https://github.com/gotgenes/pi-packages/issues/1102)
+* **pi-permission-system:** a /permission-system save keeps the config file's comments and formatting ([199ea2b](https://github.com/gotgenes/pi-packages/commit/199ea2b92f3c09bb4996d3fb04b0c2e1b987dd56)), closes [#1102](https://github.com/gotgenes/pi-packages/issues/1102)
+* **pi-permission-system:** a /permission-system save writes the config file owner-only and atomically ([483c25a](https://github.com/gotgenes/pi-packages/commit/483c25a1d1e83bb3e2b4c46acf28ba90682b2e2c)), closes [#1102](https://github.com/gotgenes/pi-packages/issues/1102)
+
+### Documentation
+
+* **pi-permission-system:** document what a /permission-system save writes and refuses ([204f83b](https://github.com/gotgenes/pi-packages/commit/204f83be6741375e53cb6151749f4195c3d2e203)), closes [#1102](https://github.com/gotgenes/pi-packages/issues/1102)
+* **pi-permission-system:** say which layouts a /permission-system save re-indents ([7138621](https://github.com/gotgenes/pi-packages/commit/71386213c9ea0acf6baaf418259cb392121d0f04)), closes [#1102](https://github.com/gotgenes/pi-packages/issues/1102)
+* **pi-permission-system:** name the brace-line comment a /permission-system save moves ([00a9bb0](https://github.com/gotgenes/pi-packages/commit/00a9bb0b8841657e565b95f8fcfabc82bd9f7214)), closes [#1102](https://github.com/gotgenes/pi-packages/issues/1102)
+
+## [42.2.0](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v42.1.0...pi-permission-system-v42.2.0) (2026-11-18)
+
+
+### Features
+
+* **pi-permission-system:** an authorizer link can allow part of a bash chain and leave the rest to the prompt ([f0d8cc4](https://github.com/gotgenes/pi-packages/commit/f0d8cc4662261d8da9809f112032379fefcc3b68)), closes [#1101](https://github.com/gotgenes/pi-packages/issues/1101)
+
+### Documentation
+
+* **pi-permission-system:** document a link's partial allow over a bash chain ([2018fa8](https://github.com/gotgenes/pi-packages/commit/2018fa8951ad4e093d32fa1f2144d43b820fe4aa))
+
+## [42.1.0](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v42.0.3...pi-permission-system-v42.1.0) (2026-11-18)
+
+
+### Features
+
+* **pi-permission-system:** the prompt payload names every other unit of a chain still asking ([9f488e2](https://github.com/gotgenes/pi-packages/commit/9f488e201126f88ff309e3f374f01ee8174c764c)), closes [#1095](https://github.com/gotgenes/pi-packages/issues/1095)
+
+### Bug Fixes
+
+* **pi-permission-system:** a cd session option names its directory instead of every cd ([eacad97](https://github.com/gotgenes/pi-packages/commit/eacad973e39edcaace49a5de763fd363a1e2995a)), closes [#1095](https://github.com/gotgenes/pi-packages/issues/1095)
+* **pi-permission-system:** a chain's session option grants every unit the prompt asked about ([c7c3f67](https://github.com/gotgenes/pi-packages/commit/c7c3f6773cc3d6d33544add87c1745c8f047ba26)), closes [#1095](https://github.com/gotgenes/pi-packages/issues/1095)
+* **pi-permission-system:** the permission dialog names every unit of a chain still asking ([b6c34ff](https://github.com/gotgenes/pi-packages/commit/b6c34ff1225c0cc4b67bc3ce17b79299ca0a4ae2)), closes [#1095](https://github.com/gotgenes/pi-packages/issues/1095)
+
+### Documentation
+
+* **pi-permission-system:** document chained-command prompts and session grants ([a074404](https://github.com/gotgenes/pi-packages/commit/a0744047d94e6969f93643402d076ae2540c1422)), closes [#1095](https://github.com/gotgenes/pi-packages/issues/1095)
+
+## [42.0.3](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v42.0.2...pi-permission-system-v42.0.3) (2026-11-18)
+
+
+### Bug Fixes
+
+* **pi-permission-system:** a path rule matches the on-disk spelling of a case or Unicode variant macOS opens as the same file ([ee9c904](https://github.com/gotgenes/pi-packages/commit/ee9c9044f934ecca70b5e736e8989b3ee88b20a9)), closes [#1016](https://github.com/gotgenes/pi-packages/issues/1016)
+
+### Documentation
+
+* **pi-permission-system:** say a path rule also matches the on-disk spelling ([8d8290a](https://github.com/gotgenes/pi-packages/commit/8d8290a2cf599fac018944694a26f74010ec6f98)), closes [#1016](https://github.com/gotgenes/pi-packages/issues/1016)
+
+## [42.0.2](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v42.0.1...pi-permission-system-v42.0.2) (2026-11-16)
+
+
+### Bug Fixes
+
+* **pi-permission-system:** a subagent's forwarded bash command is matched in its spellings on the parent ([a3c7d54](https://github.com/gotgenes/pi-packages/commit/a3c7d54181c2d34a6b2ba042acd07499c0bfb4e4)), closes [#1019](https://github.com/gotgenes/pi-packages/issues/1019)
+
+### Documentation
+
+* **pi-permission-system:** document that forwarded bash commands are matched in their spellings ([83c52e2](https://github.com/gotgenes/pi-packages/commit/83c52e2e8ec1d419501c1fbcc6a6241e3563668a)), closes [#1019](https://github.com/gotgenes/pi-packages/issues/1019)
+
+## [42.0.1](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v42.0.0...pi-permission-system-v42.0.1) (2026-11-16)
+
+
+### Documentation
+
+* **pi-permission-system:** add a package glossary ([cd313f5](https://github.com/gotgenes/pi-packages/commit/cd313f512aa465d1af00607b01ce7c915d88a81d)), closes [#799](https://github.com/gotgenes/pi-packages/issues/799)
+* **pi-permission-system:** record ADR 0016, the policy channels ([d655ddd](https://github.com/gotgenes/pi-packages/commit/d655ddd80b94018edbc71396776da1024c3535a5)), closes [#799](https://github.com/gotgenes/pi-packages/issues/799)
+* **pi-permission-system:** reconcile earlier records and the glossary with ADR 0016 ([3ce02e3](https://github.com/gotgenes/pi-packages/commit/3ce02e33e45a4724d39836704d3085913b4d35f7)), closes [#799](https://github.com/gotgenes/pi-packages/issues/799)
+* **pi-permission-system:** order and name the ADR 0016 amendment entries ([f637e59](https://github.com/gotgenes/pi-packages/commit/f637e599d4e8596bee65d163a555ed13424816de)), closes [#799](https://github.com/gotgenes/pi-packages/issues/799)
+
+## [42.0.0](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v41.0.0...pi-permission-system-v42.0.0) (2026-10-28)
+
+
+### Bug Fixes
+
+* **pi-permission-system:** require zod 4.6.7, which patches CVE-2023-54404 ([ff17542](https://github.com/gotgenes/pi-packages/commit/ff17542daac79a54557e5fe6671581a98cd6e55c)), closes [#1090](https://github.com/gotgenes/pi-packages/issues/1090)
+* **pi-permission-system:** **breaking:** reject a config array longer than 1,000 entries before walking it ([be1443a](https://github.com/gotgenes/pi-packages/commit/be1443af5e94635f8f80068f2ff0b775b381b8ae)), closes [#1090](https://github.com/gotgenes/pi-packages/issues/1090)
+
+### Documentation
+
+* **pi-permission-system:** archive Phase 15 to history ([8f7d73e](https://github.com/gotgenes/pi-packages/commit/8f7d73ef7b8042b585524649a822183984d6801d)), closes [#945](https://github.com/gotgenes/pi-packages/issues/945)
+
+## [41.0.0](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v40.3.0...pi-permission-system-v41.0.0) (2026-10-17)
+
+
+### Features
+
+* **pi-permission-system:** **breaking:** let a chain link allow a bash external_directory ask whose paths name nothing on disk ([5710156](https://github.com/gotgenes/pi-packages/commit/571015663a3f4d1aae1a0dd31a13e89d146212b6)), closes [#882](https://github.com/gotgenes/pi-packages/issues/882)
+
+### Documentation
+
+* **pi-permission-system:** document the nothing-on-disk delegation license ([84c231e](https://github.com/gotgenes/pi-packages/commit/84c231e8484684424cf0bc582a468c1fb2f3262e)), closes [#882](https://github.com/gotgenes/pi-packages/issues/882)
+* **pi-permission-system:** state the root and shell-expansion limits of the nothing-on-disk license ([2dae4d6](https://github.com/gotgenes/pi-packages/commit/2dae4d680f90efe4503882ac5ac57fefa58b931d)), closes [#882](https://github.com/gotgenes/pi-packages/issues/882)
+* **pi-permission-system:** state the whole-parse condition and the unflagged-operand residual of the nothing-on-disk license ([d973795](https://github.com/gotgenes/pi-packages/commit/d973795bf753019fc83cdab4fdfb4d8504824c8e)), closes [#882](https://github.com/gotgenes/pi-packages/issues/882)
+* **pi-permission-system:** describe the verbatim-spelling rule of the nothing-on-disk license ([94580dc](https://github.com/gotgenes/pi-packages/commit/94580dc752c3d2ca699bf4c3569bbf90eb6d4828)), closes [#882](https://github.com/gotgenes/pi-packages/issues/882)
+* **pi-permission-system:** require the nothing-on-disk license's token to stand alone as a whole word ([afd9ec7](https://github.com/gotgenes/pi-packages/commit/afd9ec7a690ab7e7e5550ce720d0b39268250092)), closes [#882](https://github.com/gotgenes/pi-packages/issues/882)
+* **pi-permission-system:** name bash's own word boundaries and the trimmed trailing carriage return ([3c5d45e](https://github.com/gotgenes/pi-packages/commit/3c5d45eca1c8b8c70cc367a31f2f3dbe37345bb1)), closes [#882](https://github.com/gotgenes/pi-packages/issues/882)
+* **pi-permission-system:** note the escaped-boundary rule and the resolver's source argument ([526c19e](https://github.com/gotgenes/pi-packages/commit/526c19eaa4e6bf1834e6d96f37945f53c5aba6a7)), closes [#882](https://github.com/gotgenes/pi-packages/issues/882)
+
+## [40.3.0](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v40.2.2...pi-permission-system-v40.3.0) (2026-10-17)
+
+
+### Features
+
+* **pi-permission-system:** declare a command's filesystem effects with commandEffects ([e5f0688](https://github.com/gotgenes/pi-packages/commit/e5f06885c2801894868080788e84aac3310d1788)), closes [#880](https://github.com/gotgenes/pi-packages/issues/880)
+* **pi-permission-system:** report a commandEffects declaration the pure-reader core shadows ([55b6ffe](https://github.com/gotgenes/pi-packages/commit/55b6ffe63064cb553e4884812acfdf04e8fd7706)), closes [#880](https://github.com/gotgenes/pi-packages/issues/880)
+* **pi-permission-system:** ignore and report a commandEffects declaration keyed by a wrapper ([5f0f67e](https://github.com/gotgenes/pi-packages/commit/5f0f67e62ab479f40a9b6601ca890f1dc56a3aee)), closes [#880](https://github.com/gotgenes/pi-packages/issues/880)
+
+### Bug Fixes
+
+* **pi-permission-system:** record the deciding path and its effect provenance on a bash ask's review entries ([f7859a3](https://github.com/gotgenes/pi-packages/commit/f7859a39f2fe285cac395079b96b8888aa00d558)), closes [#881](https://github.com/gotgenes/pi-packages/issues/881)
+* **pi-permission-system:** say in the ask dialog why a bash path ask landed on its direction ([12c2748](https://github.com/gotgenes/pi-packages/commit/12c27484a7bea603c34ea645718ec40f7b25fcee)), closes [#881](https://github.com/gotgenes/pi-packages/issues/881)
+
+### Documentation
+
+* **pi-permission-system:** measure the share of asks a declarations file relieves ([b8daeba](https://github.com/gotgenes/pi-packages/commit/b8daebad2ecce3bfc1de1c40b170ae246f20c3bc)), closes [#880](https://github.com/gotgenes/pi-packages/issues/880)
+* **pi-permission-system:** document commandEffects ([e173c44](https://github.com/gotgenes/pi-packages/commit/e173c44525b01f2e639acc45e201d1dadc3006de)), closes [#880](https://github.com/gotgenes/pi-packages/issues/880)
+* **pi-permission-system:** guard the git recipe's --output on git itself and document wrapper keys ([21f81bf](https://github.com/gotgenes/pi-packages/commit/21f81bfe49b699a27054d0e111939e308a3c464a)), closes [#880](https://github.com/gotgenes/pi-packages/issues/880)
+* **pi-permission-system:** say which prefix commands the wrapper-key rule leaves out ([76ef780](https://github.com/gotgenes/pi-packages/commit/76ef78097f04f42ed377f02d0a992340f6f91a5d)), closes [#880](https://github.com/gotgenes/pi-packages/issues/880)
+* **pi-permission-system:** document the why line and the review log's blame keys ([be28509](https://github.com/gotgenes/pi-packages/commit/be28509862f15fae89618ebc494d61707bc55402)), closes [#881](https://github.com/gotgenes/pi-packages/issues/881)
+* **pi-permission-system:** document decidingPath in the cross-extension API ([d2dd3bd](https://github.com/gotgenes/pi-packages/commit/d2dd3bde02748f36bc3cc06ee53250759dacebd3)), closes [#881](https://github.com/gotgenes/pi-packages/issues/881)
+
+## [40.2.2](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v40.2.1...pi-permission-system-v40.2.2) (2026-10-16)
+
+
+### Bug Fixes
+
+* **pi-permission-system:** a bare env that runs no command resolves by its own rule ([8a8ab44](https://github.com/gotgenes/pi-packages/commit/8a8ab442584a58c85652c0dacf712edbbae960a7)), closes [#1064](https://github.com/gotgenes/pi-packages/issues/1064)
+* **pi-permission-system:** env --unset with a separate value keeps the indirection floor ([2c39f33](https://github.com/gotgenes/pi-packages/commit/2c39f339077741d76465179985f35422387fe711)), closes [#1064](https://github.com/gotgenes/pi-packages/issues/1064)
+
+### Documentation
+
+* **pi-permission-system:** measure the no-command exemption ([90fc479](https://github.com/gotgenes/pi-packages/commit/90fc47938230f84fcb8540db4161a918a78b1670)), closes [#1064](https://github.com/gotgenes/pi-packages/issues/1064)
+* **pi-permission-system:** document the no-command floor exemption ([5b70c81](https://github.com/gotgenes/pi-packages/commit/5b70c81bcde04dacf030839176ba8c5ec4e04be9)), closes [#1064](https://github.com/gotgenes/pi-packages/issues/1064)
+* **pi-permission-system:** record that BSD env reads --unset as a cluster ([925d877](https://github.com/gotgenes/pi-packages/commit/925d8777eadc5ee94b847c9796cf900583c6fe46)), closes [#1064](https://github.com/gotgenes/pi-packages/issues/1064)
+
+## [40.2.1](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v40.2.0...pi-permission-system-v40.2.1) (2026-10-14)
+
+
+### Bug Fixes
+
+* **pi-permission-system:** a computed word in a wrapper's options keeps the indirection floor ([754a5fa](https://github.com/gotgenes/pi-packages/commit/754a5fadcab0aeac765ecb8cf423b1fb55e8d4d5))
+
+### Documentation
+
+* **pi-permission-system:** one literal-word rule for both wrapper floor exemptions ([334318a](https://github.com/gotgenes/pi-packages/commit/334318a0a918557e92741d442cba7728b66cc92e))
+
+## [40.2.0](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v40.1.4...pi-permission-system-v40.2.0) (2026-10-12)
+
+
+### Features
+
+* **pi-permission-system:** deny a permission prompt nobody answers within promptTimeoutMs ([10812e8](https://github.com/gotgenes/pi-packages/commit/10812e83e8c766198d1b8a7eceafee7743bc6b23)), closes [#735](https://github.com/gotgenes/pi-packages/issues/735)
+* **pi-permission-system:** keep a permission prompt open once you start answering it ([39f7e3f](https://github.com/gotgenes/pi-packages/commit/39f7e3fba80d7c7235dc20c574430fb967779f0b)), closes [#735](https://github.com/gotgenes/pi-packages/issues/735)
+
+### Documentation
+
+* **pi-permission-system:** document promptTimeoutMs and the unanswered decider ([38eb4a6](https://github.com/gotgenes/pi-packages/commit/38eb4a6fe651ebc566b4d119a24a1d7645412dd7)), closes [#735](https://github.com/gotgenes/pi-packages/issues/735)
+* **pi-permission-system:** fix stale releasedDecision reference and note the fallback window spans follow-up dialogs ([4cc6b10](https://github.com/gotgenes/pi-packages/commit/4cc6b10327a504823d921fa11bc1b6bfa5bbb82e)), closes [#735](https://github.com/gotgenes/pi-packages/issues/735)
+
+## [40.1.4](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v40.1.3...pi-permission-system-v40.1.4) (2026-10-10)
+
+
+### Bug Fixes
+
+* **pi-permission-system:** scope a wrapper's session approval to its inner command ([97f805f](https://github.com/gotgenes/pi-packages/commit/97f805fc7f07be93ef0fc054310755bddabada24)), closes [#1055](https://github.com/gotgenes/pi-packages/issues/1055), closes [#1054](https://github.com/gotgenes/pi-packages/issues/1054)
+* **pi-permission-system:** keep an xargs replacement template exact in session approvals ([b4a4d06](https://github.com/gotgenes/pi-packages/commit/b4a4d0648c9cf4e873a7679e8f701925232cd5aa)), closes [#1055](https://github.com/gotgenes/pi-packages/issues/1055), closes [#1054](https://github.com/gotgenes/pi-packages/issues/1054)
+* **pi-permission-system:** keep a wrapped command exact when a word holds a non-breaking space ([f16aa96](https://github.com/gotgenes/pi-packages/commit/f16aa968dbeed76b23967838b88fff0d18e93cde)), closes [#1055](https://github.com/gotgenes/pi-packages/issues/1055), closes [#1054](https://github.com/gotgenes/pi-packages/issues/1054)
+
+### Documentation
+
+* **pi-permission-system:** describe wrapper session-approval suggestions ([a999c58](https://github.com/gotgenes/pi-packages/commit/a999c585e60c8d4d8836de744788440712c9d099)), closes [#1055](https://github.com/gotgenes/pi-packages/issues/1055), closes [#1054](https://github.com/gotgenes/pi-packages/issues/1054)
+* **pi-permission-system:** note that a bare inline-shell payload keeps its exact session pattern ([3d53393](https://github.com/gotgenes/pi-packages/commit/3d53393c9da27c74c900902d2f0ec2453df1055d)), closes [#1055](https://github.com/gotgenes/pi-packages/issues/1055), closes [#1054](https://github.com/gotgenes/pi-packages/issues/1054)
+
+## [40.1.3](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v40.1.2...pi-permission-system-v40.1.3) (2026-10-10)
+
+
+### Bug Fixes
+
+* **pi-permission-system:** xargs -J and GNU xargs -i/-l no longer earn the pure-reader exemption for the wrong command ([c28e296](https://github.com/gotgenes/pi-packages/commit/c28e29606842def673e7fc4f0b419ee70661736e)), closes [#1053](https://github.com/gotgenes/pi-packages/issues/1053)
+* **pi-permission-system:** xargs reads every option its BSD and GNU manuals list ([e8be7a8](https://github.com/gotgenes/pi-packages/commit/e8be7a8e5be43e729aebe076e75af6ce814d2102)), closes [#1053](https://github.com/gotgenes/pi-packages/issues/1053)
+* **pi-permission-system:** env's chdir, split-string, altpath, and argv0 modes keep the indirection floor ([40a1e1b](https://github.com/gotgenes/pi-packages/commit/40a1e1b6dc19cc90990288a4fce8cb10ea1468c9)), closes [#1053](https://github.com/gotgenes/pi-packages/issues/1053)
+* **pi-permission-system:** doas -a, -C, and -s keep the indirection floor ([0a1dada](https://github.com/gotgenes/pi-packages/commit/0a1dada433d6054b580dc46cbeadaf7531fb84b1)), closes [#1053](https://github.com/gotgenes/pi-packages/issues/1053)
+* **pi-permission-system:** watch and the parallelizers no longer earn the pure-reader exemption ([5e14c70](https://github.com/gotgenes/pi-packages/commit/5e14c70cb5851a43ebfa2b98f111f2dd3176893d)), closes [#1053](https://github.com/gotgenes/pi-packages/issues/1053)
+* **pi-permission-system:** GNU xargs --max-lines no longer earns the pure-reader exemption for the wrong command ([01e943a](https://github.com/gotgenes/pi-packages/commit/01e943ac1c6041491bc4086bc9213fb8a369b74b)), closes [#1053](https://github.com/gotgenes/pi-packages/issues/1053)
+
+### Documentation
+
+* **pi-permission-system:** document the env, xargs, doas, and command-line wrapper floors ([ef82c63](https://github.com/gotgenes/pi-packages/commit/ef82c6378d00ca6667135ec1e0f574ca952d2372))
+
+## [40.1.2](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v40.1.1...pi-permission-system-v40.1.2) (2026-10-09)
+
+
+### Bug Fixes
+
+* **pi-permission-system:** sudoedit and sudo's clustered or long options no longer earn the pure-reader exemption ([b94d064](https://github.com/gotgenes/pi-packages/commit/b94d064f27e3271a40b157ae311105d14aa83c1b)), closes [#1042](https://github.com/gotgenes/pi-packages/issues/1042)
+* **pi-permission-system:** sudo's shell, login, chdir, and chroot modes keep the indirection floor ([3e36c7b](https://github.com/gotgenes/pi-packages/commit/3e36c7b4090299a147d877d25ea332ad95a8bc0c)), closes [#1042](https://github.com/gotgenes/pi-packages/issues/1042)
+
+### Documentation
+
+* **pi-permission-system:** document the sudo modes that keep the indirection floor ([bd77430](https://github.com/gotgenes/pi-packages/commit/bd774308a50d817b7913713acc963c0f49c635e0))
+
+## [40.1.1](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v40.1.0...pi-permission-system-v40.1.1) (2026-10-08)
+
+
+### Bug Fixes
+
+* **pi-permission-system:** commands inside time ( … ) are gated on their own rules ([0b77df6](https://github.com/gotgenes/pi-packages/commit/0b77df61d03c31e394cf68971df0e526b44a1abd)), closes [#1027](https://github.com/gotgenes/pi-packages/issues/1027)
+* **pi-permission-system:** a cd inside time ( … ) resolves the paths after it in that subshell ([6994e15](https://github.com/gotgenes/pi-packages/commit/6994e15042e2ec6cb9e495973e0407d80fa2ff25)), closes [#1027](https://github.com/gotgenes/pi-packages/issues/1027)
+
+### Documentation
+
+* **pi-permission-system:** document the timed-subshell descent and mark #1027 complete ([8337f54](https://github.com/gotgenes/pi-packages/commit/8337f5494ddd7a6c84561e3092700112e1de78a8))
+
+## [40.1.0](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v40.0.2...pi-permission-system-v40.1.0) (2026-10-08)
+
+
+### Features
+
+* **pi-permission-system:** sudo -n true and other shell no-ops behind a wrapper resolve by their own rule ([a0889ee](https://github.com/gotgenes/pi-packages/commit/a0889ee49c3ea217bb534339c12dc6c470020429)), closes [#1039](https://github.com/gotgenes/pi-packages/issues/1039)
+
+### Documentation
+
+* **pi-permission-system:** document shell no-ops in the pure-reader core ([#1039](https://github.com/gotgenes/pi-packages/issues/1039)) ([de296e0](https://github.com/gotgenes/pi-packages/commit/de296e0306a022b19fc5a8584e7c74841a35e69f))
+
+## [40.0.2](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v40.0.1...pi-permission-system-v40.0.2) (2026-10-06)
+
+
+### Bug Fixes
+
+* **pi-permission-system:** a session grant on one bash unit no longer approves the chain's other asking units ([3fffff8](https://github.com/gotgenes/pi-packages/commit/3fffff8158da81094d43a62673c8388ccb1ddf61)), closes [#1033](https://github.com/gotgenes/pi-packages/issues/1033)
+
+## [40.0.1](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v40.0.0...pi-permission-system-v40.0.1) (2026-10-06)
+
+
+### Bug Fixes
+
+* **pi-permission-system:** a /dev/null redirect keeps the core-reader wrapper exemption ([25d8455](https://github.com/gotgenes/pi-packages/commit/25d84557eac5e09974ba1ffcb5b81fccf25e0f34))
+
+## [40.0.0](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v39.1.2...pi-permission-system-v40.0.0) (2026-10-06)
+
+
+### Features
+
+* **pi-permission-system:** report which spelling of a bash command a rule matched ([9c1a9da](https://github.com/gotgenes/pi-packages/commit/9c1a9da4ee19e25aa6ea8366f3d6a5062e2d3c2c)), closes [#910](https://github.com/gotgenes/pi-packages/issues/910)
+* **pi-permission-system:** show the matching bash spelling in the ask dialog and the review log ([09c1ef6](https://github.com/gotgenes/pi-packages/commit/09c1ef62e9b1fdc6dc4beabc7193ac89ef9496ce)), closes [#910](https://github.com/gotgenes/pi-packages/issues/910)
+
+### Bug Fixes
+
+* **pi-permission-system:** **breaking:** match a bash rule written with an absolute path against the relative spelling of that path ([8883d96](https://github.com/gotgenes/pi-packages/commit/8883d960f4ccbe6131e22959e3acbc35abe2558b)), closes [#910](https://github.com/gotgenes/pi-packages/issues/910)
+
+### Documentation
+
+* **pi-permission-system:** document the absolute argument spelling of a bash command ([29816e7](https://github.com/gotgenes/pi-packages/commit/29816e7664cb2a813f042fe1b41d7b46ce5c870e)), closes [#910](https://github.com/gotgenes/pi-packages/issues/910)
+* **pi-permission-system:** note that a slash-bearing non-path argument is spelled too ([8a21456](https://github.com/gotgenes/pi-packages/commit/8a21456faa43eb86ac0c0cb790cff3e170b73ee2)), closes [#910](https://github.com/gotgenes/pi-packages/issues/910)
+
+## [39.1.2](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v39.1.1...pi-permission-system-v39.1.2) (2026-10-06)
+
+
+### Bug Fixes
+
+* **pi-permission-system:** a subagent's forwarded bash line is judged command by command on the parent ([0990e92](https://github.com/gotgenes/pi-packages/commit/0990e921868d077868b007682ffbaacc3a00cbc8)), closes [#1030](https://github.com/gotgenes/pi-packages/issues/1030)
+
+### Documentation
+
+* **pi-permission-system:** a forwarded bash line carries every asking command ([5cb6696](https://github.com/gotgenes/pi-packages/commit/5cb6696feb8572247dd6d09d4eb980292c0510f1))
+
+## [39.1.1](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v39.1.0...pi-permission-system-v39.1.1) (2026-10-06)
+
+
+### Bug Fixes
+
+* **pi-permission-system:** a subagent's floored bash ask prompts on the parent instead of riding its allow rule ([b33d6df](https://github.com/gotgenes/pi-packages/commit/b33d6df6e7bf430d5df898e190394c2d5d3ac9b7)), closes [#1029](https://github.com/gotgenes/pi-packages/issues/1029)
+
+### Documentation
+
+* **pi-permission-system:** a forwarded ask keeps its floor ([0db97e4](https://github.com/gotgenes/pi-packages/commit/0db97e48bf6deea75bba36212e62d3c12502c43c)), closes [#1029](https://github.com/gotgenes/pi-packages/issues/1029)
+
+## [39.1.0](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v39.0.4...pi-permission-system-v39.1.0) (2026-10-05)
+
+
+### Features
+
+* **pi-permission-system:** time, timeout, nice, stdbuf, and setsid resolve by the command they run ([8cf8fb0](https://github.com/gotgenes/pi-packages/commit/8cf8fb0e62681f49059f093bd1a1ff4d7fa78ece)), closes [#963](https://github.com/gotgenes/pi-packages/issues/963)
+* **pi-permission-system:** time -p and timeout -v keep the execution-modifier exemption ([#963](https://github.com/gotgenes/pi-packages/issues/963)) ([98157a3](https://github.com/gotgenes/pi-packages/commit/98157a3f1a9033172618a40738ad671a0f5d8604))
+
+### Documentation
+
+* **pi-permission-system:** measure the execution-modifier exemption ([#963](https://github.com/gotgenes/pi-packages/issues/963)) ([157f07a](https://github.com/gotgenes/pi-packages/commit/157f07a69c1f7f8103482ae7d8b6c15116970579))
+* **pi-permission-system:** document the execution-modifier exemption and mark Phase 15's #963 step complete ([03017b3](https://github.com/gotgenes/pi-packages/commit/03017b3422b412fc94afc8fe77d6126889bb4903))
+* **pi-permission-system:** measure the literal-word rule on execution modifiers ([#963](https://github.com/gotgenes/pi-packages/issues/963)) ([1c61a2a](https://github.com/gotgenes/pi-packages/commit/1c61a2a3b4707dc873b927ca84bed4c1a611b97a))
+* **pi-permission-system:** document the literal-word and -- rules for execution modifiers ([#963](https://github.com/gotgenes/pi-packages/issues/963)) ([17270c3](https://github.com/gotgenes/pi-packages/commit/17270c36b40debbddcc04fe3752a760dae62bb94))
+* **pi-permission-system:** note that a modifier's environment assignment may be computed ([#963](https://github.com/gotgenes/pi-packages/issues/963)) ([1ed420e](https://github.com/gotgenes/pi-packages/commit/1ed420e0095e37e76660583db42c6d5c11993103))
+
+## [39.0.4](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v39.0.3...pi-permission-system-v39.0.4) (2026-10-05)
+
+
+### Bug Fixes
+
+* **pi-permission-system:** show a broken config file's error once, not twice, at session start ([67ddf4f](https://github.com/gotgenes/pi-packages/commit/67ddf4f637bd6f4e15246093dc3d1c459552c7f2)), closes [#953](https://github.com/gotgenes/pi-packages/issues/953)
+* **pi-permission-system:** report a policy file that fails closed mid-session ([100a0d3](https://github.com/gotgenes/pi-packages/commit/100a0d3e1b49c92454163b270df52df7cc78ca1f)), closes [#953](https://github.com/gotgenes/pi-packages/issues/953)
+
 ## [39.0.3](https://github.com/gotgenes/pi-packages/compare/pi-permission-system-v39.0.2...pi-permission-system-v39.0.3) (2026-10-03)
 
 

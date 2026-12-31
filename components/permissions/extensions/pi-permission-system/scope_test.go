@@ -14,7 +14,7 @@ import (
 // `/skill:` input gate and the config options that nothing reads.
 
 const refusalHead = "@pi-in-go/pigpen-permissions (Go port) does not support "
-const refusalTail = " yet. Install the original extension, npm:@gotgenes/pi-permission-system@39.0.3, which runs unchanged in PiG."
+const refusalTail = " yet. Install the original extension, npm:@gotgenes/pi-permission-system@58.1.3, which runs unchanged in PiG."
 const wideOpen = `"path":"allow","external_directory":"allow"`
 
 type scopeRig struct {
@@ -216,10 +216,11 @@ func TestSkillInputGate(t *testing.T) {
 	eq(t, r.input("/skill:other"), "handled", "asked: the dismissed dialog denies")
 	eq(t, len(r.notices()), n+1, "no notice for the ask denial")
 
-	y := newScopeRig(t, `{"yoloMode":true,"permission":{"*":"ask","skill":{"secret":"deny"}}}`)
+	y := newScopeRig(t, `{"permission":{"*":"ask","skill":{"secret":"deny"}}}`)
 	y.h.Fire("session_start", map[string]any{})
-	eq(t, y.input("/skill:other"), "", "yolo grants an ask")
-	eq(t, y.input("/skill:secret"), "handled", "yolo keeps a deny")
+	eq(t, y.h.Command("permission-system:auto-approve", "on"), "", "auto-approve on")
+	eq(t, y.input("/skill:other"), "", "auto-approve grants an ask")
+	eq(t, y.input("/skill:secret"), "handled", "auto-approve keeps a deny")
 
 	s := newScopeRig(t, `{"permission":{"skill":"allow"}}`)
 	s.h.Fire("session_start", map[string]any{})

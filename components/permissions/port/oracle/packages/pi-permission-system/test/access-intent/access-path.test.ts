@@ -11,9 +11,11 @@ vi.mock("node:os", () => {
 
 // Mock node:fs so realpathSync (used by canonicalizePath) is controllable.
 // Default implementation is identity — lexical tests are unaffected.
-const realpathSync = vi.hoisted(() =>
-  vi.fn<(path: string) => string>((p) => p),
-);
+const realpathSync = vi.hoisted(() => {
+  const fn = vi.fn<(path: string) => string>((p) => p);
+  // `native` is the same spy, so the POSIX canonicalizer is controlled too.
+  return Object.assign(fn, { native: fn });
+});
 vi.mock("node:fs", () => ({
   realpathSync,
   default: { realpathSync },
@@ -334,6 +336,29 @@ describe("AccessPath.forNativeTarget", () => {
         ).matchValues(),
       ).toEqual(["/projects/other/x", "../other/x"]);
     });
+
+    test.each([
+      [
+        "src/../secrets/x",
+        "/projects/my-app/secrets/x",
+        ["/projects/my-app/secrets/x", "secrets/x"],
+      ],
+      [
+        "../other/a/../b",
+        "/projects/other/b",
+        ["/projects/other/b", "../other/b"],
+      ],
+    ])(
+      "offers the relative spelling %s only with its `..` resolved",
+      (relativeSpelling, target, expected) => {
+        expect(
+          AccessPath.forNativeTarget(
+            { target, rewritten: false, relativeSpelling },
+            options,
+          ).matchValues(),
+        ).toEqual(expected);
+      },
+    );
 
     test("adds the symlink-resolved alias", () => {
       realpathSync.mockImplementation((p: string) =>

@@ -1,3 +1,4 @@
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -10,7 +11,10 @@ vi.mock("#src/path/node-modules-discovery", () => ({
 }));
 
 import { getGlobalLogsDir } from "#src/config/config-paths";
-import { computeExtensionPaths } from "#src/config/extension-paths";
+import {
+  computeExtensionPaths,
+  projectSelfProtectedRoots,
+} from "#src/config/extension-paths";
 
 describe("computeExtensionPaths", () => {
   beforeEach(() => {
@@ -20,26 +24,61 @@ describe("computeExtensionPaths", () => {
     );
   });
 
-  it("sets agentDir from argument", () => {
-    const paths = computeExtensionPaths("/test/agent");
-    expect(paths.agentDir).toBe("/test/agent");
-  });
-
-  it("derives sessionsDir as agentDir/sessions", () => {
-    const paths = computeExtensionPaths("/test/agent");
-    expect(paths.sessionsDir).toBe("/test/agent/sessions");
-  });
-
   it("derives subagentSessionsDir as agentDir/subagent-sessions", () => {
     const paths = computeExtensionPaths("/test/agent");
     expect(paths.subagentSessionsDir).toBe("/test/agent/subagent-sessions");
   });
 
-  it("derives forwardingDir as sessionsDir/permission-forwarding", () => {
+  it("derives forwardingDir as agentDir/sessions/permission-forwarding", () => {
     const paths = computeExtensionPaths("/test/agent");
     expect(paths.forwardingDir).toBe(
       join("/test/agent/sessions", "permission-forwarding"),
     );
+  });
+
+  describe("forwarding directory", () => {
+    it("roots at a relocated session dir", () => {
+      const paths = computeExtensionPaths("/test/agent", {
+        sessionDir: "/data/pi",
+      });
+      expect(paths.forwardingDir).toBe("/data/pi/permission-forwarding");
+    });
+
+    it("expands a leading ~ in a relocated session dir", () => {
+      const paths = computeExtensionPaths("/test/agent", {
+        sessionDir: "~/pi-data",
+      });
+      expect(paths.forwardingDir).toBe(
+        join(homedir(), "pi-data", "permission-forwarding"),
+      );
+    });
+
+    it("ignores an empty session dir, as Pi does", () => {
+      const paths = computeExtensionPaths("/test/agent", { sessionDir: "" });
+      expect(paths.forwardingDir).toBe(
+        "/test/agent/sessions/permission-forwarding",
+      );
+    });
+
+    it("passes a relative session dir through, as Pi does", () => {
+      const paths = computeExtensionPaths("/test/agent", {
+        sessionDir: "rel/dir",
+      });
+      expect(paths.forwardingDir).toBe(
+        join("rel/dir", "permission-forwarding"),
+      );
+    });
+
+    it("leaves every other path under agentDir", () => {
+      const paths = computeExtensionPaths("/test/agent", {
+        sessionDir: "/data/pi",
+      });
+      expect(paths.subagentSessionsDir).toBe("/test/agent/subagent-sessions");
+      expect(paths.globalLogsDir).toBe(getGlobalLogsDir("/test/agent"));
+      expect(paths.piInfrastructureExcludedDirs).toEqual([
+        getGlobalLogsDir("/test/agent"),
+      ]);
+    });
   });
 
   it("derives globalLogsDir via getGlobalLogsDir(agentDir)", () => {
@@ -70,7 +109,9 @@ describe("computeExtensionPaths", () => {
   ];
 
   it("lists Pi's harness entries, the discovered root, and piPackageDir", () => {
-    const paths = computeExtensionPaths("/test/agent", "/pi/install");
+    const paths = computeExtensionPaths("/test/agent", {
+      piPackageDir: "/pi/install",
+    });
     expect(paths.piInfrastructureDirs).toEqual([
       ...HARNESS_ENTRIES,
       "/mock/global/node_modules",
@@ -98,16 +139,61 @@ describe("computeExtensionPaths", () => {
   });
 
   it("omits piPackageDir when given an empty string", () => {
-    const paths = computeExtensionPaths("/test/agent", "");
+    const paths = computeExtensionPaths("/test/agent", { piPackageDir: "" });
     expect(paths.piInfrastructureDirs).not.toContain("");
   });
 
   it("two calls with different agentDirs produce independent results", () => {
     const a = computeExtensionPaths("/agent/a");
     const b = computeExtensionPaths("/agent/b");
-    expect(a.agentDir).toBe("/agent/a");
-    expect(b.agentDir).toBe("/agent/b");
-    expect(a.sessionsDir).toBe("/agent/a/sessions");
-    expect(b.sessionsDir).toBe("/agent/b/sessions");
+    expect(a.forwardingDir).toBe("/agent/a/sessions/permission-forwarding");
+    expect(b.forwardingDir).toBe("/agent/b/sessions/permission-forwarding");
+  });
+
+  describe("global self-protected roots", () => {
+    it("lists both config files, the agents directory, and the forwarding tree, each with its kind", () => {
+      const paths = computeExtensionPaths("/test/agent");
+      expect(paths.globalSelfProtectedRoots).toEqual([
+        {
+          path: "/test/agent/extensions/pi-permission-system/config.json",
+          kind: "policy-file",
+        },
+        {
+          path: "/test/agent/extensions/pi-permission-system/config.local.json",
+          kind: "policy-file",
+        },
+        { path: "/test/agent/agents", kind: "policy-file" },
+        {
+          path: "/test/agent/sessions/permission-forwarding",
+          kind: "forwarding-tree",
+        },
+      ]);
+    });
+
+    it("protects the forwarding tree at a relocated session dir", () => {
+      const paths = computeExtensionPaths("/test/agent", {
+        sessionDir: "/data/pi",
+      });
+      expect(paths.globalSelfProtectedRoots).toContainEqual({
+        path: "/data/pi/permission-forwarding",
+        kind: "forwarding-tree",
+      });
+    });
+  });
+});
+
+describe("projectSelfProtectedRoots", () => {
+  it("lists the project's two config files and its agents directory", () => {
+    expect(projectSelfProtectedRoots("/projects/app")).toEqual([
+      {
+        path: "/projects/app/.pi/extensions/pi-permission-system/config.json",
+        kind: "policy-file",
+      },
+      {
+        path: "/projects/app/.pi/extensions/pi-permission-system/config.local.json",
+        kind: "policy-file",
+      },
+      { path: "/projects/app/.pi/agents", kind: "policy-file" },
+    ]);
   });
 });

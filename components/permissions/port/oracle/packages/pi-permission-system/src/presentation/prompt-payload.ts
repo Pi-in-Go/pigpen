@@ -1,12 +1,13 @@
+import type { AttributedEffect, EffectSource } from "#src/access-intent/effect";
 import type { BashCommandContext } from "#src/types";
 
 /**
  * The complete, structured description of a permission ask (ADR 0011 §2).
  *
- * A gate emits one of these instead of a sentence. It is complete by contract:
- * it never truncates and never decides what a human will see. Every consumer is
- * a renderer over it, eliding under its own budget — so elision is a property
- * of a render, never of the payload.
+ * A gate emits one of these instead of a sentence. Constraint: it is complete
+ * by contract: it never truncates and never decides what a human will see.
+ * Every consumer is a renderer over it, eliding under its own budget — so
+ * elision is a property of a render, never of the payload.
  */
 export interface PromptPayload {
   readonly kind: PromptPayloadKind;
@@ -64,6 +65,12 @@ export interface PromptRequestFacts {
   /** The matched rule, including a sentinel such as `<indirection-bash-wrapper>`. */
   readonly matchedPattern: string | null;
   /**
+   * For bash, the spelling of the unit the matched rule matched when it did not
+   * match {@link value} as typed — the absolute spelling of a relative path
+   * argument, say. `null` when the typed text decided.
+   */
+  readonly matchedSpelling: string | null;
+  /**
    * Where the offending bash unit runs, when it came from a substitution or a
    * subshell. A fact rather than a rendered clause: it is what makes the
    * matched rule intelligible, and how it reads is the renderer's choice.
@@ -74,6 +81,39 @@ export interface PromptRequestFacts {
    * wrapper (#713). `null` when it adds nothing over {@link value}.
    */
   readonly executedUnit: string | null;
+  /**
+   * For a bash path-surface ask, the path that decided it and what established
+   * the direction it was resolved on. Constraint: `null` for every other ask —
+   * a tool's direction comes from its identity, which the `tool` fact already
+   * states.
+   */
+  readonly decidingPath: DecidingPath | null;
+  /**
+   * For a bash chain, every other unit the gate left asking, in chain order:
+   * the commands this ask's answer also covers, which its session option also
+   * grants. Absent when {@link value} is the only one, so every other ask keeps
+   * its exact shape.
+   */
+  readonly otherAskingUnits?: readonly string[];
+}
+
+/**
+ * The path that decided a path-surface ask, and what established the direction
+ * it was resolved on — ADR 0013 §10's blame, as a request fact.
+ *
+ * One object rather than three nullable facts, so a path with no effect, or an
+ * effect with no path, is unrepresentable. Bounded — one path and two enums —
+ * which is what lets the review log render it while the full escaping-path
+ * list stays evidence (ADR 0011 §6).
+ */
+export interface DecidingPath {
+  /**
+   * As the prompt shows it: the raw token for a `path` ask, the lexical
+   * absolute path for an `external_directory` one.
+   */
+  readonly path: string;
+  readonly effect: AttributedEffect;
+  readonly effectSource: EffectSource;
 }
 
 /** Who is asking, one hop below when the ask was forwarded. */
@@ -139,16 +179,44 @@ const BASH_COMMAND_CONTEXTS = [
   "subshell",
 ] as const satisfies readonly BashCommandContext[];
 
+const ATTRIBUTED_EFFECTS = [
+  "read",
+  "write",
+  "unproven",
+] as const satisfies readonly AttributedEffect[];
+
+// A record, so a source added to `EffectSource` and missed here is a compile
+// error rather than a forwarded payload the guard silently rejects.
+const EFFECT_SOURCE_MEMBERS: Readonly<Record<EffectSource, true>> = {
+  syntax: true,
+  core: true,
+  "declared-global": true,
+  "declared-global-local": true,
+  "declared-project": true,
+  "declared-project-local": true,
+  retracted: true,
+  unproven: true,
+};
+const EFFECT_SOURCES = Object.keys(EFFECT_SOURCE_MEMBERS).filter(
+  isEffectSource,
+);
+
+function isEffectSource(value: string): value is EffectSource {
+  return Object.hasOwn(EFFECT_SOURCE_MEMBERS, value);
+}
+
 /**
  * Narrow an unknown value to a {@link PromptPayload}, or `undefined`.
  *
- * Lives beside its type so a new request fact updates the guard next door
- * rather than in a distant reader, following `isPermissionDecisionState`'s
- * precedent.
+ * Constraint: this lives beside its type so a new request fact updates the
+ * guard next door rather than in a distant reader, following
+ * `isPermissionDecisionState`'s precedent.
  *
- * All-or-nothing: any malformed field yields `undefined` rather than a
- * half-payload, so a consumer renders its own degraded view instead of
+ * Constraint: all-or-nothing: any malformed field yields `undefined` rather
+ * than a half-payload, so a consumer renders its own degraded view instead of
  * presenting corrupt facts (ADR 0011 §9).
+ *
+ * Constraint: see constraints.md, "Forwarded fields are listed by name".
  */
 export function asPromptPayload(value: unknown): PromptPayload | undefined {
   const candidate = asObject(value);
@@ -172,14 +240,33 @@ function asPromptRequestFacts(value: unknown): PromptRequestFacts | undefined {
     candidate.commandContext,
     BASH_COMMAND_CONTEXTS,
   );
+  // Constraint: a fact added after the wire shipped reads as `null` when it is
+  // absent, or as absent where the fact is optional. A request a node built
+  // before the fact existed states none rather than a malformed one, and
+  // rejecting it would cost an older child's ask its whole payload.
+  const matchedSpelling = candidate.matchedSpelling ?? null;
+  // Absent from a request a node built before the fact existed.
+  const decidingPath =
+    candidate.decidingPath === undefined
+      ? { value: null }
+      : asNullableDecidingPath(candidate.decidingPath);
+  // Absent from a request a node built before the fact existed, and from any
+  // ask whose value is its only asking unit.
+  const otherAskingUnits =
+    candidate.otherAskingUnits === undefined
+      ? { value: undefined }
+      : asStringList(candidate.otherAskingUnits);
   if (
     !requester ||
     commandContext === undefined ||
+    decidingPath === undefined ||
+    otherAskingUnits === undefined ||
     typeof candidate.surface !== "string" ||
     typeof candidate.value !== "string" ||
     !isNullableString(candidate.toolName) ||
     !isNullableString(candidate.invokedToolName) ||
     !isNullableString(candidate.matchedPattern) ||
+    !isNullableString(matchedSpelling) ||
     !isNullableString(candidate.executedUnit)
   ) {
     return undefined;
@@ -192,8 +279,43 @@ function asPromptRequestFacts(value: unknown): PromptRequestFacts | undefined {
     invokedToolName: candidate.invokedToolName,
     value: candidate.value,
     matchedPattern: candidate.matchedPattern,
+    matchedSpelling,
     commandContext: commandContext.value,
     executedUnit: candidate.executedUnit,
+    decidingPath: decidingPath.value,
+    ...(otherAskingUnits.value === undefined
+      ? {}
+      : { otherAskingUnits: otherAskingUnits.value }),
+  };
+}
+
+/** Boxed like {@link asNullableMember}: an absent list is not the malformed `undefined`. */
+function asStringList(
+  value: unknown,
+): { value: readonly string[] | undefined } | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const entries: unknown[] = value;
+  return entries.every((entry) => typeof entry === "string")
+    ? { value: [...entries] }
+    : undefined;
+}
+
+/** Boxed like {@link asNullableMember}: a valid `null` is not the malformed `undefined`. */
+function asNullableDecidingPath(
+  value: unknown,
+): { value: DecidingPath | null } | undefined {
+  if (value === null) return { value: null };
+  const candidate = asObject(value);
+  if (!candidate || typeof candidate.path !== "string") return undefined;
+  const effect = asNullableMember(candidate.effect, ATTRIBUTED_EFFECTS);
+  const effectSource = asNullableMember(candidate.effectSource, EFFECT_SOURCES);
+  if (!effect?.value || !effectSource?.value) return undefined;
+  return {
+    value: {
+      path: candidate.path,
+      effect: effect.value,
+      effectSource: effectSource.value,
+    },
   };
 }
 

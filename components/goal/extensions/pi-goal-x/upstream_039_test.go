@@ -289,6 +289,17 @@ func TestGoal039SchedulerRulesAndIdleState(t *testing.T) {
 	if quietDelayMs(rule2, base) != 0 {
 		t.Errorf("quiet hours %s should not hold at hour %d", rule2, hour)
 	}
+	// Midnight wrap-around window (23:00-02:00) explicitly checked across hours.
+	loc := time.Local
+	if d := quietDelayMs("23:00-02:00", time.Date(2026, 6, 1, 23, 30, 0, 0, loc).UnixMilli()); d <= 0 {
+		t.Errorf("wrap-around 23:00-02:00 should hold at 23:30, got %d", d)
+	}
+	if d := quietDelayMs("23:00-02:00", time.Date(2026, 6, 2, 0, 30, 0, 0, loc).UnixMilli()); d <= 0 {
+		t.Errorf("wrap-around 23:00-02:00 should hold at 00:30, got %d", d)
+	}
+	if d := quietDelayMs("23:00-02:00", time.Date(2026, 6, 2, 12, 0, 0, 0, loc).UnixMilli()); d != 0 {
+		t.Errorf("wrap-around 23:00-02:00 should not hold at 12:00, got %d", d)
+	}
 }
 
 func TestGoal039CacheStatsAndRequestTrace(t *testing.T) {

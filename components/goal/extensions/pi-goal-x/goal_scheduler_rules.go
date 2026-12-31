@@ -69,11 +69,14 @@ func quietDelayMs(rule string, nowMs int64) int64 {
 	from, to := parse(parts[0]), parse(parts[1])
 	now := time.UnixMilli(nowMs).Local()
 	at := now.Hour()*60 + now.Minute()
+	if from == to {
+		return 0
+	}
 	if from < to {
 		if at < from || at >= to {
 			return 0
 		}
-	} else if !(at < from && at >= to) {
+	} else if at < from && at >= to {
 		return 0
 	}
 	end := time.Date(now.Year(), now.Month(), now.Day(), 0, to, 0, 0, now.Location())

@@ -3,20 +3,19 @@
  * validation, id-stable merging, and the update_goal_task discriminated union.
  */
 
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { createExtensionHarness } from "./support/extension-harness.ts";
+import { mkdirSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import type { ExtensionContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
-import goalExtension from "../extensions/goal.ts";
-import { convertFlatTasks, countTasks, mergeTasksWithExisting, type FlatTaskInput } from "../extensions/goal-task-tools.ts";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { convertFlatTasks, countTasks, mergeTasksWithExisting } from "../extensions/goal-task-tree.ts";
 import { createGoal, goalFocusDetails, type GoalTask } from "../extensions/goal-record.ts";
 import { parseGoalFile, writeActiveGoalFile } from "../extensions/storage/goal-files.ts";
-import { goalLedgerPath } from "../extensions/goal-ledger.ts";
 
 import { showTaskConfirmation } from "../extensions/goal-task-confirmation.ts";
+import { ledgerEvents, removeDir, tempDir } from "./support/fs.ts";
 
 // ── Flat conversion unit tests ───────────────────────────────────────────────
 
@@ -93,55 +92,17 @@ test("mergeTasksWithExisting preserves status and evidence for matching ids", ()
 // ── Tool execution harness ───────────────────────────────────────────────────
 
 function createHarness(cwd: string, sessionEntries: unknown[]) {
-	const handlers = new Map<string, Function>();
-	const tools = new Map<string, ToolDefinition>();
-	let activeTools = ["read", "bash", "edit", "write"];
-	const pi = {
-		registerTool: (def: ToolDefinition) => { tools.set(def.name, def); },
-		registerCommand: () => {},
-		on: (event: string, handler: Function) => { handlers.set(event, handler); },
-		appendEntry: () => {},
-		registerMessageRenderer: () => {},
-		sendMessage: () => {},
-		getActiveTools: () => [...activeTools],
-		setActiveTools: (names: string[]) => { activeTools = [...names]; },
-		hasUI: false,
-	};
-	const ctx = {
-		cwd,
-		hasUI: false,
-		sessionManager: {
-			getBranch: () => sessionEntries,
-			getCwd: () => cwd,
-			getSessionId: () => "task-tools-session",
-			getRoot: () => cwd,
-		},
-		ui: {
-			notify: () => {},
-			setStatus: () => {},
-			setWidget: () => {},
-			onTerminalInput: () => () => {},
-			select: async () => undefined,
-			confirm: async () => false,
-			custom: async () => undefined,
-		},
-		getSystemPrompt: () => "base",
-		isIdle: () => true,
-		hasPendingMessages: () => false,
-		abort: () => {},
-	} as unknown as ExtensionContext;
-	goalExtension(pi as any, {});
-	return { handlers, tools, ctx };
+	return createExtensionHarness({ cwd, sessionEntries, sessionId: "task-tools-session" });
 }
 
 function fixtureWithTasks(tasks: Array<Record<string, unknown>>) {
-	const cwd = mkdtempSync(path.join(tmpdir(), "goal-task-"));
+	const cwd = tempDir("goal-task-");
 	mkdirSync(path.join(cwd, ".pi", "goals", "archived"), { recursive: true });
 	const goal = createGoal({ objective: "Task tool goal", autoContinue: true, sisyphus: false }, Date.UTC(2026, 7, 5, 9, 0, 0));
 	goal.taskList = { tasks: tasks as any, blockCompletion: false, proposedAt: new Date().toISOString() };
 	const written = writeActiveGoalFile({ cwd }, goal);
 	const sessionEntries = [{ type: "custom", customType: "pi-goal-focus", data: goalFocusDetails(goal.id, "created") }];
-	const cleanup = () => { try { rmSync(cwd, { recursive: true, force: true }); } catch {} };
+	const cleanup = () => { removeDir(cwd); };
 	return { cwd, goal: written, sessionEntries, cleanup };
 }
 
@@ -150,13 +111,22 @@ function activeGoal(cwd: string) {
 	return parseGoalFile(path.join(cwd, ".pi", "goals", files[0]!));
 }
 
-function ledgerEvents(cwd: string): Array<Record<string, unknown>> {
-	try {
-		return readFileSync(goalLedgerPath({ cwd }), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>);
-	} catch {
-		return [];
+test("set_goal_tasks ends the turn only where a continuation can follow", async () => {
+	for (const mode of ["tui", "rpc", "print", "json"] as const) {
+		const f = fixtureWithTasks([]);
+		try {
+			const h = createExtensionHarness({ cwd: f.cwd, sessionEntries: f.sessionEntries, sessionId: "task-tools-mode", mode });
+			await h.handlers.get("session_start")?.({ reason: "start" }, h.ctx);
+			await h.handlers.get("before_agent_start")?.({ systemPrompt: "base", prompt: "go", systemPromptOptions: {} }, h.ctx);
+			const result = await (h.tools.get("set_goal_tasks")!.execute as any)("set-mode", { tasks: [{ id: "t1", title: "Task one" }] }, undefined, undefined, h.ctx);
+			const continues = mode === "tui" || mode === "rpc";
+			assert.equal(result.terminate, continues, `${mode}: ${continues ? "the continuation takes over" : "the run goes on in the same turn"}`);
+			assert.equal(activeGoal(f.cwd)?.taskList?.tasks.length, 1, `${mode}: the task list is saved either way`);
+		} finally {
+			f.cleanup();
+		}
 	}
-}
+});
 
 test("set_goal_tasks sets a structural task tree (headless auto-confirm)", async () => {
 	const f = fixtureWithTasks([]);
@@ -227,7 +197,7 @@ test("update_goal_task(skipped) requires a reason and cascades to subtasks", asy
 	]);
 	// Rebuild with subtasks nested properly.
 	f.cleanup();
-	const cwd = mkdtempSync(path.join(tmpdir(), "goal-task-skip-"));
+	const cwd = tempDir("goal-task-skip-");
 	mkdirSync(path.join(cwd, ".pi", "goals", "archived"), { recursive: true });
 	const goal = createGoal({ objective: "Skip test", autoContinue: true, sisyphus: false }, Date.UTC(2026, 7, 5, 10, 0, 0));
 	goal.taskList = {
@@ -254,12 +224,12 @@ test("update_goal_task(skipped) requires a reason and cascades to subtasks", asy
 		assert.equal(parsed?.taskList?.tasks[0]?.subtasks?.[0]?.status, "skipped", "subtask cascaded");
 		assert.ok(ledgerEvents(cwd).some((e) => e.type === "task_skipped"));
 	} finally {
-		try { rmSync(cwd, { recursive: true, force: true }); } catch {}
+		removeDir(cwd);
 	}
 });
 
 test("update_goal_task(pending) reopens a skipped task; completed tasks are immutable", async () => {
-	const cwd = mkdtempSync(path.join(tmpdir(), "goal-task-pending-"));
+	const cwd = tempDir("goal-task-pending-");
 	mkdirSync(path.join(cwd, ".pi", "goals", "archived"), { recursive: true });
 	const goal = createGoal({ objective: "Reopen test", autoContinue: true, sisyphus: false }, Date.UTC(2026, 7, 5, 11, 0, 0));
 	goal.taskList = {
@@ -286,7 +256,7 @@ test("update_goal_task(pending) reopens a skipped task; completed tasks are immu
 		assert.equal(byId.get("sk")?.status, "pending", "skipped task reopened");
 		assert.equal(byId.get("done")?.status, "complete", "completed task immutable");
 	} finally {
-		try { rmSync(cwd, { recursive: true, force: true }); } catch {}
+		removeDir(cwd);
 	}
 });
 
@@ -483,7 +453,7 @@ test("set_goal_tasks never creates per-goal auditor bypass state", async () => {
 });
 
 test("update_goal_task(pending) writes a task_reopened ledger event", async () => {
-	const cwd = mkdtempSync(path.join(tmpdir(), "goal-task-reopen-ev-"));
+	const cwd = tempDir("goal-task-reopen-ev-");
 	mkdirSync(path.join(cwd, ".pi", "goals", "archived"), { recursive: true });
 	const goal = createGoal({ objective: "Reopen event", autoContinue: true, sisyphus: false }, Date.UTC(2026, 7, 5, 12, 0, 0));
 	goal.taskList = {
@@ -503,54 +473,71 @@ test("update_goal_task(pending) writes a task_reopened ledger event", async () =
 		assert.ok(reopened, "task_reopened ledger event must be written");
 		assert.equal(reopened!.taskId, "sk");
 	} finally {
-		try { rmSync(cwd, { recursive: true, force: true }); } catch {}
+		removeDir(cwd);
 	}
 });
 
- test("task approval supports RPC, absent custom UI, and explicit headless approval", async () => {
- const old = process.env.PI_GOAL_AUTO_CONFIRM;
- delete process.env.PI_GOAL_AUTO_CONFIRM;
- try {
- for (const mode of ["rpc", "interactive"] as const) {
- for (const answer of ["Confirm task list", "Keep current tasks", undefined]) {
- let shown = false;
- const ctx = { hasUI: true, mode, ui: {
- custom: async () => { assert.notEqual(mode, "rpc"); return undefined; },
- select: async (title: string) => { shown = true; assert.ok(title.includes("probe: Inspect sample")); return answer; }
- } } as unknown as ExtensionContext;
- assert.deepEqual(await showTaskConfirmation(ctx, "probe: Inspect sample"), { decision: answer === "Confirm task list" ? "confirm" : "cancel" });
- assert.equal(shown, true);
- }
- }
- const headless = { hasUI: false } as ExtensionContext;
- assert.deepEqual(await showTaskConfirmation(headless, "proposal"), { decision: "confirm" });
- process.env.PI_GOAL_AUTO_CONFIRM = "0";
- assert.deepEqual(await showTaskConfirmation(headless, "proposal"), { decision: "cancel" });
- process.env.PI_GOAL_AUTO_CONFIRM = "1";
- assert.deepEqual(await showTaskConfirmation(headless, "proposal"), { decision: "confirm" });
- } finally {
- if (old === undefined) delete process.env.PI_GOAL_AUTO_CONFIRM; else process.env.PI_GOAL_AUTO_CONFIRM = old;
- }
- });
+test("task approval supports RPC, absent custom UI, and explicit headless approval", async () => {
+	const old = process.env.PI_GOAL_AUTO_CONFIRM;
+	delete process.env.PI_GOAL_AUTO_CONFIRM;
+	try {
+		for (const mode of ["rpc", "interactive"] as const) {
+			for (const answer of ["Confirm task list", "Keep current tasks", undefined]) {
+				let shown = false;
+				const ctx = { hasUI: true, mode, ui: {
+					custom: async () => { assert.notEqual(mode, "rpc"); return undefined; },
+					select: async (title: string) => { shown = true; assert.ok(title.includes("probe: Inspect sample")); return answer; }
+					} } as unknown as ExtensionContext;
+				assert.deepEqual(await showTaskConfirmation(ctx, "probe: Inspect sample"), { decision: answer === "Confirm task list" ? "confirm" : "cancel" });
+				assert.equal(shown, true);
+			}
+		}
+		const headless = { hasUI: false } as ExtensionContext;
+		assert.deepEqual(await showTaskConfirmation(headless, "proposal"), { decision: "confirm" });
+		process.env.PI_GOAL_AUTO_CONFIRM = "0";
+		assert.deepEqual(await showTaskConfirmation(headless, "proposal"), { decision: "cancel" });
+		process.env.PI_GOAL_AUTO_CONFIRM = "1";
+		assert.deepEqual(await showTaskConfirmation(headless, "proposal"), { decision: "confirm" });
+	} finally {
+		if (old === undefined) delete process.env.PI_GOAL_AUTO_CONFIRM; else process.env.PI_GOAL_AUTO_CONFIRM = old;
+	}
+});
 
 test("RPC cancellation preserves the persisted task list", async () => {
- const f = fixtureWithTasks([{ id: "original", title: "Original task", status: "pending" }]);
- const old = process.env.PI_GOAL_AUTO_CONFIRM;
- delete process.env.PI_GOAL_AUTO_CONFIRM;
- try {
- const h = createHarness(f.cwd, f.sessionEntries);
- await h.handlers.get("session_start")?.({ reason: "start" }, h.ctx);
- await h.handlers.get("before_agent_start")?.({ systemPrompt: "base", prompt: "go", systemPromptOptions: {} }, h.ctx);
- const ctx = { ...h.ctx, hasUI: true, mode: "rpc", ui: { ...h.ctx.ui,
- custom: async () => { throw new Error("RPC must not open terminal UI"); },
- select: async (title: string) => { assert.ok(title.includes("Replacement task")); return undefined; }
- } } as unknown as ExtensionContext;
- const result = await (h.tools.get("set_goal_tasks")!.execute as any)("rpc-cancel", { tasks: [{ id: "replacement", title: "Replacement task" }] }, undefined, undefined, ctx);
- assert.notEqual(result.isError, true);
- assert.equal(activeGoal(f.cwd)?.taskList?.tasks[0]?.id, "original");
- assert.equal(ledgerEvents(f.cwd).some(e => e.type === "task_list_set"), false);
- } finally {
- if (old === undefined) delete process.env.PI_GOAL_AUTO_CONFIRM; else process.env.PI_GOAL_AUTO_CONFIRM = old;
- f.cleanup();
- }
+	const f = fixtureWithTasks([{ id: "original", title: "Original task", status: "pending" }]);
+	const old = process.env.PI_GOAL_AUTO_CONFIRM;
+	delete process.env.PI_GOAL_AUTO_CONFIRM;
+	try {
+		const h = createHarness(f.cwd, f.sessionEntries);
+		await h.handlers.get("session_start")?.({ reason: "start" }, h.ctx);
+		await h.handlers.get("before_agent_start")?.({ systemPrompt: "base", prompt: "go", systemPromptOptions: {} }, h.ctx);
+		const ctx = { ...h.ctx, hasUI: true, mode: "rpc", ui: { ...h.ctx.ui,
+			custom: async () => { throw new Error("RPC must not open terminal UI"); },
+			select: async (title: string) => { assert.ok(title.includes("Replacement task")); return undefined; }
+			} } as unknown as ExtensionContext;
+		const result = await (h.tools.get("set_goal_tasks")!.execute as any)("rpc-cancel", { tasks: [{ id: "replacement", title: "Replacement task" }] }, undefined, undefined, ctx);
+		assert.notEqual(result.isError, true);
+		assert.equal(activeGoal(f.cwd)?.taskList?.tasks[0]?.id, "original");
+		assert.equal(ledgerEvents(f.cwd).some(e => e.type === "task_list_set"), false);
+	} finally {
+		if (old === undefined) delete process.env.PI_GOAL_AUTO_CONFIRM; else process.env.PI_GOAL_AUTO_CONFIRM = old;
+		f.cleanup();
+	}
+});
+
+test("update_goal_task has no empty string in its status enums", () => {
+	const f = fixtureWithTasks([]);
+	try {
+		const h = createHarness(f.cwd, f.sessionEntries);
+		const tool = h.tools.get("update_goal_task")!;
+		const schema = JSON.parse(JSON.stringify(tool.parameters));
+		const statuses = ["start", "complete", "skipped", "pending"];
+		assert.deepEqual(schema.properties.status.enum, statuses, "Google rejects tools with an empty enum value");
+		assert.deepEqual(schema.properties.updates.items.properties.status.enum, statuses);
+		assert.deepEqual(tool.prepareArguments({ status: " ", updates: [] }), { updates: [] }, "a blank status is dropped before validation");
+		const valid = { task_id: "a", status: "start" };
+		assert.equal(tool.prepareArguments(valid), valid, "other calls pass through unchanged");
+	} finally {
+		f.cleanup();
+	}
 });

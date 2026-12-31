@@ -21,12 +21,18 @@ const askFallbackMessage = "TypeSafe request failed."
 type AskOptions struct {
 	// Timeout is the per-ask deadline, merged with the caller's own context. Default: DefaultAskTimeout.
 	Timeout time.Duration
+	// SessionID and Trace travel with the request, sent only to OpenRouter.
+	SessionID string
+	Trace     *Trace
 }
 
 // AskAnswer is the outcome of Ask.
 type AskAnswer struct {
 	OK bool
 	// The fields below are set when OK.
+	// ID and Provider are the backend's response id and provider, when it reported valid ones.
+	ID        string
+	Provider  string
 	Answers   map[string]typesafe.Answer
 	Order     []string
 	Model     string
@@ -51,12 +57,18 @@ func Ask(ctx context.Context, judge Judge, request typesafe.SystemOneRequest, op
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	result, err := judge.Evaluate(ctx, request)
+	var result *Evaluation
+	var err error
+	if oe, ok := judge.(OptionEvaluator); ok {
+		result, err = oe.EvaluateOptions(ctx, request, EvaluationOptions{SessionID: opts.SessionID, Trace: opts.Trace})
+	} else {
+		result, err = judge.Evaluate(ctx, request)
+	}
 	if err != nil {
 		if ie, ok := err.(*IntegrationError); ok {
 			return AskAnswer{Error: ie.Message, ErrorCode: ie.Code}
 		}
 		return AskAnswer{Error: askFallbackMessage}
 	}
-	return AskAnswer{OK: true, Answers: result.Answers, Order: result.Order, Model: result.Model, Usage: result.Usage, ElapsedMs: result.ElapsedMs}
+	return AskAnswer{OK: true, ID: result.ID, Provider: result.Provider, Answers: result.Answers, Order: result.Order, Model: result.Model, Usage: result.Usage, ElapsedMs: result.ElapsedMs}
 }

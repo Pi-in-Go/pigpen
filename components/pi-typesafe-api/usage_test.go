@@ -89,7 +89,7 @@ func TestUsage(t *testing.T) {
 		if got := tokens.Blocked(SpendCaps{MaxInputTokensPerDay: 100}); got == nil || got.Cap != CapInputTokensPerDay {
 			t.Fatalf("blocked = %+v", got)
 		}
-		usd := OpenUsageLedger(LedgerOptions{Path: filepath.Join(dir, "u.json"), Now: now, UsdPerMTok: 1_000_000})
+		usd := OpenUsageLedger(LedgerOptions{Path: filepath.Join(dir, "u.json"), Now: now, UsdPerMTok: new(float64(1_000_000))})
 		usd.RecordSuccess(1, 0)
 		if got := usd.Blocked(SpendCaps{MaxUSDPerDay: 0.5}); got == nil || got.Cap != CapUSDPerDay || got.Used != 1 {
 			t.Fatalf("blocked = %+v", got)

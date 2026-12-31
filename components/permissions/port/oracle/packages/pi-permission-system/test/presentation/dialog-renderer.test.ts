@@ -164,6 +164,26 @@ describe("renderPromptDialog", () => {
       ]);
     });
 
+    it("renders the spelling the rule matched beside the rule", () => {
+      expect(
+        render({
+          kind: "bash",
+          request: requestFacts({
+            surface: "bash",
+            toolName: "bash",
+            value: "rm a/x",
+            matchedPattern: "rm /tmp/a/*",
+            matchedSpelling: "rm /tmp/a/x",
+          }),
+        }),
+      ).toEqual([
+        "tool       : bash",
+        "rule       : rm /tmp/a/*",
+        "matched as : rm /tmp/a/x",
+        "command    : rm a/x",
+      ]);
+    });
+
     it("names the nested context the offending unit ran in", () => {
       expect(
         render({
@@ -201,6 +221,133 @@ describe("renderPromptDialog", () => {
         "rule    : *",
         "command : ls",
       ]);
+    });
+  });
+
+  describe("a bash chain's other asking units", () => {
+    /** A chain ask whose value is the first asking unit. */
+    function chainAsk(otherAskingUnits: string[], fullCommand: string) {
+      return makePromptPayload({
+        kind: "bash",
+        request: requestFacts({
+          surface: "bash",
+          toolName: "bash",
+          value: "cd sub",
+          matchedPattern: "*",
+          otherAskingUnits,
+        }),
+        evidence: [{ label: "full command", text: fullCommand, detail: null }],
+      });
+    }
+
+    it("names each one after the command line", () => {
+      expect(
+        renderPromptDialog(chainAsk(["npm test"], "cd sub && npm test"), WIDE)
+          .lines,
+      ).toEqual([
+        "tool         : bash",
+        "rule         : *",
+        "command      : cd sub",
+        "also asks    : npm test",
+        "full command : cd sub && npm test",
+      ]);
+    });
+
+    it("paints each one in the full command", () => {
+      const mark = (text: string) => `[${text}]`;
+      expect(
+        renderPromptDialog(
+          chainAsk(["npm test"], "cd sub && npm test"),
+          WIDE,
+          mark,
+        ).lines.at(-1),
+      ).toBe("full command : [cd sub] && [npm test]");
+    });
+
+    it("keeps every one when the row budget drops the evidence", () => {
+      const view = renderPromptDialog(
+        chainAsk(
+          ["npm test", "npm run lint"],
+          "cd sub && npm test && npm run lint",
+        ),
+        { maxRows: 1, fieldMaxWidth: 200, width: 200 },
+      );
+
+      expect(view.lines).toEqual([
+        "tool         : bash",
+        "rule         : *",
+        "command      : cd sub",
+        "also asks    : npm test",
+        "also asks    : npm run lint",
+      ]);
+      expect(view.elided).toBe(true);
+    });
+  });
+
+  describe("why the direction was chosen", () => {
+    /** A bash external-directory ask whose deciding path is unproven. */
+    const unprovenEscape = makePromptPayload({
+      kind: "bash_external_directory",
+      request: requestFacts({
+        surface: "external_directory",
+        toolName: "bash",
+        value: "git log /outside/x",
+        matchedPattern: "*",
+        decidingPath: {
+          path: "/outside/x",
+          effect: "unproven",
+          effectSource: "unproven",
+        },
+      }),
+      evidence: [{ label: "external path", text: "/outside/x", detail: null }],
+    });
+
+    it("names the deciding path, its direction, and what would prove it", () => {
+      expect(renderPromptDialog(unprovenEscape, WIDE).lines).toEqual([
+        "tool          : bash",
+        "surface       : external_directory",
+        "rule          : *",
+        "command       : git log /outside/x",
+        "why           : /outside/x: unproven, consults both directions; declare the command in commandEffects to classify it",
+        "external path : /outside/x",
+      ]);
+    });
+
+    it("states only the provenance when the path line already names the path", () => {
+      expect(
+        render({
+          kind: "path",
+          request: requestFacts({
+            surface: "path_read",
+            toolName: "bash",
+            value: ".env",
+            matchedPattern: "*.env",
+            decidingPath: {
+              path: ".env",
+              effect: "read",
+              effectSource: "core",
+            },
+          }),
+        }),
+      ).toEqual([
+        "tool    : bash",
+        "surface : path_read",
+        "rule    : *.env",
+        "path    : .env",
+        "why     : read (pure-reader command)",
+      ]);
+    });
+
+    it("keeps the line when the row budget drops the evidence", () => {
+      const view = renderPromptDialog(unprovenEscape, {
+        maxRows: 3,
+        fieldMaxWidth: 400,
+        width: 200,
+      });
+      expect(view.lines).toContain(
+        "why           : /outside/x: unproven, consults both directions; declare the command in commandEffects to classify it",
+      );
+      expect(view.lines).not.toContain("external path : /outside/x");
     });
   });
 

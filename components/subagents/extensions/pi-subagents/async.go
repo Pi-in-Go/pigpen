@@ -2,8 +2,8 @@ package pi_subagents
 
 // Async (background) runs and the control actions. `subagent({ agent, task, async: true })` detaches the child from the
 // tool call: the call returns at once and the run lives on in the registry (the original's async runs, its
-// async-execution.ts). `stop`, `interrupt`, `resume` and `steer` manage it (the original's control channel; here the
-// run's own done channel and a session continuation child). `bg_wait` is not ported.
+// async-execution.ts). `subagent_stop`, `subagent_resume` and `subagent_steer` manage it (the original's control
+// channel; here the run's own done channel and a session continuation child). `subagent_wait` is not ported.
 
 import (
 	"fmt"
@@ -66,6 +66,7 @@ func startAsyncRun(cwd string, a *AgentConfig, task, model string) *runRecord {
 // startAsyncRunOn launches the caller's own run (the tool call resolves the run's deadline, checkpoint lead and
 // output file before it exists, so the call registers the run itself).
 func startAsyncRunOn(run *runRecord, cwd string, a *AgentConfig, task, model string) {
+	run.async = true
 	run.setTurnNotice("Background task")
 	go func() {
 		_, _, _ = runAgent(nil, cwd, a, task, model, nil, run) // its drain runs queued steer turns and settles the run
@@ -254,7 +255,7 @@ func asyncStartedMessage(agent, id string) string {
 		fmt.Sprintf("Async: %s [%s]", agent, id),
 		"",
 		"The async run is detached. Return control to the user now: its completion notification wakes this session with the result when the subagent completes or needs attention. Do not run sleep timers or polling loops to wait for it.",
-		fmt.Sprintf(`Use subagent({ action: "status", id: "%s" }) when you need a one-shot status/result or to inspect a stopped run; do not poll in a loop.`, id),
+		fmt.Sprintf("Use %s when you need a one-shot status/result or to inspect a stopped run; do not poll in a loop.", formatToolCall("subagent_status", toolArg{"id", id})),
 	}, "\n")
 }
 
@@ -262,10 +263,10 @@ func asyncStartedMessage(agent, id string) string {
 func followUpStartedMessage(id string) string {
 	return strings.Join([]string{
 		fmt.Sprintf("Follow-up run: %s", id),
-		fmt.Sprintf(`Status if needed: subagent({ action: "status", id: "%s" })`, id),
+		fmt.Sprintf("Status if needed: %s", formatToolCall("subagent_status", toolArg{"id", id})),
 		"",
 		"The async run is detached. Its completion notification wakes this session with the result; do not run sleep timers or polling loops to wait for it.",
-		fmt.Sprintf(`Use subagent({ action: "status", id: "%s" }) when you need a one-shot status/result or to inspect a stopped run; do not poll in a loop.`, id),
+		fmt.Sprintf("Use %s when you need a one-shot status/result or to inspect a stopped run; do not poll in a loop.", formatToolCall("subagent_status", toolArg{"id", id})),
 	}, "\n")
 }
 
@@ -319,7 +320,7 @@ func init() {
 		}
 		message, _ := params["message"].(string)
 		if jsTrim(message) == "" {
-			return nil, sdk.NewToolError("Steer requires message.")
+			return nil, sdk.NewToolError("subagent_steer requires message.")
 		}
 		if !run.isLive() {
 			return nil, sdk.NewToolError(fmt.Sprintf("Async run '%s' is not running or queued and cannot be steered.", run.id))
@@ -339,7 +340,7 @@ func init() {
 			message, _ = params["task"].(string)
 		}
 		if jsTrim(message) == "" {
-			return nil, sdk.NewToolError("action='resume' requires message.")
+			return nil, sdk.NewToolError("subagent_resume requires message.")
 		}
 		timeoutMs := 0 // no default: the original's resume path applies no launch timeout
 		if has(params, "timeoutMs") || has(params, "maxRuntimeMs") {
@@ -361,7 +362,7 @@ func init() {
 			}
 		}
 		if has(params, "model") { // the original refuses the override with this text, not with a port refusal
-			return nil, sdk.NewToolError("action='resume' reuses the persisted child model and does not accept a model override.")
+			return nil, sdk.NewToolError("subagent_resume reuses the persisted child model and does not accept a model override.")
 		}
 		run, msg := controlTarget(params, "resume")
 		if msg != "" {

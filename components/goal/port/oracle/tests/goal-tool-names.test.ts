@@ -4,7 +4,6 @@ import test from "node:test";
 import {
 	ALL_REGISTERED_GOAL_TOOLS,
 	CORE_GOAL_TOOL_NAMES,
-	CORE_GOAL_TOOLS,
 	CREATE_GOAL_TOOL_NAME,
 	DRAFTING_GOAL_TOOLS,
 	FIVE_GOAL_TOOLS,
@@ -14,22 +13,21 @@ import {
 	POST_STOP_ALLOWED_TOOLS,
 	PROPOSE_DRAFT_TOOL_NAME,
 	QUESTIONNAIRE_TOOL_NAME,
-	QUESTION_TOOL_NAME,
 	SET_GOAL_TASKS_TOOL_NAME,
 	TASK_TOOL_NAMES,
 	UPDATE_GOAL_TASK_TOOL_NAME,
 	UPDATE_GOAL_TOOL_NAME,
-} from "../extensions/goal-tool-names.ts";
+} from "../extensions/goal-startup.ts";
 
 const CORE = ["create_goal", "get_goal", "update_goal"];
 
 // Drafting tools belong to the separate transient user-started draft profile,
 // never to the steady three/five execution surface.
-const DRAFTING = ["goal_question", "goal_questionnaire", "propose_goal_draft"];
+const DRAFTING = ["goal_questionnaire", "propose_goal_draft"];
 
 // Removed steady-state lifecycle tools — none may exist in the module.
 const REMOVED_STEADY = [
-	"propose_goal_tweak", "step_complete", "abort_goal", "propose_task_list",
+	"propose_goal_tweak", "step_complete", "abort_goal", "propose_task_list", "goal_question",
 	"complete_task", "skip_task", "complete_goal", "pause_goal",
 ];
 
@@ -45,7 +43,6 @@ test("fixed profiles: core three, task two, all five registered", () => {
 	assert.deepEqual(CORE_GOAL_TOOL_NAMES, CORE);
 	assert.deepEqual(TASK_TOOL_NAMES, ["set_goal_tasks", "update_goal_task"]);
 	assert.deepEqual(FIVE_GOAL_TOOLS, [...CORE, ...TASK_TOOL_NAMES]);
-	assert.deepEqual(CORE_GOAL_TOOLS, CORE);
 	assert.deepEqual(DRAFTING_GOAL_TOOLS, DRAFTING);
 	// The registry is the fixed five plus the transient drafting profile; the
 	// INSTALLED profile (installGoalToolProfile) still only ever installs the
@@ -54,7 +51,6 @@ test("fixed profiles: core three, task two, all five registered", () => {
 });
 
 test("the module declares drafting names only in the transient profile", () => {
-	assert.equal(QUESTION_TOOL_NAME, "goal_question");
 	assert.equal(QUESTIONNAIRE_TOOL_NAME, "goal_questionnaire");
 	assert.equal(PROPOSE_DRAFT_TOOL_NAME, "propose_goal_draft");
 	// Drafting tools must never leak into the fixed execution profiles.
@@ -68,10 +64,10 @@ test("the module declares drafting names only in the transient profile", () => {
 
 test("no steady-state lifecycle tools or phase heuristics remain", async () => {
 	const fs = await import("node:fs/promises");
-	const source = await fs.readFile("extensions/goal-tool-names.ts", "utf8");
+	const source = await fs.readFile("extensions/goal-startup.ts", "utf8");
 	for (const removed of REMOVED_STEADY) {
 		assert.ok(!source.includes(`const ${removed.toUpperCase().replace(/-/g, "_")}_TOOL_NAME`),
-			`removed constant ${removed} must not exist in goal-tool-names.ts`);
+			`removed constant ${removed} must not exist in goal-startup.ts`);
 	}
 	assert.ok(!source.includes("GoalToolPhase"), "GoalToolPhase must be gone");
 	assert.ok(!source.includes("lifecycleToolNamesForGoalStatus"), "lifecycleToolNamesForGoalStatus must be gone");

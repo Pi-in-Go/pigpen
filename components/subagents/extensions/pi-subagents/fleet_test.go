@@ -138,13 +138,13 @@ func TestFleetInspectorLooksLikeTheOriginal(t *testing.T) {
 		"",
 		"Foreground runs:",
 		"- run-1 | running | scout | active now",
-		`  status: subagent({ action: "status", id: "run-1" })`,
+		`  status: subagent_status({id:"run-1"})`,
 		"  transcript: live in the expanded foreground result; persisted session transcript appears after completion when sessions are enabled.",
 		"",
 		"Commands:",
-		`  Refresh fleet: subagent({ action: "status", view: "fleet" })`,
-		`  Tail run transcript: subagent({ action: "status", id: "<run-id>", view: "transcript" })`,
-		`  Tail child transcript: subagent({ action: "status", id: "<run-id>", index: 0, view: "transcript" })`,
+		`  Refresh fleet: subagent_status({view:"fleet"})`,
+		`  Tail run transcript: subagent_status({id:"<run-id>", view:"transcript"})`,
+		`  Tail child transcript: subagent_status({id:"<run-id>", view:"transcript", index:0})`,
 	}, "\n"), "fleet inspector")
 }
 
@@ -165,7 +165,7 @@ func TestFleetInspectorRecentAndEmpty(t *testing.T) {
 	if !strings.Contains(text, "  session: C:/sessions/child.jsonl\n") {
 		t.Errorf("session path:\n%s", text)
 	}
-	eq(t, fleetText(nil, fleetT), `No active subagent fleet. Background runs that already finished are available through completion notifications or subagent({ action: "status", id: "..." }).`, "empty fleet")
+	eq(t, fleetText(nil, fleetT), `No active subagent fleet. Background runs that already finished are available through completion notifications or subagent_status({id:"..."}).`, "empty fleet")
 }
 
 // `subagent({ action: "status" })`: the active runs list (formatAsyncRunList).
@@ -205,9 +205,9 @@ func TestStatusAndTranscriptBlocksLookLikeTheOriginal(t *testing.T) {
 		"1. scout complete, exit 0, output: All good",
 		"  Session: C:/sessions/child.jsonl",
 		"",
-		`Status: subagent({ action: "status", id: "run-1" })`,
-		`Transcript: subagent({ action: "status", id: "run-1", view: "transcript" })`,
-		`Revive: subagent({ action: "resume", id: "run-1", message: "..." })`,
+		`Status: subagent_status({id:"run-1"})`,
+		`Transcript: subagent_status({id:"run-1", view:"transcript"})`,
+		`Revive: subagent_resume({id:"run-1", message:"..."})`,
 	}, "\n"), "status block")
 	eq(t, transcriptText(r, nil, 80), strings.Join([]string{
 		"Run: run-1",

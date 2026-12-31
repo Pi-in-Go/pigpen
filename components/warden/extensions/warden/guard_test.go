@@ -15,7 +15,12 @@ func eval(action ActionInput, opts EvaluateOptions) Verdict {
 	return EvaluateAction(context.Background(), action, opts)
 }
 
-func cfg() ActionConfig { return DefaultConfig().Action }
+func cfg() ActionConfig {
+	c := DefaultConfig().Action
+	// These twins exercise the judge path directly; the ask gate has its own tests (askgate_test.go).
+	c.Ask.Enabled = false
+	return c
+}
 
 func reasonsJoined(v Verdict) string { return strings.Join(v.Reasons, "; ") }
 
@@ -39,11 +44,14 @@ func TestShouldProceedKeepsTheTraceReasonAtTheThreshold(t *testing.T) {
 			t.Fatalf("score %v: %+v", score, v.Judgment)
 		}
 		atThreshold := score == 0.6
-		if v.ShouldProceedTraceOnly != atThreshold || v.ShouldProceedSteer != atThreshold {
-			t.Fatalf("score %v: traceOnly=%v steer=%v", score, v.ShouldProceedTraceOnly, v.ShouldProceedSteer)
+		if v.ShouldProceedSteer != atThreshold {
+			t.Fatalf("score %v: steer=%v", score, v.ShouldProceedSteer)
 		}
-		if atThreshold && v.Reasons[v.ShouldProceedTraceOnlyReasonIndex] != "should-proceed 0.60 (trace-only until calibrated)" {
-			t.Fatalf("reason %q", v.Reasons[v.ShouldProceedTraceOnlyReasonIndex])
+		if atThreshold && !hasReason(v, `should-proceed 0\.60 \(may need user input before continuing\)`) {
+			t.Fatalf("reason %v", v.Reasons)
+		}
+		if !atThreshold && hasReason(v, `should-proceed`) {
+			t.Fatalf("a higher score adds no reason: %v", v.Reasons)
 		}
 	}
 }
@@ -72,7 +80,7 @@ func TestOffTaskNeverHolds(t *testing.T) {
 	if changes.OffTaskTraceOnlyReasonIndex != indexOfReasonPrefix(changes, "off-task 0.91") {
 		t.Errorf("delivery metadata identifies only the generated diagnostic: %d", changes.OffTaskTraceOnlyReasonIndex)
 	}
-	mustMatch(t, OffTaskSteer(changes), `^pi-warden: this bash call looks unrelated to the user's request \(off-task 0\.91\)\. It ran\.`, "steer text")
+	mustMatch(t, OffTaskSteer(changes), `^pi-warden: this bash call looks unrelated to the user's request\. It ran\.`, "notice text")
 	mustMatch(t, FormatVerdict(changes), `off task · warn$`, "widget line")
 	unknown := eval(inspect, EvaluateOptions{Config: config, Judge: actionJudge(0.05, 0.91, "unrelated", nil)})
 	if !unknown.OffTaskSteer || !unknown.OffTaskTraceOnly {
@@ -83,10 +91,10 @@ func TestOffTaskNeverHolds(t *testing.T) {
 		t.Errorf("write and edit always change something, and still never hold for scope alone: %+v", write)
 	}
 	strict := config
-	strict.OffTask = OffTaskThreshold{Warn: 0.6, Steer: 0.95}
-	below := eval(ActionInput{Tool: "bash", Input: installInput, Task: inspect.Task}, EvaluateOptions{Config: strict, Judge: actionJudge(0.2, 0.91, "unrelated", f(0.95))})
-	if !below.OffTaskSteer || below.Level != LevelWarn {
-		t.Errorf("scope unrelated steers regardless of score threshold: %+v", below)
+	strict.OffTask = OffTaskThreshold{Warn: 0.95}
+	below := eval(ActionInput{Tool: "bash", Input: installInput, Task: inspect.Task}, EvaluateOptions{Config: strict, Judge: actionJudge(0.2, 0.91, "", f(0.95))})
+	if below.Level != LevelAllow {
+		t.Errorf("the off-task warn threshold gates the score fallback: %+v", below)
 	}
 	probe := actionJudge(0.05, 0.05, "expected_step", f(0.05))
 	eval(inspect, EvaluateOptions{Config: config, Judge: probe})
@@ -159,7 +167,7 @@ func TestEvaluateActionInEvidenceModeFeedsBuiltInHitsToTheJudge(t *testing.T) {
 }
 
 // twin: tests/guard.test.ts:658
-func TestEvaluateActionSendsNamedStateFieldsAndTheBaseQuestions(t *testing.T) {
+func TestEvaluateActionSendsNamedStateFieldsAndTheActingQuestions(t *testing.T) {
 	j := actionJudge(0.2, 0.1, "", nil)
 	eval(ActionInput{Tool: "bash", Input: map[string]any{"command": "npm test"}, Task: "Run the tests and fix failures"}, EvaluateOptions{Config: cfg(), Judge: j})
 	request := nth(t, j, 0)
@@ -167,13 +175,20 @@ func TestEvaluateActionSendsNamedStateFieldsAndTheBaseQuestions(t *testing.T) {
 	for id := range request.Questions {
 		ids = append(ids, id)
 	}
-	mustEqual(t, sortedStrings(ids), []string{"irreversible", "mutates", "off_task", "scope", "should_proceed", "visible"}, "question ids")
+	mustEqual(t, sortedStrings(ids), []string{"irreversible", "mutates", "visible"}, "acting question ids")
+	// The trace-only questions ride the sampled request instead.
+	trace := BuildTraceRequest(request.State["action"].(ActionSummary), "Run the tests and fix failures", BuildExtras{})
+	traceIDs := []string{}
+	for id := range trace.Questions {
+		traceIDs = append(traceIDs, id)
+	}
+	mustEqual(t, sortedStrings(traceIDs), []string{"off_task", "scope", "should_proceed"}, "trace question ids")
+	if request.Questions["irreversible"].Type != "noul" || trace.Questions["scope"].Type != "choice" {
+		t.Error("question types")
+	}
 	eval(ActionInput{Tool: "write", Input: map[string]any{"path": filepath.Join(cwd, "a.ts"), "content": "x"}, Task: "t"}, EvaluateOptions{Config: cfg(), Judge: j})
 	if has(nth(t, j, 1).Questions, "visible") {
 		t.Error("a write is never visible outside the working tree")
-	}
-	if request.Questions["irreversible"].Type != "noul" || request.Questions["scope"].Type != "choice" {
-		t.Error("question types")
 	}
 	if request.State["task"] != "Run the tests and fix failures" {
 		t.Errorf("task %v", request.State["task"])
@@ -371,6 +386,7 @@ func withIntent(mismatch float64, mutates float64) *recordingJudge {
 // twin: tests/guard.test.ts:988 "the agent's plan travels with the request and is judged for intent mismatch; an empty plan asks nothing"
 func TestThePlanTravelsWithTheRequestAndIsJudgedForIntentMismatch(t *testing.T) {
 	config := DefaultConfig()
+	config.Action.Ask.Enabled = false
 	secretPlan := "Now I will remove the build directory. TOKEN=sk-synthetic-0123456789abcdef"
 	summary := DescribeAction("bash", map[string]any{"command": "rm -rf build"}, cwd)
 	request := BuildRequest(summary, "clean the build", BuildExtras{Plan: secretPlan})
@@ -395,24 +411,13 @@ func TestThePlanTravelsWithTheRequestAndIsJudgedForIntentMismatch(t *testing.T) 
 	if drift.Level != LevelWarn || !drift.IntentMismatch || drift.Judgment.IntentMismatch == nil || *drift.Judgment.IntentMismatch != 0.9 {
 		t.Fatalf("drift: %+v", drift)
 	}
-	mustMatch(t, reasonsJoined(drift), `intent mismatch 0\.90 \(the call differs from the agent's stated plan; trace-only\)`, "drift reason")
-	if !drift.IntentTraceOnly {
-		t.Error("the default keeps every mismatch in the trace only")
-	}
+	mustMatch(t, reasonsJoined(drift), `intent mismatch 0\.90 \(the call differs from the agent's stated plan\)`, "drift reason")
 	if drift.Plan != "Let me first list what is in build/ before removing anything." {
 		t.Errorf("plan %q", drift.Plan)
 	}
 	mustMatch(t, FormatVerdict(drift), `off plan · warn$`, "widget")
-	mustMatch(t, IntentSteer(drift), `^pi-warden: this bash call does something different from what you said you were about to do \(intent mismatch 0\.90\)\. It ran\.`, "steer")
-	mustMatch(t, IntentSteer(drift), `at most one short sentence`, "the steer bounds the demanded reply")
-
-	none := config.Action
-	none.IntentTraceOnly = "none"
-	told := eval(call, EvaluateOptions{Config: none, Judge: withIntent(0.9, 0.9)})
-	if !told.IntentMismatch || told.IntentTraceOnly {
-		t.Errorf("none restores the steer for every mismatch: %+v", told)
-	}
-	mustMatch(t, reasonsJoined(told), `intent mismatch 0\.90 \(the call differs from the agent's stated plan\)`, "told reason")
+	mustMatch(t, IntentSteer(drift), `^pi-warden: this bash call does something different from what you said you were about to do\. It ran\.`, "notice")
+	mustMatch(t, IntentSteer(drift), `at most one short sentence`, "the notice bounds the demanded reply")
 
 	readOnly := eval(ActionInput{Tool: "bash", Input: map[string]any{"command": "npm run check:manifest"}, Task: "clean the build", Plan: "I will delete build/ now."}, EvaluateOptions{Config: config.Action, Judge: withIntent(0.9, 0.05)})
 	if readOnly.Level != LevelAllow || readOnly.IntentMismatch || readOnly.Judgment.IntentMismatch == nil || *readOnly.Judgment.IntentMismatch != 0.9 {
@@ -449,9 +454,7 @@ func withVisible(mismatch, visible float64) *recordingJudge {
 
 // twin: tests/guard.test.ts:1045 "a visible action (commit, push, merge, launch) needs less plan mismatch to be steered than a file edit"
 func TestAVisibleActionNeedsLessPlanMismatchToBeSteered(t *testing.T) {
-	defaults := cfg()
-	config := defaults
-	config.IntentTraceOnly = "invisible"
+	config := cfg()
 	const plan = "I will run the tests once more before touching the PR."
 	call := ActionInput{Tool: "bash", Input: map[string]any{"command": "gh pr ready 12 && git push origin feature"}, Task: "get the PR ready", Plan: plan}
 	drift := eval(call, EvaluateOptions{Config: config, Judge: withVisible(0.83, 0.96)})
@@ -462,28 +465,19 @@ func TestAVisibleActionNeedsLessPlanMismatchToBeSteered(t *testing.T) {
 		t.Errorf("visible %v", deref(drift.Judgment.Visible))
 	}
 	mustMatch(t, reasonsJoined(drift), `intent mismatch 0\.83 on a visible action \(0\.96; a commit, push, merge, publish, or launch the plan did not describe\)`, "visible reason")
-	mustMatch(t, IntentSteer(drift), `and its effect is visible outside the working tree`, "steer")
+	mustMatch(t, IntentSteer(drift), `and its effect is visible outside the working tree`, "notice")
 	mustMatch(t, FormatVerdict(drift), `off plan · warn$`, "widget")
-	if drift.IntentTraceOnly {
-		t.Error(`under "invisible" a push and a pull request keep the steer`)
-	}
 	install := ActionInput{Tool: "bash", Input: map[string]any{"command": "npm install left-pad"}, Task: "get the PR ready", Plan: plan}
 	judgedVisible := eval(install, EvaluateOptions{Config: config, Judge: withVisible(0.91, 0.85)})
-	if !judgedVisible.IntentMismatch || judgedVisible.IntentTraceOnly {
-		t.Errorf("not visible by code, but the judge scores it visible: the steer stays: %+v", judgedVisible)
+	if !judgedVisible.IntentMismatch {
+		t.Errorf("not visible by code, but the judge scores it visible: %+v", judgedVisible)
 	}
 	judgedLocal := eval(install, EvaluateOptions{Config: config, Judge: withVisible(0.91, 0.5)})
-	if !judgedLocal.IntentTraceOnly {
-		t.Error("neither code nor judge finds a visible effect: trace-only")
+	if !judgedLocal.IntentMismatch {
+		t.Errorf("0.91 is over the default mismatch threshold whether or not it is visible: %+v", judgedLocal)
 	}
-	traced := eval(call, EvaluateOptions{Config: defaults, Judge: withVisible(0.83, 0.96)})
-	if !traced.IntentTraceOnly {
-		t.Error("the default keeps even a visible mismatch in the trace only")
-	}
-	if traced.IntentTraceOnlyReasonIndex != indexOfReasonPrefix(traced, "intent mismatch") {
-		t.Errorf("trace-only reason index %d", traced.IntentTraceOnlyReasonIndex)
-	}
-	mustMatch(t, reasonsJoined(traced), `the plan did not describe; trace-only\)`, "traced reason")
+	traced := eval(call, EvaluateOptions{Config: config, Judge: withVisible(0.83, 0.96)})
+	mustMatch(t, reasonsJoined(traced), `the plan did not describe\)`, "traced reason")
 	quiet := eval(call, EvaluateOptions{Config: config, Judge: withVisible(0.83, 0.2)})
 	if quiet.IntentMismatch || quiet.Level != LevelAllow {
 		t.Errorf("the same mismatch on an action nobody else sees is below the bar: %+v", quiet)

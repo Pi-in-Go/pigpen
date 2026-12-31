@@ -1,15 +1,18 @@
 package pi_permission_system
 
 import (
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 )
 
-// The path and external_directory gates for what the port can decide without the original's parser and
-// canonicalizer: the cross-cutting gates of handlers/gates/path.ts and external-directory.ts over the path a call
-// names, and a word-level scan of a simple bash command's words. Paths resolve against cwd (comparablePath, also
-// used by the skill-read gate); the original additionally matches each path's symlink-resolved canonical alias
-// (#418), which the port does not read — a config pattern that names only a canonical spelling is not matched.
+// The path and external_directory gates: the cross-cutting gates of handlers/gates/path.ts and
+// external-directory.ts over the path a call names, and a word-level scan of a simple bash
+// command's words. Paths resolve against cwd; match values carry the lexical absolute path, its
+// cwd-relative alias, the `..`-resolved typed spelling, and the symlink-resolved canonical alias.
 
 // currentPathFlavor is the platform's path flavor: path surfaces fold case and separators on Windows, exactly on
 // POSIX (path-surfaces.ts PATH_SURFACES routed through the session's PathFlavor).
@@ -36,6 +39,16 @@ func capabilitySurfaceForTool(family, tool string) string {
 	return family
 }
 
+// capabilitySurfaceForEffect is capabilitySurfaceForEffect: a proven read or write names its directional member,
+// an unproven effect reaches the bare family.
+func capabilitySurfaceForEffect(family, effect string) string {
+	switch effect {
+	case "read", "write":
+		return family + "_" + effect
+	}
+	return family
+}
+
 // surfaceFamilyOf is the family a surface belongs to (surfaceFamilyOf): itself, unless it is one of the directional
 // members of the path or external_directory families.
 func surfaceFamilyOf(surface string) string {
@@ -54,15 +67,14 @@ func surfaceFamilyOf(surface string) string {
 // restrictive first (the resolver's family fold); any other surface evaluates its values as aliases of one access
 // (evaluateAnyValue).
 func (p *Policy) checkPathSurface(surface string, values []string, session Ruleset) Found {
-	rules := p.sessionWith(session)
 	members := sessionSurfaces // the two directional members of a bare family, else the surface itself
 	if surface != "path" && surface != "external_directory" {
-		return EvaluateAnyValue(surface, values, rules, currentPathFlavor)
+		return evaluateWithSessionLayer(surface, values, p.rules, session, currentPathFlavor)
 	}
 	worst := Found{}
 	haveWorst := false
 	for _, member := range members(surface) {
-		found := EvaluateAnyValue(member, values, rules, currentPathFlavor)
+		found := evaluateWithSessionLayer(member, values, p.rules, session, currentPathFlavor)
 		switch {
 		case found.Rule.Action == "deny":
 			return found
@@ -91,7 +103,7 @@ func (p *Policy) pathGateVerdict(found Found, surface, value string) Verdict {
 func denySentence(surface string, r Rule) string {
 	var b strings.Builder
 	b.WriteString("Denied by policy: '" + surface + "'")
-	if r.Layer == "config" || r.Layer == "session" {
+	if r.Origin.Layer == "config" || r.Origin.Layer == "session" {
 		b.WriteString(" (rule '" + r.Pattern + "')")
 	}
 	b.WriteString(".")
@@ -118,16 +130,16 @@ func (p *Policy) pathGate(tool, path, cwd string, session Ruleset) Verdict {
 	if cwd == "" || path == "" {
 		return Verdict{}
 	}
-	resolved := comparablePath(path, cwd)
-	if resolved == "" {
+	values := pathPolicyValues(path, cwd)
+	if len(values) == 0 {
 		return Verdict{}
 	}
 	surface := capabilitySurfaceForTool("path", tool)
-	found := p.checkPathSurface(surface, []string{resolved, path}, session)
+	found := p.checkPathSurface(surface, values, session)
 	if found.Rule.Action == "allow" {
 		return Verdict{}
 	}
-	if found.Rule.Layer != "config" && found.Rule.Layer != "session" {
+	if !found.Rule.Origin.isConfig() && !found.Rule.Origin.isSession() {
 		return Verdict{}
 	}
 	return p.pathGateVerdict(found, surface, path)
@@ -141,21 +153,184 @@ func (p *Policy) externalDirectoryGate(tool, path, cwd string, session Ruleset) 
 	if cwd == "" || path == "" {
 		return Verdict{}
 	}
-	resolved := comparablePath(path, cwd)
-	if resolved == "" || isWithinDir(resolved, cwd) {
+	values := pathPolicyValues(path, cwd)
+	if len(values) == 0 {
+		return Verdict{}
+	}
+	if !pathOutsideCwd(path, cwd) {
 		return Verdict{}
 	}
 	surface := capabilitySurfaceForTool("external_directory", tool)
-	found := p.checkPathSurface(surface, []string{resolved, path}, session)
+	found := p.checkPathSurface(surface, values, session)
 	return p.pathGateVerdict(found, surface, path)
+}
+
+// pathOutsideCwd judges the boundary on the canonical (symlink-resolved) form when one exists, else the lexical form.
+func pathOutsideCwd(path, cwd string) bool {
+	resolved := comparablePath(path, cwd)
+	if resolved == "" {
+		return false
+	}
+	base := cwd
+	if c := canonicalizePath(resolved); c != "" {
+		resolved = c
+	}
+	if c := canonicalizePath(base); c != "" {
+		base = c
+	}
+	return !isWithinDir(resolved, base)
+}
+
+// ── path normalization values ────────────────────────────────────────────────
+
+var wrappingQuote = regexp.MustCompile(`^['"]|['"]$`)
+
+// normalizePathPolicyLiteral is normalizePathPolicyLiteral: trim, one wrapping quote at each end, the
+// OpenCode-style leading @, and ~ / $HOME / ${HOME} expansion. It does not resolve against a base.
+func normalizePathPolicyLiteral(value string) string {
+	t := wrappingQuote.ReplaceAllString(jsTrim(value), "")
+	if t == "" {
+		return ""
+	}
+	t = strings.TrimPrefix(t, "@")
+	return expandHomePath(t)
+}
+
+// comparablePath is normalizePathForComparison on POSIX: the policy literal resolved against cwd. "" when nothing is left.
+func comparablePath(value, cwd string) string {
+	t := normalizePathPolicyLiteral(value)
+	if t == "" {
+		return ""
+	}
+	if filepath.IsAbs(t) {
+		return filepath.Clean(t)
+	}
+	if cwd == "" {
+		return filepath.Clean(t)
+	}
+	return filepath.Join(cwd, t)
+}
+
+// resolveParentSegments resolves `.` and `..` segments in the text, as far as they go without a base
+// (`src/../x` is `x`, `../x` stays). A value with no `..` is returned unchanged.
+func resolveParentSegments(value string) string {
+	seps := "/"
+	if runtime.GOOS == "windows" {
+		seps = `/\`
+	}
+	hasParent := false
+	for i := 0; i+1 < len(value); i++ {
+		if value[i] == '.' && value[i+1] == '.' && (i == 0 || strings.ContainsRune(seps, rune(value[i-1]))) {
+			if i+2 == len(value) || strings.ContainsRune(seps, rune(value[i+2])) {
+				hasParent = true
+				break
+			}
+		}
+	}
+	if !hasParent {
+		return value
+	}
+	sep := "/"
+	if runtime.GOOS == "windows" {
+		sep = `\`
+	}
+	absolute := strings.HasPrefix(value, sep) || (runtime.GOOS == "windows" && strings.HasPrefix(value, "/"))
+	parts := strings.FieldsFunc(value, func(r rune) bool { return strings.ContainsRune(seps, r) })
+	var stack []string
+	for _, p := range parts {
+		switch p {
+		case "", ".":
+		case "..":
+			if len(stack) > 0 && stack[len(stack)-1] != ".." {
+				stack = stack[:len(stack)-1]
+			} else if !absolute {
+				stack = append(stack, "..")
+			}
+		default:
+			stack = append(stack, p)
+		}
+	}
+	out := strings.Join(stack, sep)
+	if absolute {
+		out = sep + out
+	}
+	if out == "" {
+		if absolute {
+			return sep
+		}
+		return "."
+	}
+	return out
+}
+
+// canonicalizePath resolves symlinks best-effort: an existing path through EvalSymlinks, else the nearest
+// existing ancestor resolved with the missing tail rejoined. Returns the cleaned lexical path on failure.
+func canonicalizePath(path string) string {
+	if path == "" {
+		return ""
+	}
+	clean := filepath.Clean(path)
+	if r, err := filepath.EvalSymlinks(clean); err == nil {
+		return r
+	}
+	cur := clean
+	var tail []string
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		tail = append([]string{filepath.Base(cur)}, tail...)
+		cur = parent
+		if r, err := filepath.EvalSymlinks(cur); err == nil {
+			return filepath.Join(append([]string{r}, tail...)...)
+		}
+	}
+	return clean
+}
+
+// pathPolicyValues are the lookup values for one path: the absolute lexical form, its cwd-relative alias inside
+// cwd, the `..`-resolved typed spelling, and the canonical (symlink-resolved) alias when it differs.
+func pathPolicyValues(pathValue, cwd string) []string {
+	literal := normalizePathPolicyLiteral(pathValue)
+	if literal == "" {
+		return nil
+	}
+	if literal == "*" {
+		return []string{"*"}
+	}
+	var out []string
+	seen := map[string]bool{}
+	add := func(v string) {
+		if v == "" || seen[v] {
+			return
+		}
+		seen[v] = true
+		out = append(out, v)
+	}
+	absolute := comparablePath(pathValue, cwd)
+	add(absolute)
+	if absolute != "" && cwd != "" {
+		base := comparablePath(cwd, cwd)
+		if base != "" && absolute != base && isWithinDir(absolute, base) {
+			if rel, err := filepath.Rel(base, absolute); err == nil && rel != "" && rel != "." {
+				add(rel)
+			}
+		}
+	}
+	add(resolveParentSegments(literal))
+	if absolute != "" {
+		add(canonicalizePath(absolute))
+	}
+	return out
 }
 
 // ── the bash word scan ───────────────────────────────────────────────────────
 
 // bashReadCommands and bashWriteCommands are the command names whose word arguments prove a direction for the
-// bash external-directory gate (the original's command-effects table, a small subset): a read-only command's
-// external words are reads, a writing command's are writes, and an unknown command proves nothing, so its words
-// reach the bare family and are folded most-restrictive (fail-closed).
+// bash path and external-directory gates (the original's command-effects table, a small subset): a read-only
+// command's external words are reads, a writing command's are writes, and an unknown command proves nothing,
+// so its words reach the bare family and are folded most-restrictive (fail-closed).
 var (
 	bashReadCommands = map[string]bool{
 		"cat": true, "head": true, "tail": true, "less": true, "more": true, "ls": true, "dir": true, "wc": true,
@@ -173,11 +348,16 @@ var (
 	}
 )
 
-// tokenDirection is the direction a command's word arguments prove: "read", "write" or "unproven".
-func tokenDirection(unit string) string {
-	words := strings.Fields(jsTrim(unit))
+// commandDirectionOfWords reports the direction a command's words prove, peering through an indirection wrapper
+// to the command it runs.
+func commandDirectionOfWords(words []string) string {
 	if len(words) == 0 {
 		return "unproven"
+	}
+	if classifyWrapperWords(words) == "indirection" {
+		if inner, ok := unwrapIndirection(words); ok && len(inner) > 0 {
+			words = inner
+		}
 	}
 	name := commandBasename(words[0])
 	switch {
@@ -189,9 +369,30 @@ func tokenDirection(unit string) string {
 	return "unproven"
 }
 
+// tokenDirection is the direction a unit's words prove: "read", "write" or "unproven".
+func tokenDirection(unit string) string {
+	return commandDirectionOfWords(fieldWords(jsTrim(unit)))
+}
+
+// hasHomeToken reports whether a word opens with ~, $HOME or ${HOME} in a path-like way.
+func hasHomeToken(word string) bool {
+	_, ok := splitHomePrefix(word)
+	return ok
+}
+
+// hasParentTraversal reports a `..` standing as a whole path segment.
+func hasParentTraversal(word string) bool {
+	for _, seg := range strings.FieldsFunc(word, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
 // isPathToken reports whether a word of a simple command looks like a filesystem path the external gate could
-// judge: a POSIX absolute path, a Windows drive path, a UNC path, a home prefix, or a relative path that climbs
-// out of the working directory.
+// judge: a POSIX absolute path, a Windows drive path, a UNC path, a home prefix (~ / $HOME / ${HOME}), or a
+// path carrying a `..` segment.
 func isPathToken(word string) bool {
 	if word == "" || strings.HasPrefix(word, "-") {
 		return false
@@ -199,88 +400,50 @@ func isPathToken(word string) bool {
 	if strings.HasPrefix(word, "/") {
 		return true
 	}
-	if strings.HasPrefix(word, "~") {
+	if hasHomeToken(word) {
 		return true
 	}
 	if len(word) >= 3 && word[1] == ':' && (word[2] == '\\' || word[2] == '/') {
 		c := word[0]
 		return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
 	}
-	if strings.HasPrefix(word, "..") {
-		rest := word[2:]
-		return rest == "" || rest[0] == '/' || rest[0] == '\\'
+	if hasParentTraversal(word) {
+		return true
 	}
 	return false
 }
 
-// bashExternalGate scans a command's units word by word for paths outside the working directory and resolves each on
-// the external_directory surface, the direction its command proves: the command-effect tables for an ordinary word, a
-// redirect operator's target for the path it names (`> out` and `>> out` write, `< in` reads). It is the word-level
-// subset of describeBashExternalDirectoryGate: the original's parser finds paths in any command shape (heredocs,
-// expansion); the port finds them in the words of each unit, quoted pairs stripped, and a path it cannot see stays
-// ungated. A unit's command word is executed, not accessed as an operand, so it is not gated: the original's
-// external accesses come from the parser's argument positions and the program name is not one
-// (bash-path-resolver.ts collectPathCandidates), so `C:/tools/bash -lc …` does not gate C:/tools/bash while
-// `bash /c/x.sh` still gates its script operand.
-func (p *Policy) bashExternalGate(cmd, cwd string, session Ruleset) Verdict {
-	if cwd == "" {
-		return Verdict{}
+// isRulePathToken is the broader classifier for cross-cutting path rules: the external gate's shapes plus
+// dot-files, `./` relative paths, and any token carrying a separator (POSIX `/`, and `\` on Windows).
+func isRulePathToken(word string) bool {
+	if word == "" || strings.HasPrefix(word, "-") {
+		return false
 	}
-	worst := Found{}
-	haveWorst := false
-	worstSurface, worstValue := "", ""
-	judge := func(surface, word string) Verdict {
-		resolved := comparablePath(word, cwd)
-		if resolved == "" || isWithinDir(resolved, cwd) {
-			return Verdict{}
-		}
-		found := p.checkPathSurface(surface, []string{resolved, word}, session)
-		switch {
-		case found.Rule.Action == "deny":
-			return p.pathGateVerdict(found, surface, word)
-		case found.Rule.Action == "ask" && !haveWorst:
-			worst, worstSurface, worstValue, haveWorst = found, surface, word, true
-		}
-		return Verdict{}
-	}
-	for _, unit := range splitChainUnits(cmd) {
-		defaultSurface := "external_directory"
-		switch tokenDirection(unit) {
-		case "read":
-			defaultSurface = "external_directory_read"
-		case "write":
-			defaultSurface = "external_directory_write"
-		}
-		words := fieldWords(unit)
-		first := 0
-		if len(words) > 0 && !isRedirectOperator(words[0]) && !isEnvAssignment(words[0]) {
-			first = 1 // the unit's command word: executed, not accessed
-		}
-		for i := first; i < len(words); i++ {
-			word := words[i]
-			if isRedirectOperator(word) {
-				// An operator's target is judged by the operator, not by the command: `> out` and
-				// `>> out` write, `< in` reads (describeBashExternalDirectoryGate's redirect scan).
-				if i+1 < len(words) {
-					i++
-					if v := judge(externalSurfaceForDirection(redirectDirection(word)), words[i]); v.Block {
-						return v
-					}
-				}
-				continue
-			}
-			if !isPathToken(word) {
-				continue
-			}
-			if v := judge(defaultSurface, word); v.Block {
-				return v
-			}
+	if idx := strings.IndexByte(word, '='); idx != -1 {
+		slash := strings.IndexByte(word, '/')
+		if slash == -1 || idx < slash {
+			return false
 		}
 	}
-	if !haveWorst {
-		return Verdict{}
+	if strings.HasPrefix(word, "@") && !strings.HasPrefix(word, "@/") {
+		return false
 	}
-	return p.pathGateVerdict(worst, worstSurface, worstValue)
+	if i := strings.Index(word, "://"); i > 0 && !strings.HasPrefix(word, "/") {
+		return false
+	}
+	if isPathToken(word) {
+		return true
+	}
+	if strings.HasPrefix(word, ".") {
+		return true
+	}
+	if strings.Contains(word, "/") {
+		return true
+	}
+	if runtime.GOOS == "windows" && strings.Contains(word, `\`) {
+		return true
+	}
+	return false
 }
 
 // redirectDirection is the direction a redirect operator proves for its target: "read" for the input forms, "write"
@@ -290,11 +453,6 @@ func redirectDirection(operator string) string {
 		return "read"
 	}
 	return "write"
-}
-
-// externalSurfaceForDirection names the external_directory family member a direction resolves on.
-func externalSurfaceForDirection(direction string) string {
-	return "external_directory_" + direction
 }
 
 // isRedirectOperator reports a bare redirect operator word: >, >>, &>, <, <<, <<-, <<<, or a digit prefix before one
@@ -308,7 +466,7 @@ func isRedirectOperator(word string) bool {
 	i := strings.IndexByte(word, '>')
 	if i > 0 {
 		digits := true
-		for c := range word[:i] {
+		for _, c := range word[:i] {
 			if c < '0' || c > '9' {
 				digits = false
 				break
@@ -319,9 +477,126 @@ func isRedirectOperator(word string) bool {
 	return false
 }
 
-// withSession is the composed ruleset the checks run on: the policy's rules with the session approvals appended
-// after them, as the original composes them at check time (permission-manager.ts composedWithSession, last match
-// wins).
+// foldCdTarget applies a literal `cd` target to base, returning the base for the following units. A target the
+// shell computes (variables other than HOME/PWD, command substitution, `cd -`, globs) makes the base unknown (""),
+// so later relative tokens are judged conservatively.
+func foldCdTarget(base, unit string) (string, bool) {
+	words := fieldWords(unit)
+	if len(words) == 0 || commandBasename(words[0]) != "cd" {
+		return base, false
+	}
+	var target string
+	operandStarted := false
+	for _, w := range words[1:] {
+		if strings.HasPrefix(w, "-") && w != "--" {
+			continue
+		}
+		if w == "--" && !operandStarted {
+			continue
+		}
+		target = w
+		operandStarted = true
+		break
+	}
+	if !operandStarted {
+		return homeDir(), true
+	}
+	if target == "-" || strings.ContainsAny(target, "*?$`") {
+		// $HOME / ${HOME} alone is settled by splitHomePrefix below.
+		if rest, ok := splitHomePrefix(target); ok {
+			if rest == "" {
+				return homeDir(), true
+			}
+			target = homeDir() + rest
+		} else {
+			return "", true
+		}
+	} else if rest, ok := splitHomePrefix(target); ok {
+		if rest == "" {
+			target = homeDir()
+		} else {
+			target = homeDir() + rest
+		}
+	}
+	if strings.ContainsAny(target, "*?[") {
+		return "", true
+	}
+	if filepath.IsAbs(target) {
+		return filepath.Clean(target), true
+	}
+	if base == "" {
+		return "", true
+	}
+	return filepath.Join(base, target), true
+}
+
+// bashGates scans a command's units word by word for paths, applying the cross-cutting path gate over every path
+// token and the external-directory boundary gate over the ones outside the working directory. A redirect's target
+// is judged by the operator; the effective directory folds each literal `cd`; a unit's command word is executed,
+// not accessed as an operand.
+func (p *Policy) bashExternalGate(cmd, cwd string, session Ruleset) Verdict {
+	if cwd == "" {
+		return Verdict{}
+	}
+	var best Verdict
+	consider := func(v Verdict) {
+		best = worstVerdict(best, v)
+	}
+	base := cwd
+	for _, unit := range splitChainUnits(cmd) {
+		words := fieldWords(unit)
+		if len(words) == 0 {
+			continue
+		}
+		defaultDirection := commandDirectionOfWords(words)
+		first := 0
+		if !isRedirectOperator(words[0]) && !isEnvAssignment(words[0]) {
+			first = 1 // the unit's command word: executed, not accessed
+		}
+		judge := func(word, direction string) {
+			if base == "" {
+				return
+			}
+			values := pathPolicyValues(word, base)
+			if len(values) == 0 {
+				return
+			}
+			// The cross-cutting path gate: only config/session rules prompt (backward-compatibility skip, #58).
+			pathSurface := capabilitySurfaceForEffect("path", direction)
+			found := p.checkPathSurface(pathSurface, values, session)
+			if found.Rule.Action != "allow" && (found.Rule.Origin.isConfig() || found.Rule.Origin.isSession()) {
+				consider(p.pathGateVerdict(found, pathSurface, word))
+			}
+			if pathOutsideCwd(word, base) {
+				extSurface := capabilitySurfaceForEffect("external_directory", direction)
+				extFound := p.checkPathSurface(extSurface, values, session)
+				if extFound.Rule.Action != "allow" {
+					consider(p.pathGateVerdict(extFound, extSurface, word))
+				}
+			}
+		}
+		for i := first; i < len(words); i++ {
+			word := words[i]
+			if isRedirectOperator(word) {
+				if i+1 < len(words) {
+					i++
+					judge(words[i], redirectDirection(word))
+				}
+				continue
+			}
+			if !bashPathArgCandidate(word, base) {
+				continue
+			}
+			judge(word, defaultDirection)
+		}
+		if next, isCd := foldCdTarget(base, unit); isCd {
+			base = next
+		}
+	}
+	return best
+}
+
+// sessionWith is the composed ruleset the checks run on (kept for callers that need the flat view).
 func (p *Policy) sessionWith(session Ruleset) Ruleset {
 	if len(session) == 0 {
 		return p.rules
@@ -330,3 +605,43 @@ func (p *Policy) sessionWith(session Ruleset) Ruleset {
 	out = append(out, p.rules...)
 	return append(out, session...)
 }
+
+// normalizeUnicodeSpaces is Pi's normalizeUnicodeSpaces: the Unicode space variants become a plain space.
+func normalizeUnicodeSpaces(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r == '\u00a0' || r == '\u202f' || r == '\u205f' || r == '\u3000' || (r >= '\u2000' && r <= '\u200a'):
+			b.WriteByte(' ')
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// resolveNativeToolTarget mirrors Pi's built-in tool path resolution for the parts the port reads: Unicode
+// spaces, one leading @, `~` expansion (not $HOME), a `file://` URL, then resolution against cwd.
+func resolveNativeToolTarget(rawPath, cwd string) string {
+	spaced := normalizeUnicodeSpaces(rawPath)
+	unprefixed := strings.TrimPrefix(spaced, "@")
+	if unprefixed == "~" {
+		unprefixed = homeDir()
+	} else if strings.HasPrefix(unprefixed, "~/") {
+		unprefixed = filepath.Join(homeDir(), unprefixed[2:])
+	}
+	if strings.HasPrefix(unprefixed, "file://") {
+		if u, err := url.Parse(unprefixed); err == nil && (u.Host == "" || u.Host == "localhost") {
+			unprefixed = u.Path
+		}
+	}
+	if strings.HasPrefix(unprefixed, "/") || (runtime.GOOS == "windows" && filepath.IsAbs(unprefixed)) {
+		return filepath.Clean(unprefixed)
+	}
+	if cwd == "" {
+		return filepath.Clean(unprefixed)
+	}
+	return filepath.Join(cwd, unprefixed)
+}
+
+var _ = os.Lstat // keep os import for existence probes in helpers

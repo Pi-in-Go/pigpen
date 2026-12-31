@@ -12,7 +12,7 @@
         "MasuRii and Christopher D. Lasher"
       ],
       "url": "https://github.com/gotgenes/pi-packages/tree/main/packages/pi-permission-system",
-      "revision": "c5bc74712cd2fe808d70246d93d26a092f736676",
+      "revision": "a119b1472401b5b247de34d7421a8834f80a62d7",
       "path": "port/oracle/packages/pi-permission-system",
       "license": "MIT",
       "licenseFile": "port/oracle/packages/pi-permission-system/LICENSE",

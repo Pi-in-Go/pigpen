@@ -38,7 +38,29 @@ type Attempt struct {
 	Poll bool
 	// Text is the whole result text.
 	Text string
+	// TargetPath is the normalised path an edit or write changed.
+	TargetPath string
+	// EditPairHashes are hashed old/new text pairs from an edit, enabling disk-free A -> B -> A detection.
+	EditPairHashes []EditPairHash
+	// CheckPassed is true when the attempt was a passing verification check.
+	CheckPassed bool
 }
+
+// EditPairHash is a hashed old/new pair for an edit operation; raw source text never enters attempts.
+type EditPairHash struct {
+	OldHash string
+	NewHash string
+}
+
+// StuckOscillation is a deterministic trajectory oscillation detected without the judge.
+type StuckOscillation string
+
+// Oscillation kinds.
+const (
+	OscillationRevert StuckOscillation = "revert"
+	OscillationThrash StuckOscillation = "thrash"
+	OscillationCycle  StuckOscillation = "cycle"
+)
 
 func headText(text string, limit int) string { return truncate(text, limit) }
 
@@ -82,8 +104,47 @@ var (
 	reLongNum  = lazyRE(`\d{5,}`)
 	reDate     = lazyRE(`\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?Z?`)
 	readTools  = setOf("read", "grep", "find", "ls")
-	rePoll     = lazyRE(`\b(?:sleep|watch|wait)\b|\bgh\s+(?:run|pr)\s+(?:watch|checks|view|list)\b|\bgit\s+status\b|\btail\s+-[fF]\b|\b(?:ps|pgrep)\b`)
+	editTools  = setOf("edit", "write")
+	shellTools = setOf("bash", "powershell", "ctx_execute", "ctx_batch_execute", "ctx_execute_file")
+	rePoll     = lazyRE(`\b(?:sleep|watch|wait)\b|\bjob\s+(?:wait|show|status)\b|\bgh\s+(?:run|pr)\s+(?:watch|checks|view|list)\b|\bgit\s+status\b|\btail\s+-[fF]\b|\b(?:ps|pgrep)\b`)
+	// Bounded wait/status commands may repeat across timeout slices without being a loop.
+	reBoundedWait = lazyRE(`\bjob\s+(?:wait|show|status)\b|\bgh\s+run\s+watch\b|\bgh\s+pr\s+checks\b[^\n]*--watch\b|\bkubectl\s+wait\b`)
 )
+
+// isBoundedWait reports whether an attempt is a bounded wait/status call exempt from loop detection.
+func isBoundedWait(a Attempt) bool {
+	return shellTools[a.Tool] && reBoundedWait.MatchString(a.Call)
+}
+
+// extractEditPairHashes hashes the old/new pairs of an edit input.
+func extractEditPairHashes(input map[string]any) []EditPairHash {
+	hashPair := func(oldText, newText string) EditPairHash {
+		return EditPairHash{OldHash: sha1Hex(oldText), NewHash: sha1Hex(newText)}
+	}
+	if edits, ok := input["edits"].([]any); ok {
+		var pairs []EditPairHash
+		for _, raw := range edits {
+			item, _ := raw.(map[string]any)
+			if item == nil {
+				continue
+			}
+			oldText, okOld := item["oldText"].(string)
+			newText, okNew := item["newText"].(string)
+			if okOld && okNew {
+				pairs = append(pairs, hashPair(oldText, newText))
+			}
+		}
+		return pairs
+	}
+	for _, keys := range [][2]string{{"oldText", "newText"}, {"old_string", "new_string"}} {
+		oldText, okOld := input[keys[0]].(string)
+		newText, okNew := input[keys[1]].(string)
+		if okOld && okNew {
+			return []EditPairHash{hashPair(oldText, newText)}
+		}
+	}
+	return nil
+}
 
 // normaliseOutput: durations, timestamps, PIDs and addresses change between identical runs; counts and line
 // numbers stay.
@@ -104,6 +165,12 @@ func sha1Hex(parts ...string) string {
 
 // MakeAttempt records one finished tool call.
 func MakeAttempt(tool string, input map[string]any, content []ContentPart, failed bool) Attempt {
+	return MakeAttemptAt(tool, input, content, failed, "")
+}
+
+// MakeAttemptAt records one finished tool call with the project cwd, so an edit's target path is normalised
+// and a passing check is recognised with the same classifier the done-check uses.
+func MakeAttemptAt(tool string, input map[string]any, content []ContentPart, failed bool, cwd string) Attempt {
 	view, hasView := CommandOf(tool, input)
 	readOnlyCommand := hasView && view.Shell && IsReadOnlyCommand(view.Command)
 	var call string
@@ -120,18 +187,35 @@ func MakeAttempt(tool string, input map[string]any, content []ContentPart, faile
 	}
 	text := jsTrim(ResultText(content))
 	raw, _ := json.Marshal(input)
+	checkPassed := !failed && ClassifyToolResultAt(tool, input, false, text, cwd) == OutcomeCheckPass
+	var targetPath string
+	if editTools[tool] {
+		if p, ok := input["path"].(string); ok && p != "" {
+			if cwd != "" {
+				targetPath = projectPath(p, cwd)
+			} else {
+				targetPath = p
+			}
+		}
+	}
+	var pairs []EditPairHash
+	if tool == "edit" {
+		pairs = extractEditPairHashes(input)
+	}
 	return Attempt{
-		Tool:      tool,
-		Key:       sha1Hex(tool, "\x00", string(raw)),
-		OutputKey: sha1Hex(normaliseOutput(text)),
-		Call:      Redact(headText(call, callLimit)),
-		Failed:    failed,
-		Text:      text,
-		Output:    Redact(tailText(text, outputLimit)),
-		// MCP tools, scripts and unknown tools can change state that the next call reads.
-		Changes:  !readTools[tool] && !readOnlyCommand,
-		ReadOnly: tool == "read" || readOnlyCommand,
-		Poll:     hasView && rePoll.MatchString(view.Command),
+		Tool:           tool,
+		Key:            sha1Hex(tool, "\x00", string(raw)),
+		OutputKey:      sha1Hex(normaliseOutput(text)),
+		Call:           Redact(headText(call, callLimit)),
+		Failed:         failed,
+		Text:           text,
+		Output:         Redact(tailText(text, outputLimit)),
+		Changes:        !readTools[tool] && !readOnlyCommand,
+		ReadOnly:       tool == "read" || readOnlyCommand,
+		Poll:           hasView && rePoll.MatchString(view.Command),
+		TargetPath:     targetPath,
+		EditPairHashes: pairs,
+		CheckPassed:    checkPassed,
 	}
 }
 
@@ -142,6 +226,38 @@ type QuickRepeat struct {
 	CallsAgo int
 }
 
+// Bounds on session-wide oscillation tracking maps so long runs stay O(1) memory.
+const (
+	maxTrackedPaths = 256
+	maxStateHistory = 64
+	maxFailureSigs  = 256
+)
+
+type fileStateHistory struct {
+	hashes         []string
+	current        string
+	virtualHistory []string
+	virtualCurrent string
+	transitions    []EditPairHash
+}
+
+type fileEditStreak struct {
+	count    int
+	nudgedAt int
+}
+
+type failureSignature struct {
+	count    int
+	call     string
+	nudgedAt int
+}
+
+type revertInfo struct {
+	path      string
+	stateHash string
+	tool      string
+}
+
 // AttemptWindow is the rolling memory of tool results for the current prompt.
 type AttemptWindow struct {
 	Attempts []Attempt
@@ -150,15 +266,33 @@ type AttemptWindow struct {
 	judged        bool
 	sinceJudgment int
 	quickRepeated map[string]bool
+	// Per-file edit histories for A -> B -> A revert detection.
+	fileStates map[string]*fileStateHistory
+	// revert keys already nudged; latestRevert is set only when the latest Push reverted a file.
+	revertedNudged map[string]bool
+	latestRevert   *revertInfo
+	// Consecutive unverified edits per path since start or last passing check.
+	fileEditStreaks map[string]*fileEditStreak
+	// Session-wide failure signature counts that outlive the sliding window.
+	failureSignatures map[string]*failureSignature
+	failureOrder      []string
 }
 
 // NewAttemptWindow keeps the last limit attempts.
 func NewAttemptWindow(limit int) *AttemptWindow {
-	return &AttemptWindow{limit: limit, quickRepeated: map[string]bool{}}
+	return &AttemptWindow{
+		limit:             limit,
+		quickRepeated:     map[string]bool{},
+		fileStates:        map[string]*fileStateHistory{},
+		revertedNudged:    map[string]bool{},
+		fileEditStreaks:   map[string]*fileEditStreak{},
+		failureSignatures: map[string]*failureSignature{},
+	}
 }
 
 // Push remembers one attempt.
 func (w *AttemptWindow) Push(a Attempt) {
+	w.latestRevert = nil
 	w.Attempts = append(w.Attempts, a)
 	if len(w.Attempts) > w.limit {
 		w.Attempts = append([]Attempt(nil), w.Attempts[len(w.Attempts)-w.limit:]...)
@@ -166,6 +300,146 @@ func (w *AttemptWindow) Push(a Attempt) {
 	if w.judged {
 		w.sinceJudgment++
 	}
+	if a.CheckPassed || (!a.Failed && shellTools[a.Tool] && ClassifyToolResult(a.Tool, map[string]any{"command": a.Call}, false, a.Text) == OutcomeCheckPass) {
+		w.fileEditStreaks = map[string]*fileEditStreak{}
+	}
+	if a.Failed && !isBoundedWait(a) {
+		sig := a.Tool + "\x00" + a.Key + "\x00" + a.OutputKey
+		if existing, ok := w.failureSignatures[sig]; ok {
+			existing.count++
+			existing.call = a.Call
+			// move to the newest end
+			for i, k := range w.failureOrder {
+				if k == sig {
+					w.failureOrder = append(w.failureOrder[:i], w.failureOrder[i+1:]...)
+					break
+				}
+			}
+			w.failureOrder = append(w.failureOrder, sig)
+		} else {
+			if len(w.failureSignatures) >= maxFailureSigs {
+				if len(w.failureOrder) > 0 {
+					oldest := w.failureOrder[0]
+					w.failureOrder = w.failureOrder[1:]
+					delete(w.failureSignatures, oldest)
+				}
+			}
+			w.failureSignatures[sig] = &failureSignature{count: 1, call: a.Call}
+			w.failureOrder = append(w.failureOrder, sig)
+		}
+	}
+	if !a.Failed && editTools[a.Tool] && a.TargetPath != "" {
+		w.recordFileEdit(a.TargetPath, a)
+	}
+}
+
+func (w *AttemptWindow) recordFileEdit(targetPath string, a Attempt) {
+	streak := w.fileEditStreaks[targetPath]
+	if streak == nil {
+		if len(w.fileEditStreaks) >= maxTrackedPaths {
+			for k := range w.fileEditStreaks {
+				delete(w.fileEditStreaks, k)
+				break
+			}
+		}
+		streak = &fileEditStreak{}
+		w.fileEditStreaks[targetPath] = streak
+	}
+	streak.count++
+
+	state := w.fileStates[targetPath]
+	if state == nil {
+		if len(w.fileStates) >= maxTrackedPaths {
+			for k := range w.fileStates {
+				delete(w.fileStates, k)
+				break
+			}
+		}
+		state = &fileStateHistory{}
+		w.fileStates[targetPath] = state
+	}
+	for _, pair := range a.EditPairHashes {
+		if pair.OldHash == pair.NewHash {
+			continue
+		}
+		inverted := false
+		for _, prev := range state.transitions {
+			if prev.OldHash == pair.NewHash && prev.NewHash == pair.OldHash {
+				inverted = true
+				break
+			}
+		}
+		revisited := state.virtualCurrent != "" && state.virtualCurrent != pair.NewHash && containsString(state.virtualHistory, pair.NewHash)
+		if inverted || revisited {
+			w.latestRevert = &revertInfo{path: targetPath, stateHash: pair.NewHash, tool: a.Tool}
+		}
+		state.virtualHistory = append(state.virtualHistory, pair.OldHash, pair.NewHash)
+		state.virtualHistory = dedupeStrings(state.virtualHistory)
+		if len(state.virtualHistory) > maxStateHistory {
+			state.virtualHistory = state.virtualHistory[len(state.virtualHistory)-maxStateHistory:]
+		}
+		state.virtualCurrent = pair.NewHash
+		state.transitions = append(state.transitions, pair)
+		if len(state.transitions) > maxStateHistory {
+			state.transitions = state.transitions[len(state.transitions)-maxStateHistory:]
+		}
+	}
+}
+
+func dedupeStrings(in []string) []string {
+	seen := map[string]bool{}
+	out := in[:0]
+	for _, s := range in {
+		if !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// pendingOscillation peeks for a deterministic trajectory oscillation triggered by the latest attempt.
+func (w *AttemptWindow) pendingOscillation(c StuckConfig) (kind StuckOscillation, reason string, commit func()) {
+	latest := w.latest()
+	if latest == nil || isBoundedWait(*latest) {
+		return "", "", nil
+	}
+	if c.EditRevert && w.latestRevert != nil {
+		revert := w.latestRevert
+		key := revert.path + "\x00" + revert.stateHash
+		if !w.revertedNudged[key] {
+			return OscillationRevert,
+				"`" + revert.tool + "` on " + Redact(revert.path) + " reverted the file to an earlier state from this run (A → B → A oscillation)",
+				func() {
+					if len(w.revertedNudged) >= maxTrackedPaths {
+						for k := range w.revertedNudged {
+							delete(w.revertedNudged, k)
+							break
+						}
+					}
+					w.revertedNudged[key] = true
+				}
+		}
+	}
+	if c.FileThrashThreshold > 0 && !latest.Failed && editTools[latest.Tool] && latest.TargetPath != "" {
+		if streak := w.fileEditStreaks[latest.TargetPath]; streak != nil &&
+			streak.count >= c.FileThrashThreshold && streak.count-streak.nudgedAt >= c.FileThrashThreshold {
+			path := latest.TargetPath
+			count := streak.count
+			return OscillationThrash, itoaInt(count) + " edits to " + Redact(path) + " without a passing check",
+				func() { streak.nudgedAt = count }
+		}
+	}
+	if c.LongCycleThreshold > 0 && latest.Failed && w.ExactRepeats() < c.MinFailures {
+		sig := latest.Tool + "\x00" + latest.Key + "\x00" + latest.OutputKey
+		if entry := w.failureSignatures[sig]; entry != nil &&
+			entry.count >= c.LongCycleThreshold && entry.count-entry.nudgedAt >= c.LongCycleThreshold {
+			count := entry.count
+			return OscillationCycle, "the same failure recurred " + itoaInt(count) + " times across this run",
+				func() { entry.nudgedAt = count }
+		}
+	}
+	return "", "", nil
 }
 
 // Reset forgets everything: a new user prompt.
@@ -174,6 +448,12 @@ func (w *AttemptWindow) Reset() {
 	w.judged = false
 	w.sinceJudgment = 0
 	w.quickRepeated = map[string]bool{}
+	w.fileStates = map[string]*fileStateHistory{}
+	w.revertedNudged = map[string]bool{}
+	w.latestRevert = nil
+	w.fileEditStreaks = map[string]*fileEditStreak{}
+	w.failureSignatures = map[string]*failureSignature{}
+	w.failureOrder = nil
 }
 
 // MarkJudged starts the cool-down.
@@ -196,37 +476,43 @@ func (w *AttemptWindow) count(pred func(Attempt) bool) int {
 	return n
 }
 
-// Failures is the number of failed attempts.
-func (w *AttemptWindow) Failures() int { return w.count(func(a Attempt) bool { return a.Failed }) }
+// Failures is the number of failed attempts (bounded waits excluded).
+func (w *AttemptWindow) Failures() int {
+	return w.count(func(a Attempt) bool { return a.Failed && !isBoundedWait(a) })
+}
 
 // ExactRepeats counts failed attempts that repeat the latest attempt's exact call with the same output. A
 // changed error is progress, not a repeat.
 func (w *AttemptWindow) ExactRepeats() int {
 	l := w.latest()
-	if l == nil || !l.Failed {
+	if l == nil || !l.Failed || isBoundedWait(*l) {
 		return 0
 	}
-	return w.count(func(a Attempt) bool { return a.Failed && a.Key == l.Key && a.OutputKey == l.OutputKey })
+	return w.count(func(a Attempt) bool {
+		return a.Failed && !isBoundedWait(a) && a.Key == l.Key && a.OutputKey == l.OutputKey
+	})
 }
 
 // SuccessRepeats counts successful attempts that repeat the latest call with the same normalised output: the
 // model is re-running instead of reading.
 func (w *AttemptWindow) SuccessRepeats() int {
 	l := w.latest()
-	if l == nil || l.Failed {
+	if l == nil || l.Failed || isBoundedWait(*l) {
 		return 0
 	}
-	return w.count(func(a Attempt) bool { return !a.Failed && a.Key == l.Key && a.OutputKey == l.OutputKey })
+	return w.count(func(a Attempt) bool {
+		return !a.Failed && !isBoundedWait(a) && a.Key == l.Key && a.OutputKey == l.OutputKey
+	})
 }
 
 // ChurnCount counts attempts (whatever their outcome) that target the same call key. When it is high the output
 // changes each time, but the model is not making progress.
 func (w *AttemptWindow) ChurnCount() int {
 	l := w.latest()
-	if l == nil {
+	if l == nil || isBoundedWait(*l) {
 		return 0
 	}
-	return w.count(func(a Attempt) bool { return a.Key == l.Key })
+	return w.count(func(a Attempt) bool { return !isBoundedWait(a) && a.Key == l.Key })
 }
 
 // QuickRepeat: the latest call repeats the previous call with the same key, nothing that can change state ran
@@ -266,9 +552,13 @@ func (w *AttemptWindow) cooled(c StuckConfig) bool { return !w.judged || w.since
 // churning on the same target, and the cool-down has passed.
 func (w *AttemptWindow) ShouldJudge(c StuckConfig) bool {
 	l := w.latest()
-	switch {
-	case l == nil:
+	if l == nil || isBoundedWait(*l) {
 		return false
+	}
+	if kind, _, _ := w.pendingOscillation(c); kind != "" {
+		return true
+	}
+	switch {
 	case l.Failed:
 		return w.Failures() >= c.MinFailures && w.cooled(c)
 	case w.SuccessRepeats() >= c.MinFailures:
@@ -298,10 +588,12 @@ type StuckVerdict struct {
 	// SuccessRepeat: the repeat that fired was a successful call printing the same output.
 	SuccessRepeat bool
 	// Churn: the repeat was repeated calls to one target with changing output.
-	Churn     bool
-	Judgment  *StuckJudgment
-	Error     string
-	ErrorCode string
+	Churn bool
+	// Oscillation: a deterministic trajectory oscillation (revert, thrash or cycle) detected without the judge.
+	Oscillation StuckOscillation
+	Judgment    *StuckJudgment
+	Error       string
+	ErrorCode   string
 }
 
 // BuildStuckRequest is the one request state for the stuck guard.
@@ -333,8 +625,15 @@ type StuckOptions struct {
 // EvaluateStuck decides exact repeats in code; otherwise one judge request judges the sequence.
 func EvaluateStuck(ctx context.Context, w *AttemptWindow, task string, opts StuckOptions) StuckVerdict {
 	failures := w.Failures()
+	if l := w.latest(); l != nil && isBoundedWait(*l) {
+		return StuckVerdict{Source: "repeat", Failures: failures}
+	}
 	if repeats := w.ExactRepeats(); repeats >= opts.Config.MinFailures {
 		return StuckVerdict{Stuck: true, Source: "repeat", Failures: failures, Reasons: []string{"the same call failed " + strconv.Itoa(repeats) + " times with the same output"}}
+	}
+	if kind, reason, commit := w.pendingOscillation(opts.Config); kind != "" {
+		commit()
+		return StuckVerdict{Stuck: true, Source: "repeat", Failures: failures, Reasons: []string{reason}, Oscillation: kind}
 	}
 	if n := w.SuccessRepeats(); n >= opts.Config.MinFailures {
 		return StuckVerdict{Stuck: true, Source: "repeat", Failures: failures, Reasons: []string{"the same call succeeded " + strconv.Itoa(n) + " times with the same output"}, SuccessRepeat: true}
@@ -342,7 +641,7 @@ func EvaluateStuck(ctx context.Context, w *AttemptWindow, task string, opts Stuc
 	if n := w.ChurnCount(); n >= opts.Config.ChurnThreshold {
 		return StuckVerdict{Stuck: true, Source: "repeat", Failures: failures, Reasons: []string{"the same target was called " + strconv.Itoa(n) + " times with changing output"}, Churn: true}
 	}
-	if opts.Judge == nil {
+	if opts.Judge == nil || failures < opts.Config.MinFailures {
 		return StuckVerdict{Source: "repeat", Failures: failures}
 	}
 	w.MarkJudged()
@@ -365,6 +664,12 @@ func EvaluateStuck(ctx context.Context, w *AttemptWindow, task string, opts Stuc
 func StuckNudge(v StuckVerdict) string {
 	reasons := strings.Join(v.Reasons, "; ")
 	switch {
+	case v.Oscillation == OscillationRevert:
+		return "pi-warden: " + reasons + ". Stop toggling between two edits. Inspect why both states failed and form a new hypothesis before editing this file again."
+	case v.Oscillation == OscillationThrash:
+		return "pi-warden: " + reasons + ". Stop making unverified edits to this file. Run a test/build check or read the whole function carefully before editing again."
+	case v.Oscillation == OscillationCycle:
+		return "pi-warden: " + reasons + ". The same failure keeps returning across a long loop. Stop retrying, change your hypothesis, and inspect the root cause before running it again."
 	case v.SuccessRepeat:
 		return "pi-warden: " + reasons + ". Stop re-running it: the answer is already in the last output. Act on that result, move to the next step, or tell the user why the same call has to run again."
 	case v.Churn:

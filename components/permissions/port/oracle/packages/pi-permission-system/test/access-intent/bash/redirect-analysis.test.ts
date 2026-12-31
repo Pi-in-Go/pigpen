@@ -93,8 +93,9 @@ function allDestinationEffects(
  *
  * Transcribed from `redirect-analysis.ts`'s private set, because neither
  * production caller ever hands one of these to `redirectEffectForDestination`
- * — both filter to {@link ARG_NODE_TYPES} first — so only a direct call reaches
- * the branch that answers for them.
+ * — the token collector keeps only what `WordReader.isReadableArgument` accepts,
+ * and `redirectMayWriteFile` skips a descriptor itself — so only a direct call
+ * reaches the branch that answers for them.
  */
 const DESCRIPTOR_NODE_TYPES: ReadonlySet<string> = new Set([
   "file_descriptor",
@@ -277,6 +278,35 @@ describe("redirectMayWriteFile", () => {
       ["cat <> rw.txt", "a read-write open the grammar could not parse"],
       ["cat <> ~/rw.txt", "a read-write open whose halves the parse split"],
       ["cat <>&1", "a read-write open naming no argument-shaped destination"],
+    ])("answers true for %s (%s)", async (command) => {
+      await expect(mayWrite(command)).resolves.toBe(true);
+    });
+  });
+
+  describe("a redirect to the discard device", () => {
+    // A write to `/dev/null` touches no file, so it is not the real output
+    // redirect ADR 0013 §11 withholds the floor exemption for.
+    it.each([
+      "pnpm x 2>/dev/null",
+      "cat a > /dev/null",
+      "cat a >> /dev/null",
+      "cat a >| /dev/null",
+      "cat a &> /dev/null",
+      "cat a &>> /dev/null",
+      "cat a >& /dev/null",
+    ])("answers false for %s", async (command) => {
+      await expect(mayWrite(command)).resolves.toBe(false);
+    });
+
+    it.each([
+      ['cat a 2>"/dev/null"', "a double-quoted spelling"],
+      ["cat a 2>'/dev/null'", "a single-quoted spelling"],
+      ["cat a 2>$NULL", "a computed destination"],
+      ["cat a 2>/dev/stdout", "a stream device, which reopens its file"],
+      ["cat a > /dev/stdin", "a stream device, which reopens its file"],
+      ["cat a > /dev/null.bak", "a file named after the device"],
+      ["cat a > /dev/null/x", "a path beneath the device"],
+      ["cat <> /dev/null", "a read-write open the grammar could not parse"],
     ])("answers true for %s (%s)", async (command) => {
       await expect(mayWrite(command)).resolves.toBe(true);
     });

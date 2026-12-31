@@ -518,6 +518,17 @@ func normalizeGoalScheduler(v any) any {
 	} else if s.has("decision") {
 		return invalidScheduler()
 	}
+	if s.has("idle") {
+		idle := s.obj("idle")
+		if idle == nil {
+			return invalidScheduler()
+		}
+		runs, runsOK := idle.num("runs")
+		nextAt, nextOK := idle.num("nextAt")
+		if !runsOK || !isNonNegInt(idle.vals["runs"]) || runs < 1 || runs > 6 || !nextOK || !isNonNegInt(idle.vals["nextAt"]) || nextAt > 8640000000000000 {
+			return invalidScheduler()
+		}
+	}
 	if w := s.obj("wait"); s.has("wait") && w != nil {
 		dl, dlOK := w.num("deadline")
 		if !isText(w.vals["id"]) || !isText(w.vals["token"]) || !isText(w.vals["reason"]) || !dlOK || !isSafeInteger(dl) || dl < 0 || dl > 8640000000000000 {

@@ -12,7 +12,7 @@
         "Ryan Gapac"
       ],
       "url": "https://github.com/DevMortimer/pi-warden",
-      "revision": "a12b2703b2c7ac32401fe13f4ce037d673a5f113",
+      "revision": "79f863a8f768ff01b5819cdd254b1c42042c9924",
       "path": "port/oracle",
       "license": "MIT",
       "licenseFile": "port/oracle/LICENSE",
@@ -24,7 +24,7 @@
         "Ryan Gapac"
       ],
       "url": "https://github.com/DevMortimer/pi-typesafe",
-      "revision": "ed439f834665ad6fc652787f5ba7c23852566d49",
+      "revision": "8c5c8e6aa81da366cf16a1cf07f74e4503aa02e4",
       "license": "MIT",
       "attributionFile": "CREDITS.md",
       "path": "port/oracle-pi-typesafe",

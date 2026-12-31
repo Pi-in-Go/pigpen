@@ -182,15 +182,24 @@ func (s *state) skillInput(ctx sdk.Context, data map[string]any) (any, error) {
 	s.mu.Lock()
 	agent := s.agentName
 	s.mu.Unlock()
-	rule := Evaluate("skill", skill, s.current().rules, PosixPathFlavor, "")
+	rule := Evaluate("skill", skill, s.reload().rules, PosixPathFlavor, "")
 	switch rule.Action {
 	case "allow":
 		return nil, nil
 	case "deny":
 		ctx.Notify(formatSkillDenyNotice(skill, agent), "warning")
 	default:
+		s.mu.Lock()
+		autoApprove := s.approval != nil && s.approval.coversOwn()
+		s.mu.Unlock()
+		if autoApprove {
+			return nil, nil
+		}
 		a := skillAsk(skill, "")
-		if d := promptAsk(ctx, a, false); !d.approved {
+		if d := promptAsk(ctx, a, false, s.current().promptTimeoutMs); !d.approved {
+			if d.unanswered {
+				ctx.Notify(askUnanswered(a, d.timeoutMs), "warning")
+			}
 			return handled, nil
 		}
 		return nil, nil // approved: the input continues, as an allow does
@@ -202,9 +211,9 @@ func (s *state) skillInput(ctx sdk.Context, data map[string]any) (any, error) {
 // logging and infrastructure-read settings of the original.
 func unportedOptions(root *jsObject) []string {
 	var out []string
-	for _, k := range []string{"debugLog", "permissionReviewLog", "doublePressToConfirm", "permissionDialogKeys", "promptNotifications",
-		"forwardingTimeoutMs", "promptMaxRows", "promptFieldMaxWidth", "reviewLogFieldMaxWidth", "piInfrastructureReadPaths",
-		"authorizerChain"} {
+	for _, k := range []string{"debugLog", "permissionReviewLog", "doublePressToConfirm", "projectSaveSummary", "permissionDialogKeys",
+		"promptNotifications", "forwardingTimeoutMs", "promptMaxRows", "promptFieldMaxWidth", "reviewLogFieldMaxWidth",
+		"piInfrastructureReadPaths", "authorizerChain", "commandEffects"} {
 		v, ok := root.vals[k]
 		if !ok {
 			continue

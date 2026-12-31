@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 import { findEvidence } from "#src/presentation/prompt-payload";
 import {
   buildToolAskPayload,
+  narrowBashAskPayload,
   type ToolAskFacts,
 } from "#src/presentation/tool-ask-payload";
 import type { ToolInputFormatterLookup } from "#src/tool-input/tool-input-formatter-registry";
@@ -68,8 +69,20 @@ describe("buildToolAskPayload", () => {
         value: "rm -rf foo",
         matchedPattern: "rm *",
         commandContext: "command_substitution",
+        matchedSpelling: null,
         executedUnit: null,
+        decidingPath: null,
       });
+    });
+
+    test("carries a long command whole, so a render that shortens it still has the rest to show", () => {
+      const command = `echo ${"a".repeat(5000)} && rm -rf /tmp/x`;
+      const payload = buildPayload({
+        check: toolResult("bash", { command }),
+        surface: "bash",
+      });
+
+      expect(payload.request.value).toBe(command);
     });
 
     test("carries the command unmasked, because the approver must see what runs", () => {
@@ -96,6 +109,19 @@ describe("buildToolAskPayload", () => {
       });
 
       expect(payload.request.executedUnit).toBe("grep foo");
+    });
+
+    test("carries the spelling the rule matched, when not the command as typed", () => {
+      const payload = buildPayload({
+        check: toolResult("bash", {
+          command: "rm a/x",
+          matchedPattern: "rm /tmp/a/*",
+          matchedSpelling: "rm /tmp/a/x",
+        }),
+        surface: "bash",
+      });
+
+      expect(payload.request.matchedSpelling).toBe("rm /tmp/a/x");
     });
 
     test("names the invoked tool when a shell alias re-exposes bash (#574)", () => {
@@ -128,6 +154,56 @@ describe("buildToolAskPayload", () => {
       expect(buildPayload({ check: toolResult("read") }).annotations).toEqual(
         [],
       );
+    });
+  });
+
+  describe("a bash chain's other asking units", () => {
+    test("names every asking unit beyond the value", () => {
+      const payload = buildPayload({
+        check: toolResult("bash", {
+          command: "cd sub",
+          askingUnits: [{ command: "cd sub" }, { command: "npm test" }],
+        }),
+        surface: "bash",
+      });
+
+      expect(payload.request.otherAskingUnits).toEqual(["npm test"]);
+    });
+
+    test("removes only the first unit the value names, so a repeated unit stays listed", () => {
+      const payload = buildPayload({
+        check: toolResult("bash", {
+          command: "echo a",
+          askingUnits: [{ command: "echo a" }, { command: "echo a" }],
+        }),
+        surface: "bash",
+      });
+
+      expect(payload.request.otherAskingUnits).toEqual(["echo a"]);
+    });
+
+    test("leaves the fact out when the value is the only asking unit", () => {
+      const payload = buildPayload({
+        check: toolResult("bash", {
+          command: "rm -rf foo",
+          matchedPattern: "rm *",
+          askingUnits: [{ command: "rm -rf foo" }],
+        }),
+        surface: "bash",
+      });
+
+      expect(payload.request).toStrictEqual({
+        requester: { agentName: null, forwarded: false, sessionId: null },
+        surface: "bash",
+        toolName: "bash",
+        invokedToolName: null,
+        value: "rm -rf foo",
+        matchedPattern: "rm *",
+        matchedSpelling: null,
+        commandContext: null,
+        executedUnit: null,
+        decidingPath: null,
+      });
     });
   });
 
@@ -314,6 +390,113 @@ describe("buildToolAskPayload", () => {
         buildPayload({ check: toolResult("task"), input: { path: "/src" } })
           .evidence,
       ).toEqual([]);
+    });
+  });
+});
+
+describe("narrowBashAskPayload", () => {
+  /** A three-unit chain whose winner is a wrapper run in a substitution. */
+  function chainPayload() {
+    return buildPayload({
+      check: toolResult("bash", {
+        command: "sudo rm x",
+        matchedPattern: "<indirection-bash-wrapper>",
+        matchedSpelling: "sudo rm /abs/x",
+        executedUnit: "rm x",
+        commandContext: "command_substitution",
+        askingUnits: [
+          {
+            command: "sudo rm x",
+            matchedPattern: "<indirection-bash-wrapper>",
+          },
+          { command: "git commit -m y", matchedPattern: "git commit *" },
+          { command: "npm test", matchedPattern: "*" },
+        ],
+      }),
+      surface: "bash",
+      input: { command: "echo $(sudo rm x) && git commit -m y && npm test" },
+    });
+  }
+
+  describe("when the value is still the first asking unit", () => {
+    test("keeps every fact of the value and lists only the units left", () => {
+      const payload = chainPayload();
+
+      const narrowed = narrowBashAskPayload(payload, [
+        { command: "sudo rm x", matchedPattern: "<indirection-bash-wrapper>" },
+        { command: "npm test", matchedPattern: "*" },
+      ]);
+
+      expect(narrowed).toStrictEqual({
+        ...payload,
+        request: { ...payload.request, otherAskingUnits: ["npm test"] },
+      });
+    });
+  });
+
+  describe("when the value's unit is no longer asking", () => {
+    test("names the next unit with its own rule and drops the value's other facts", () => {
+      const payload = chainPayload();
+
+      const narrowed = narrowBashAskPayload(payload, [
+        { command: "git commit -m y", matchedPattern: "git commit *" },
+        { command: "npm test", matchedPattern: "*" },
+      ]);
+
+      expect(narrowed).toStrictEqual({
+        ...payload,
+        request: {
+          ...payload.request,
+          value: "git commit -m y",
+          matchedPattern: "git commit *",
+          matchedSpelling: null,
+          executedUnit: null,
+          commandContext: null,
+          otherAskingUnits: ["npm test"],
+        },
+      });
+    });
+
+    test("leaves the other-units fact out when one unit is left", () => {
+      const payload = chainPayload();
+
+      const narrowed = narrowBashAskPayload(payload, [
+        { command: "npm test", matchedPattern: "*" },
+      ]);
+
+      const { otherAskingUnits: _dropped, ...request } = payload.request;
+      expect(narrowed).toStrictEqual({
+        ...payload,
+        request: {
+          ...request,
+          value: "npm test",
+          matchedPattern: "*",
+          matchedSpelling: null,
+          executedUnit: null,
+          commandContext: null,
+        },
+      });
+    });
+
+    test("names no rule for a unit that carries none", () => {
+      const narrowed = narrowBashAskPayload(chainPayload(), [
+        { command: "npm test" },
+      ]);
+
+      expect(narrowed.request.matchedPattern).toBeNull();
+    });
+
+    test("keeps the full-command evidence, so the units left stay highlighted in it", () => {
+      const payload = chainPayload();
+
+      const narrowed = narrowBashAskPayload(payload, [
+        { command: "npm test", matchedPattern: "*" },
+      ]);
+
+      expect(narrowed.evidence).toStrictEqual(payload.evidence);
+      expect(findEvidence(narrowed, "full command")?.text).toBe(
+        "echo $(sudo rm x) && git commit -m y && npm test",
+      );
     });
   });
 });

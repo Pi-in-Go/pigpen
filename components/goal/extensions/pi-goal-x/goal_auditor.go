@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 type auditorProgress struct {
@@ -33,6 +34,8 @@ type goalAuditorResult struct {
 	model         string
 	thinkingLevel string
 	err           string
+	// tokens is uncached input and output tokens the audit spent.
+	tokens float64
 }
 
 // auditorModel is the pi-ai Model the auditor passes through; only provider/id/name are read.
@@ -60,6 +63,8 @@ type auditorContentPart struct {
 type auditorMessage struct {
 	role    string
 	content []auditorContentPart
+	// tokens is the assistant turn's input+output tokens, counted the same way as the goal's own usage.
+	tokens float64
 }
 
 // auditorSessionEvent is the subset of AgentSessionEvent the auditor reads.
@@ -437,9 +442,10 @@ func runGoalCompletionAuditor(args runGoalCompletionAuditorArgs) goalAuditorResu
 	thinkingLevel := config.thinkingLevel
 	var outputParts []string
 	var outputTail []string
+	tokens := 0.0
 	joined := func() string { return jsTrim(strings.Join(outputParts, "\n\n")) }
 	result := func(r goalAuditorResult) goalAuditorResult {
-		r.model, r.thinkingLevel = auditorModelLabelOf(model), thinkingLevel
+		r.model, r.thinkingLevel, r.tokens = auditorModelLabelOf(model), thinkingLevel, tokens
 		return r
 	}
 	if resolveErr != "" {
@@ -490,6 +496,27 @@ func runGoalCompletionAuditor(args runGoalCompletionAuditorArgs) goalAuditorResu
 	if err != nil {
 		return fail(err)
 	}
+	var limitHit string
+	toolCalls := 0
+	stopForLimit := func(why string) {
+		if limitHit == "" {
+			limitHit = why
+			session.abort()
+		}
+	}
+	var limitTimer *time.Timer
+	if config.auditorTimeoutMinutes > 0 {
+		minutes := config.auditorTimeoutMinutes
+		limitTimer = time.AfterFunc(time.Duration(minutes*60000)*time.Millisecond, func() {
+			word := "minutes"
+			if minutes == 1 {
+				word = "minute"
+			}
+			stopForLimit("ran longer than " + jsNumber(minutes) + " " + word)
+		})
+		defer limitTimer.Stop()
+	}
+	maxAuditTools := config.auditorMaxToolCalls
 	unsubscribe := session.subscribe(func(event auditorSessionEvent) {
 		switch event.typ {
 		case "agent_start":
@@ -497,6 +524,12 @@ func runGoalCompletionAuditor(args runGoalCompletionAuditorArgs) goalAuditorResu
 			progress.label, progress.percentage, progress.phase = "Starting audit...", pct(0), "running"
 			emit()
 		case "tool_execution_start":
+			if maxAuditTools > 0 {
+				toolCalls++
+				if float64(toolCalls) > maxAuditTools {
+					stopForLimit("used more than " + jsNumber(maxAuditTools) + " tool calls")
+				}
+			}
 			progress.currentTool = event.toolName
 			progress.currentToolArgs = auditorArgsText(event.args)
 			started := float64(clockMs())
@@ -536,6 +569,7 @@ func runGoalCompletionAuditor(args runGoalCompletionAuditorArgs) goalAuditorResu
 			if event.message == nil || event.message.role != "assistant" {
 				return
 			}
+			tokens += event.message.tokens
 			for _, text := range auditorTextParts(event.message) {
 				outputParts = append(outputParts, text)
 				outputTail = append(append([]string(nil), outputTail...), recentNonEmptyLines(text, 8)...)
@@ -584,6 +618,9 @@ func runGoalCompletionAuditor(args runGoalCompletionAuditorArgs) goalAuditorResu
 	// session.abort() does not throw: the loop returns normally with whatever was captured, so check the signal.
 	if args.aborted() {
 		return result(goalAuditorResult{disapproved: true, output: joined(), err: "Auditor aborted."})
+	}
+	if limitHit != "" {
+		return result(goalAuditorResult{disapproved: true, output: joined(), err: "Audit stopped: the auditor " + limitHit + " without a verdict. Request completion again to retry."})
 	}
 	output := joined()
 	d := parseAuditorDecision(output)

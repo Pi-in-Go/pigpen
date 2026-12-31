@@ -12,8 +12,29 @@ import (
 // DefaultMaxInputBytes is the default UTF-8 JSON byte budget for one evaluation request; the tool and the client share it.
 const DefaultMaxInputBytes = 65_536
 
+// LocalMaxInputBytes is the default UTF-8 JSON byte budget for local 128K-context evaluations (2 MiB).
+const LocalMaxInputBytes = 2_097_152
+
 // DefaultMaxQuestions is the number of questions one request may ask. More than this needs ChunkRequest, which splits and fans out.
 const DefaultMaxQuestions = 32
+
+// BackendLimits is what one request may ask on a backend. A backend can only narrow the schema's own bounds, never widen them.
+type BackendLimits struct {
+	// MaxQuestions is the questions in one request.
+	MaxQuestions int
+	// MinChoiceOptions is the options in one Choice question, at least.
+	MinChoiceOptions int
+	// MaxChoiceOptions is the options in one Choice question, at most.
+	MaxChoiceOptions int
+	// MaxScoreLevels is the levels in one Score rubric, at most.
+	MaxScoreLevels int
+}
+
+// DefaultBackendLimits is the schema's own bounds: the limits of a backend that declares none.
+var DefaultBackendLimits = BackendLimits{MaxQuestions: DefaultMaxQuestions, MinChoiceOptions: 1, MaxChoiceOptions: 64, MaxScoreLevels: 32}
+
+// AdmissionStages declares the canonical request admission stages, in strict precedence order.
+var AdmissionStages = []string{"normalize", "json_safe", "supported_shape", "schema", "backend_limits", "byte_budget"}
 
 // Request is an admitted evaluation request: state, questions in order, and an optional model id.
 type Request struct {
@@ -27,6 +48,8 @@ type Request struct {
 type PrepareOptions struct {
 	// MaxInputBytes is the UTF-8 JSON bytes of the serialized request. Default: DefaultMaxInputBytes.
 	MaxInputBytes int
+	// Limits is the backend's limits, checked after the schema. Nil uses DefaultBackendLimits, which the schema already enforces.
+	Limits *BackendLimits
 }
 
 var usageText = fmt.Sprintf(`Expected { state, questions: { <id>: { type: "choice", instructions, criteria: { label: description|null } } | { type: "score", instructions, criteria: [level0, level1, ...] } | { type: "noul", instructions } } }; 1–%d questions, Choice 1–64 options, Score 2–32 levels.`, DefaultMaxQuestions)
@@ -317,11 +340,47 @@ func validateQuestions(is *issues, qv any) {
 	}
 }
 
+// supportedQuestionTypes are the question types this package sends. The SDK also offers box, which locates a
+// subject in the request's image.
+var supportedQuestionTypes = map[string]bool{"noul": true, "choice": true, "score": true}
+
+// refuseUnsupported names the two refusals the schema can otherwise only report as a union mismatch: a box
+// question, and a null state.
+func refuseUnsupported(value any) error {
+	request, ok := value.(*Object)
+	if !ok {
+		return nil
+	}
+	if state, hasState := request.Get("state"); hasState && state == nil {
+		return newError(CodeValidation, "state must not be null: send what to judge as text, an object, or an array. "+usageText)
+	}
+	questions, ok := request.vals["questions"].(*Object)
+	if !ok {
+		return nil
+	}
+	for _, id := range questions.keys {
+		question, ok := questions.vals[id].(*Object)
+		if !ok {
+			continue
+		}
+		kind, _ := question.vals["type"].(string)
+		if kind == "" || supportedQuestionTypes[kind] {
+			continue
+		}
+		raw, _ := EncodeJSON(truncateUTF16(kind, 40))
+		return errorf(CodeValidation, "Invalid evaluation request at questions.%s.type: %s is not a question type this package sends. %s", truncateUTF16(id, 100), raw, usageText)
+	}
+	return nil
+}
+
 // ParseEvaluationRequest validates without including submitted content in validation errors. Prefer
 // PrepareEvaluationRequest, which also accepts near-misses and enforces the byte budget.
 func ParseEvaluationRequest(value any) (*Request, error) {
 	tree, err := asTree(value)
 	if err != nil {
+		return nil, err
+	}
+	if err := refuseUnsupported(tree); err != nil {
 		return nil, err
 	}
 	if problems := validateRequest(tree); len(problems) > 0 {
@@ -424,9 +483,46 @@ func AssertWithinByteLimit(text []byte, maxInputBytes int) error {
 	return nil
 }
 
+// assertWithinBackendLimits counts only, never the submitted values: a request the schema accepts but the
+// backend would refuse.
+func assertWithinBackendLimits(req *Request, limits BackendLimits) error {
+	refuse := func(detail string) error {
+		return newError(CodeValidation, "Evaluation exceeds the backend's limits: "+detail)
+	}
+	questions := req.Questions
+	if questions.Len() > limits.MaxQuestions {
+		return refuse(fmt.Sprintf("%d questions, at most %d per request. evaluateAll splits a request to this limit.", questions.Len(), limits.MaxQuestions))
+	}
+	for _, id := range questions.keys {
+		question, ok := questions.vals[id].(*Object)
+		if !ok {
+			continue
+		}
+		kind, _ := question.vals["type"].(string)
+		where := "questions." + truncateUTF16(id, 100)
+		switch kind {
+		case "choice":
+			criteria, _ := question.vals["criteria"].(*Object)
+			options := 0
+			if criteria != nil {
+				options = criteria.Len()
+			}
+			if options < limits.MinChoiceOptions || options > limits.MaxChoiceOptions {
+				return refuse(fmt.Sprintf("%s has %d choice options; %d–%d allowed.", where, options, limits.MinChoiceOptions, limits.MaxChoiceOptions))
+			}
+		case "score":
+			criteria, _ := question.vals["criteria"].([]any)
+			if len(criteria) > limits.MaxScoreLevels {
+				return refuse(fmt.Sprintf("%s has %d score levels; 2–%d allowed.", where, len(criteria), limits.MaxScoreLevels))
+			}
+		}
+	}
+	return nil
+}
+
 // PrepareEvaluationRequest is the one admission rule: normalize known near-miss aliases, validate the schema
-// and JSON-safety, then enforce the byte budget, always in that order. The tool, the playground, and Evaluate
-// all pass through here, so what one accepts the others accept.
+// and JSON-safety, check the backend's limits, then enforce the byte budget, always in that order. The tool,
+// the playground, and Evaluate all pass through here, so what one accepts the others accept.
 func PrepareEvaluationRequest(value any, opts PrepareOptions) (*Request, error) {
 	tree, err := asTree(value)
 	if err != nil {
@@ -435,6 +531,11 @@ func PrepareEvaluationRequest(value any, opts PrepareOptions) (*Request, error) 
 	req, err := ParseEvaluationRequest(NormalizeEvaluationRequest(tree))
 	if err != nil {
 		return nil, err
+	}
+	if opts.Limits != nil {
+		if err := assertWithinBackendLimits(req, *opts.Limits); err != nil {
+			return nil, err
+		}
 	}
 	limit := opts.MaxInputBytes
 	if limit == 0 {

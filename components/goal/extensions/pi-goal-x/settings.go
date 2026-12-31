@@ -67,6 +67,25 @@ type resolvedGoalOracleSettings struct {
 
 type resolvedGoalNetworkRecoverySettings struct{ maxAttempts, maxDelayMs float64 }
 
+type goalDashboardSettings struct {
+	mode                                              string
+	borders, hideCompleted, times, spacing            *bool
+	maxTaskRows                                       *float64
+	rows, colors, markers                             map[string]string
+	style, pill, bar                                  string
+}
+
+type goalInstructionsSettings struct{ goal, auditor, draft string }
+
+type goalScheduleSettings struct {
+	quietHours            string
+	pauseAtBudgetPercent  float64
+	hasQuietHours         bool
+	hasPauseAtBudget      bool
+}
+
+type goalSinkSettings struct{ jsonl, webhook, markdown string }
+
 // goalSettings is the resolved runtime value (GoalSettings in the original). A string field that is "" and a
 // maxAutonomousRuns/goalsRoot that is nil are the original's `undefined`.
 type goalSettings struct {
@@ -80,6 +99,13 @@ type goalSettings struct {
 	autoSelectSingleGoal    bool
 	auditorProjectResources bool
 	stallTimeoutMinutes     float64
+	maxIdleTurns            float64
+	maxGoalMinutes          float64
+	auditorTimeoutMinutes   float64
+	auditorMaxToolCalls     float64
+	draftStyle              string
+	idleContinuationBackoff bool
+	showContextUsage        bool
 	maxAutonomousRuns       *float64
 	showAutonomousRuns      bool
 	strictExecutionContract bool
@@ -88,8 +114,19 @@ type goalSettings struct {
 	hideUnfocusedBanner     bool
 	hideUnfocusedPrompt     bool
 	goalsRoot               *string
+	locale                  string
 	oracle                  resolvedGoalOracleSettings
 	networkRecovery         resolvedGoalNetworkRecoverySettings
+	dashboard               goalDashboardSettings
+	texts                   map[string]string
+	instructions            goalInstructionsSettings
+	module                  any
+	hooks                   map[string]string
+	verify                  []string
+	profile                 string
+	profiles                map[string]*jsObject
+	schedule                goalScheduleSettings
+	sinks                   goalSinkSettings
 }
 
 const (
@@ -338,7 +375,8 @@ var (
 	settingsBoolKeys = map[string]bool{
 		"strictExecutionContract": true, "disableTasks": true, "disableContracts": true, "disabled": true,
 		"autoSelectSingleGoal": true, "auditorProjectResources": true, "hideUnfocusedBanner": true,
-		"showAutonomousRuns": true, "hideUnfocusedPrompt": true,
+		"showAutonomousRuns": true, "hideUnfocusedPrompt": true, "idleContinuationBackoff": true,
+		"showContextUsage": true,
 	}
 	allowedKeybindingKeys          = map[string]bool{"dashboard": true}
 	allowedDashboardKeybindingKeys = map[string]bool{"toggleExpand": true, "scrollUp": true, "scrollDown": true}
@@ -404,13 +442,35 @@ func parseSettingsLayer(raw any, scope settingsScope, filePath string) (*jsObjec
 			} else {
 				layer.set(key, n)
 			}
-		case "stallTimeoutMinutes", "objectiveMaxChars":
+		case "stallTimeoutMinutes", "objectiveMaxChars", "maxIdleTurns", "maxGoalMinutes", "auditorTimeoutMinutes", "auditorMaxToolCalls":
 			if parsed, ok := asNonNegativeInt(value); ok {
 				layer.set(key, parsed)
 			} else {
 				diagnostic("invalid_value", key+" must be an integer >= 0", key)
 			}
-		case "goalsRoot", "provider", "model":
+		case "draftStyle":
+			if s, _ := value.(string); s == "ask" || s == "propose" {
+				layer.set(key, s)
+			} else {
+				diagnostic("invalid_value", `draftStyle must be "ask" or "propose"`, key)
+			}
+		case "dashboard":
+			if d, ok := parseDashboardSettings(value, diagnostic); ok && len(d.order()) > 0 {
+				layer.set(key, d)
+			} else if ok && len(d.order()) == 0 {
+				layer.set(key, d)
+			}
+		case "texts", "instructions":
+			if out, ok := parseTextsAndInstructions(key, value, diagnostic); ok {
+				layer.set(key, out)
+			}
+		case "$schema":
+			if s, ok := value.(string); ok {
+				layer.set(key, s)
+			} else {
+				diagnostic("invalid_value", "$schema must be a string", key)
+			}
+		case "goalsRoot", "provider", "model", "locale":
 			if parsed, ok := asNonEmptyString(value); ok {
 				layer.set(key, parsed)
 			} else {
@@ -422,6 +482,8 @@ func parseSettingsLayer(raw any, scope settingsScope, filePath string) (*jsObjec
 			} else {
 				diagnostic("invalid_value", key+" must be one of: "+strings.Join(thinkingLevels, ", "), key)
 			}
+		case "module", "hooks", "verify", "profiles", "profile", "schedule", "sinks":
+			parseExtraSettings(layer, key, value, scope, diagnostic, filePath)
 		case "keybindings":
 			kbRecord, ok := plainObject(value)
 			if !ok {
@@ -636,9 +698,15 @@ type settingsSnapshot struct {
 }
 
 func resolveLeaf(envValue, projectValue, globalValue, defaultValue any, envVar string) *resolvedSetting {
+	return resolveLeafProfile(envValue, nil, projectValue, globalValue, defaultValue, envVar)
+}
+
+func resolveLeafProfile(envValue, profileValue, projectValue, globalValue, defaultValue any, envVar string) *resolvedSetting {
 	switch {
 	case envValue != nil:
 		return &resolvedSetting{value: envValue, source: "environment", envVar: envVar}
+	case profileValue != nil:
+		return &resolvedSetting{value: profileValue, source: "profile"}
 	case projectValue != nil:
 		return &resolvedSetting{value: projectValue, source: "project"}
 	case globalValue != nil:
@@ -667,7 +735,7 @@ func layerLeaf(layer *jsObject, path ...string) any {
 	return cur
 }
 
-var resolutionEnvKeys = []string{"PI_GOAL_ROOT", "PI_GOAL_DISABLE_TASKS", "PI_GOAL_DISABLE_CONTRACTS", "PI_GOAL_OBJECTIVE_MAX_CHARS", "PI_GOAL_NETWORK_RECOVERY_MAX_ATTEMPTS", "PI_GOAL_NETWORK_RECOVERY_MAX_DELAY_MS"}
+var resolutionEnvKeys = []string{"PI_GOAL_ROOT", "PI_GOAL_LOCALE", "PI_GOAL_DISABLE_TASKS", "PI_GOAL_DISABLE_CONTRACTS", "PI_GOAL_OBJECTIVE_MAX_CHARS", "PI_GOAL_NETWORK_RECOVERY_MAX_ATTEMPTS", "PI_GOAL_NETWORK_RECOVERY_MAX_DELAY_MS"}
 
 func settingsEnvKeysOf(env map[string]string) []*string {
 	out := make([]*string, len(resolutionEnvKeys))
@@ -707,6 +775,29 @@ func resolvedSettingsSnapshot(cwd string, env map[string]string) *settingsSnapsh
 		provenance[key] = r
 		return r.value
 	}
+	// The profile is named by the project, else the global file, and comes from the project's own copy when it has one.
+	profileName := ""
+	if p, ok := layerLeaf(project.layer, "profile").(string); ok && p != "" {
+		profileName = p
+		provenance["profile"] = &resolvedSetting{value: p, source: "project"}
+	} else if p, ok := layerLeaf(global.layer, "profile").(string); ok && p != "" {
+		profileName = p
+		provenance["profile"] = &resolvedSetting{value: p, source: "global"}
+	}
+	var profileLayer *jsObject
+	if profileName != "" {
+		if p, ok := layerLeaf(project.layer, "profiles", profileName).(*jsObject); ok && p != nil {
+			profileLayer = p
+		} else if p, ok := layerLeaf(global.layer, "profiles", profileName).(*jsObject); ok && p != nil {
+			profileLayer = p
+		}
+	}
+	profileLeaf := func(path ...string) any {
+		if profileLayer == nil {
+			return nil
+		}
+		return layerLeaf(profileLayer, path...)
+	}
 	envBool := func(name string) any {
 		if b, ok := asBool(settingsEnvAny(env, name)); ok {
 			return b
@@ -720,10 +811,10 @@ func resolvedSettingsSnapshot(cwd string, env map[string]string) *settingsSnapsh
 		return nil
 	}
 	leaf := func(key string, def any, path ...string) any {
-		return track(key, resolveLeaf(nil, layerLeaf(project.layer, path...), layerLeaf(global.layer, path...), def, ""))
+		return track(key, resolveLeafProfile(nil, profileLeaf(path...), layerLeaf(project.layer, path...), layerLeaf(global.layer, path...), def, ""))
 	}
 	envLeaf := func(key string, envValue any, envVar string, def any, path ...string) any {
-		return track(key, resolveLeaf(envValue, layerLeaf(project.layer, path...), layerLeaf(global.layer, path...), def, envVar))
+		return track(key, resolveLeafProfile(envValue, profileLeaf(path...), layerLeaf(project.layer, path...), layerLeaf(global.layer, path...), def, envVar))
 	}
 	asB := func(v any) bool { b, _ := v.(bool); return b }
 	asF := func(v any) float64 { f, _ := v.(float64); return f }
@@ -742,7 +833,164 @@ func resolvedSettingsSnapshot(cwd string, env map[string]string) *settingsSnapsh
 	v.auditorProjectResources = asB(simple("auditorProjectResources", false))
 	v.hideUnfocusedBanner = asB(simple("hideUnfocusedBanner", false))
 	v.showAutonomousRuns = asB(simple("showAutonomousRuns", true))
+	v.showContextUsage = asB(simple("showContextUsage", false))
 	v.hideUnfocusedPrompt = asB(simple("hideUnfocusedPrompt", false))
+	v.maxIdleTurns = asF(simple("maxIdleTurns", 4.0))
+	v.maxGoalMinutes = asF(simple("maxGoalMinutes", 0.0))
+	v.auditorTimeoutMinutes = asF(simple("auditorTimeoutMinutes", 0.0))
+	v.auditorMaxToolCalls = asF(simple("auditorMaxToolCalls", 0.0))
+	v.draftStyle = asS(simple("draftStyle", "ask"))
+	if v.draftStyle == "" {
+		v.draftStyle = "ask"
+	}
+	v.idleContinuationBackoff = asB(simple("idleContinuationBackoff", false))
+	v.profile = profileName
+	if locale, ok := simple("locale", nil).(string); ok {
+		v.locale = locale
+	} else if s, ok := settingsEnvGet(env, "PI_GOAL_LOCALE"); ok {
+		v.locale = s
+		provenance["locale"] = &resolvedSetting{value: s, source: "environment", envVar: "PI_GOAL_LOCALE"}
+	}
+	v.profiles = map[string]*jsObject{}
+	for _, layer := range []*jsObject{global.layer, project.layer} {
+		if ps, ok := layer.vals["profiles"].(*jsObject); ok && ps != nil {
+			for _, name := range ps.order() {
+				if sub, ok := ps.vals[name].(*jsObject); ok && sub != nil {
+					v.profiles[name] = sub
+				}
+			}
+		}
+	}
+	// Dashboard look: scalar leaves resolve per leaf; colors/markers/rows merge key by key across layers.
+	dash := &v.dashboard
+	if s, ok := leaf("dashboard.mode", nil, "dashboard", "mode").(string); ok {
+		dash.mode = s
+	}
+	if s, ok := leaf("dashboard.style", nil, "dashboard", "style").(string); ok {
+		dash.style = s
+	}
+	if s, ok := leaf("dashboard.pill", nil, "dashboard", "pill").(string); ok {
+		dash.pill = s
+	}
+	if s, ok := leaf("dashboard.bar", nil, "dashboard", "bar").(string); ok {
+		dash.bar = s
+	}
+	mbool := func(key string) *bool {
+		if v := leaf("dashboard."+key, nil, "dashboard", key); v != nil {
+			if b, ok := v.(bool); ok {
+				return &b
+			}
+		}
+		return nil
+	}
+	dash.borders = mbool("borders")
+	dash.hideCompleted = mbool("hideCompleted")
+	dash.times = mbool("times")
+	dash.spacing = mbool("spacing")
+	if v := leaf("dashboard.maxTaskRows", nil, "dashboard", "maxTaskRows"); v != nil {
+		if n, ok := v.(float64); ok {
+			dash.maxTaskRows = &n
+		}
+	}
+	mergeLook := func(group string, names []string, setter func(string, string)) {
+		for _, name := range names {
+			if val, ok := leaf("dashboard."+group+"."+name, nil, "dashboard", group, name).(string); ok && val != "" {
+				setter(name, val)
+			}
+		}
+	}
+	colors := map[string]string{}
+	mergeLook("colors", lookColors, func(k, val string) { colors[k] = val })
+	if len(colors) > 0 {
+		dash.colors = colors
+	}
+	markers := map[string]string{}
+	mergeLook("markers", lookMarkers, func(k, val string) { markers[k] = val })
+	if len(markers) > 0 {
+		dash.markers = markers
+	}
+	rows := map[string]string{}
+	for _, row := range dashboardRowKeys {
+		if b, ok := leaf("dashboard.rows."+row, nil, "dashboard", "rows", row).(bool); ok {
+			rows[row] = strconv.FormatBool(b)
+		}
+	}
+	if len(rows) > 0 {
+		dash.rows = rows
+	}
+	// Texts merge key by key (project beats global); instructions resolve per leaf.
+	v.texts = map[string]string{}
+	for _, layer := range []*jsObject{global.layer, project.layer} {
+		if ts, ok := layer.vals["texts"].(*jsObject); ok && ts != nil {
+			for _, name := range ts.order() {
+				if s, ok := ts.vals[name].(string); ok {
+					v.texts[name] = s
+				}
+			}
+		}
+	}
+	if len(v.texts) == 0 {
+		v.texts = nil
+	}
+	for _, key := range []string{"goal", "auditor", "draft"} {
+		if s, ok := leaf("instructions."+key, nil, "instructions", key).(string); ok && s != "" {
+			switch key {
+			case "goal":
+				v.instructions.goal = s
+			case "auditor":
+				v.instructions.auditor = s
+			case "draft":
+				v.instructions.draft = s
+			}
+		}
+	}
+	used := func(key string) bool {
+		return (profileLayer != nil && profileLayer.has(key)) || project.layer.has(key) || global.layer.has(key)
+	}
+	if used("module") {
+		v.module = leaf("module", nil, "module")
+	}
+	if used("hooks") {
+		if hs, ok := leaf("hooks", nil, "hooks").(*jsObject); ok && hs != nil {
+			v.hooks = map[string]string{}
+			for _, name := range hs.order() {
+				if s, ok := hs.vals[name].(string); ok {
+					v.hooks[name] = s
+				}
+			}
+		}
+	}
+	if used("verify") {
+		if arr, ok := leaf("verify", nil, "verify").([]any); ok {
+			v.verify = make([]string, 0, len(arr))
+			for _, item := range arr {
+				if s, ok := item.(string); ok {
+					v.verify = append(v.verify, s)
+				}
+			}
+		}
+	}
+	if used("schedule") {
+		if s, ok := leaf("schedule.quietHours", nil, "schedule", "quietHours").(string); ok && s != "" {
+			v.schedule.quietHours, v.schedule.hasQuietHours = s, true
+		}
+		if n, ok := leaf("schedule.pauseAtBudgetPercent", nil, "schedule", "pauseAtBudgetPercent").(float64); ok {
+			v.schedule.pauseAtBudgetPercent, v.schedule.hasPauseAtBudget = n, true
+		}
+	}
+	if used("sinks") {
+		if ss, ok := leaf("sinks", nil, "sinks").(*jsObject); ok && ss != nil {
+			if s, ok := ss.vals["jsonl"].(string); ok {
+				v.sinks.jsonl = s
+			}
+			if s, ok := ss.vals["webhook"].(string); ok {
+				v.sinks.webhook = s
+			}
+			if s, ok := ss.vals["markdown"].(string); ok {
+				v.sinks.markdown = s
+			}
+		}
+	}
 	var rootEnv any
 	if s, ok := settingsEnvGet(env, "PI_GOAL_ROOT"); ok {
 		rootEnv = s
@@ -790,6 +1038,74 @@ func copyResolvedSettings(v goalSettings) goalSettings {
 	if v.goalsRoot != nil {
 		s := *v.goalsRoot
 		v.goalsRoot = &s
+	}
+	copyBool := func(p *bool) *bool {
+		if p == nil {
+			return nil
+		}
+		b := *p
+		return &b
+	}
+	d := v.dashboard
+	d.borders, d.hideCompleted, d.times, d.spacing = copyBool(d.borders), copyBool(d.hideCompleted), copyBool(d.times), copyBool(d.spacing)
+	if d.maxTaskRows != nil {
+		n := *d.maxTaskRows
+		d.maxTaskRows = &n
+	}
+	if len(d.rows) > 0 {
+		m := make(map[string]string, len(d.rows))
+		for k, val := range d.rows {
+			m[k] = val
+		}
+		d.rows = m
+	} else {
+		d.rows = nil
+	}
+	if len(d.colors) > 0 {
+		m := make(map[string]string, len(d.colors))
+		for k, val := range d.colors {
+			m[k] = val
+		}
+		d.colors = m
+	} else {
+		d.colors = nil
+	}
+	if len(d.markers) > 0 {
+		m := make(map[string]string, len(d.markers))
+		for k, val := range d.markers {
+			m[k] = val
+		}
+		d.markers = m
+	} else {
+		d.markers = nil
+	}
+	v.dashboard = d
+	if len(v.texts) > 0 {
+		m := make(map[string]string, len(v.texts))
+		for k, val := range v.texts {
+			m[k] = val
+		}
+		v.texts = m
+	}
+	if len(v.hooks) > 0 {
+		m := make(map[string]string, len(v.hooks))
+		for k, val := range v.hooks {
+			m[k] = val
+		}
+		v.hooks = m
+	}
+	if v.verify != nil {
+		v.verify = append([]string{}, v.verify...)
+	}
+	if len(v.profiles) > 0 {
+		m := make(map[string]*jsObject, len(v.profiles))
+		for k, val := range v.profiles {
+			m[k] = val
+		}
+		v.profiles = m
+	}
+	if v.module != nil {
+		v.module = settingsDeepClone(v.module)
 	}
 	return v
 }
@@ -1191,7 +1507,10 @@ func buildPersistedLayer(settings *jsObject) *jsObject {
 			persisted.set("oracle", o)
 		}
 	}
-	copyDefined("strictExecutionContract", "maxAutonomousRuns", "stallTimeoutMinutes", "objectiveMaxChars")
+	copyDefined("strictExecutionContract", "maxAutonomousRuns", "stallTimeoutMinutes", "objectiveMaxChars",
+		"maxIdleTurns", "maxGoalMinutes", "auditorTimeoutMinutes", "auditorMaxToolCalls", "draftStyle",
+		"idleContinuationBackoff", "showContextUsage", "locale", "profile", "module", "hooks", "verify",
+		"profiles", "schedule", "sinks", "dashboard", "texts", "instructions", "$schema")
 	if kb := settings.obj("keybindings"); kb != nil {
 		if dash := kb.obj("dashboard"); dash != nil {
 			wrapper := newObject()
@@ -1212,6 +1531,8 @@ func envOverrideFor(key string, env ...map[string]string) string {
 	switch {
 	case key == "goalsRoot" && has("PI_GOAL_ROOT"):
 		return "PI_GOAL_ROOT"
+	case key == "locale" && has("PI_GOAL_LOCALE"):
+		return "PI_GOAL_LOCALE"
 	case key == "disableTasks" && has("PI_GOAL_DISABLE_TASKS"):
 		return "PI_GOAL_DISABLE_TASKS"
 	case key == "disableContracts" && has("PI_GOAL_DISABLE_CONTRACTS"):
@@ -1266,6 +1587,13 @@ func effectiveSettingsReport(cwd string, env ...map[string]string) []string {
 		{"auditorProjectResources", "auditor project resources", str(v.auditorProjectResources)},
 		{"hideUnfocusedBanner", "hide unfocused banner", str(v.hideUnfocusedBanner)},
 		{"showAutonomousRuns", "show autonomous runs line", str(v.showAutonomousRuns)},
+		{"showContextUsage", "show context usage line", str(v.showContextUsage)},
+		{"maxIdleTurns", "pause after idle turns (0 = never)", jsNumber(v.maxIdleTurns)},
+		{"maxGoalMinutes", "goal time limit (minutes, 0 = none)", jsNumber(v.maxGoalMinutes)},
+		{"auditorTimeoutMinutes", "audit time limit (minutes, 0 = none)", jsNumber(v.auditorTimeoutMinutes)},
+		{"auditorMaxToolCalls", "audit tool call limit (0 = none)", jsNumber(v.auditorMaxToolCalls)},
+		{"draftStyle", "draft style", v.draftStyle},
+		{"idleContinuationBackoff", "slow repeated idle replies (opt-in)", str(v.idleContinuationBackoff)},
 		{"goalsRoot", "goals root (reload to change)", goalsRoot},
 		{"hideUnfocusedPrompt", "hide unfocused prompt", str(v.hideUnfocusedPrompt)},
 		{"strictExecutionContract", "explicit execution contracts (opt-in)", str(v.strictExecutionContract)},

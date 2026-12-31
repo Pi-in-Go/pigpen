@@ -1,12 +1,21 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AccessPath } from "#src/access-intent/access-path";
 import { posixPathFlavor } from "#src/path/path-flavor";
-import type { ScopedPermissionManager } from "#src/policy/permission-manager";
+import {
+  PermissionManager,
+  type ScopedPermissionManager,
+} from "#src/policy/permission-manager";
 import { PermissionResolver } from "#src/policy/permission-resolver";
 import type { Ruleset } from "#src/policy/rule";
+import type { ConfigRule } from "#src/policy/rule-suspension";
 import { SessionApproval } from "#src/session/session-approval";
 import { SessionRules } from "#src/session/session-rules";
-import type { PermissionState } from "#src/types";
+import { SuspendedRules } from "#src/session/suspended-rules";
+import type { FlatPermissionConfig, PermissionState } from "#src/types";
+import {
+  createInMemoryPolicyLoader,
+  sessionRule,
+} from "#test/helpers/manager-harness";
 import { makeFakePermissionManager } from "#test/helpers/session-fixtures";
 
 // Alias so the existing tests read naturally.
@@ -58,6 +67,7 @@ describe("PermissionResolver", () => {
 
       sessionRules.recordSessionApproval(
         SessionApproval.single("bash", "git *"),
+        "prompt",
       );
       resolver.resolve({
         kind: "tool",
@@ -80,7 +90,7 @@ describe("PermissionResolver", () => {
         state: "deny",
         toolName: "bash",
         source: "bash",
-        origin: "global",
+        origin: { layer: "config", scope: "global", file: "/global.json" },
         matchedPattern: "rm *",
       });
       const { resolver } = makeResolver(pm);
@@ -95,7 +105,7 @@ describe("PermissionResolver", () => {
         state: "deny",
         toolName: "bash",
         source: "bash",
-        origin: "global",
+        origin: { layer: "config", scope: "global", file: "/global.json" },
         matchedPattern: "rm *",
       });
     });
@@ -109,6 +119,7 @@ describe("PermissionResolver", () => {
 
       sessionRules.recordSessionApproval(
         SessionApproval.single("path", "src/*"),
+        "prompt",
       );
       resolver.resolve({
         kind: "access-path",
@@ -126,15 +137,13 @@ describe("PermissionResolver", () => {
           surface: "path_read",
           pattern: "src/*",
           action: "allow",
-          layer: "session",
-          origin: "session",
+          origin: { layer: "session", grantedBy: "prompt" },
         },
         {
           surface: "path_write",
           pattern: "src/*",
           action: "allow",
-          layer: "session",
-          origin: "session",
+          origin: { layer: "session", grantedBy: "prompt" },
         },
       ]);
     });
@@ -180,7 +189,7 @@ describe("PermissionResolver", () => {
         state: "deny",
         toolName: "external_directory",
         source: "special",
-        origin: "global",
+        origin: { layer: "config", scope: "global", file: "/global.json" },
         matchedPattern: "/tmp/*",
       });
       const { resolver } = makeResolver(pm);
@@ -212,6 +221,7 @@ describe("PermissionResolver", () => {
 
       sessionRules.recordSessionApproval(
         SessionApproval.single("external_directory", "/tmp/*"),
+        "prompt",
       );
 
       resolver.resolve({
@@ -256,7 +266,7 @@ describe("PermissionResolver", () => {
         state: "allow",
         toolName: "path",
         source: "special",
-        origin: "global",
+        origin: { layer: "config", scope: "global", file: "/global.json" },
         matchedPattern: "src/**",
       });
       const { resolver } = makeResolver(pm);
@@ -280,6 +290,7 @@ describe("PermissionResolver", () => {
       const { resolver } = makeResolver(pm, sessionRules);
       sessionRules.recordSessionApproval(
         SessionApproval.single("bash", "~/bin/x"),
+        "prompt",
       );
 
       resolver.resolve({
@@ -322,7 +333,12 @@ describe("PermissionResolver", () => {
     it("passes optional sessionRules as the second arg to check", () => {
       const { resolver, permissionManager } = makeResolver();
       const extraRules: Ruleset = [
-        { surface: "bash", pattern: "*", action: "allow", origin: "session" },
+        {
+          surface: "bash",
+          pattern: "*",
+          action: "allow",
+          origin: { layer: "session", grantedBy: "prompt" },
+        },
       ];
 
       resolver.checkPermission(
@@ -370,6 +386,110 @@ describe("PermissionResolver", () => {
     });
   });
 
+  describe("rulesInEffect", () => {
+    it("lists the rules for the agent with its own session ruleset", () => {
+      const pm = makePermissionManager();
+      const listed = [
+        {
+          position: 1,
+          rule: {
+            surface: "*",
+            pattern: "*",
+            action: "ask" as const,
+            origin: { layer: "default" as const },
+          },
+          suspended: false,
+          shadowingDenies: [],
+        },
+      ];
+      vi.mocked(pm.rulesInEffect).mockReturnValue(listed);
+      const sessionRules = new SessionRules();
+      sessionRules.approve("bash", "git *", "prompt");
+      const { resolver } = makeResolver(pm, sessionRules);
+
+      expect(resolver.rulesInEffect("ops")).toBe(listed);
+      expect(pm.rulesInEffect).toHaveBeenCalledWith(
+        [
+          {
+            surface: "bash",
+            pattern: "git *",
+            action: "allow",
+            origin: { layer: "session", grantedBy: "prompt" },
+          },
+        ],
+        "ops",
+      );
+    });
+  });
+
+  describe("denyPatternsCoveredBy", () => {
+    it("delegates to permissionManager.denyPatternsCoveredBy", () => {
+      const pm = makePermissionManager();
+      vi.mocked(pm.denyPatternsCoveredBy).mockReturnValue([
+        "systemctl restart trader",
+      ]);
+      const { resolver } = makeResolver(pm);
+
+      const result = resolver.denyPatternsCoveredBy(
+        "bash",
+        ["systemctl restart *"],
+        "ops",
+      );
+
+      expect(pm.denyPatternsCoveredBy).toHaveBeenCalledWith(
+        "bash",
+        ["systemctl restart *"],
+        "ops",
+      );
+      expect(result).toEqual(["systemctl restart trader"]);
+    });
+
+    it("folds a bare family over its directional members, each deny once", () => {
+      const pm = makePermissionManager();
+      vi.mocked(pm.denyPatternsCoveredBy).mockImplementation((surface) =>
+        surface === "path_read"
+          ? ["/proj/src/keys/*"]
+          : surface === "path_write"
+            ? ["/proj/src/secrets/*", "/proj/src/keys/*"]
+            : [],
+      );
+      const { resolver } = makeResolver(pm);
+
+      const result = resolver.denyPatternsCoveredBy(
+        "path",
+        ["/proj/src/*"],
+        "ops",
+      );
+
+      expect(result).toEqual(["/proj/src/keys/*", "/proj/src/secrets/*"]);
+      expect(pm.denyPatternsCoveredBy).toHaveBeenCalledTimes(2);
+      expect(pm.denyPatternsCoveredBy).toHaveBeenCalledWith(
+        "path_read",
+        ["/proj/src/*"],
+        "ops",
+      );
+      expect(pm.denyPatternsCoveredBy).toHaveBeenCalledWith(
+        "path_write",
+        ["/proj/src/*"],
+        "ops",
+      );
+    });
+
+    it("asks a directional member once, unfolded", () => {
+      const pm = makePermissionManager();
+      const { resolver } = makeResolver(pm);
+
+      resolver.denyPatternsCoveredBy("external_directory_write", ["/tmp/*"]);
+
+      expect(pm.denyPatternsCoveredBy).toHaveBeenCalledTimes(1);
+      expect(pm.denyPatternsCoveredBy).toHaveBeenCalledWith(
+        "external_directory_write",
+        ["/tmp/*"],
+        undefined,
+      );
+    });
+  });
+
   describe("resolve — surface-family fold", () => {
     /** A manager whose verdict is keyed by the surface it is asked about. */
     function makeSurfaceKeyedManager(
@@ -380,7 +500,7 @@ describe("PermissionResolver", () => {
         state: bySurface[intent.surface] ?? "ask",
         toolName: intent.surface,
         source: "special",
-        origin: "global",
+        origin: { layer: "config", scope: "global", file: "/global.json" },
         matchedPattern: `${intent.surface}-pattern`,
       }));
       return pm;
@@ -426,7 +546,7 @@ describe("PermissionResolver", () => {
         state: "deny",
         toolName: "path_write",
         source: "special",
-        origin: "global",
+        origin: { layer: "config", scope: "global", file: "/global.json" },
         matchedPattern: "path_write-pattern",
       });
     });
@@ -471,7 +591,7 @@ describe("PermissionResolver", () => {
         state: "ask",
         toolName: intent.surface,
         source: "special",
-        origin: "builtin",
+        origin: { layer: "default" },
       }));
       const { resolver } = makeResolver(pm);
 
@@ -488,7 +608,7 @@ describe("PermissionResolver", () => {
       const pm = makeSurfaceKeyedManager({});
       const sessionRules = new SessionRules();
       const { resolver } = makeResolver(pm, sessionRules);
-      sessionRules.approve("path", "/tmp/*");
+      sessionRules.approve("path", "/tmp/*", "prompt");
 
       resolver.resolve({
         kind: "path-values",
@@ -530,15 +650,116 @@ describe("PermissionResolver", () => {
     });
   });
 
-  describe("getConfigIssues", () => {
-    it("delegates to permissionManager.getConfigIssues", () => {
+  describe("suspendedRuleDeciding", () => {
+    const GLOBAL = {
+      layer: "config",
+      scope: "global",
+      file: "/in-memory/global.json",
+    } as const;
+    const rmDeny: ConfigRule = {
+      surface: "bash",
+      pattern: "rm *",
+      action: "deny",
+      origin: GLOBAL,
+    };
+    const rmIntent = {
+      kind: "bash-command",
+      surface: "bash",
+      command: "rm x",
+      spellings: [],
+    } as const;
+
+    /** A resolver over a global policy with `suspended` suspended. */
+    function resolverSuspending(
+      suspended: readonly ConfigRule[],
+      permission: FlatPermissionConfig,
+      sessionRuleset: Ruleset = [],
+    ): PermissionResolver {
+      const suspension = new SuspendedRules();
+      for (const rule of suspended) suspension.suspend(rule);
+      return new PermissionResolver(
+        new PermissionManager({
+          policyLoader: createInMemoryPolicyLoader([
+            {
+              name: "global",
+              config: { permission },
+              floorsWhenInvalid: false,
+            },
+          ]),
+          suspension,
+        }),
+        { getRuleset: () => sessionRuleset },
+      );
+    }
+
+    it("names a suspended deny a broad allow answers instead of", () => {
+      const resolver = resolverSuspending([rmDeny], {
+        bash: { "*": "allow", "rm *": "deny" },
+      });
+
+      expect(resolver.suspendedRuleDeciding(rmIntent)).toEqual(rmDeny);
+    });
+
+    it("names nothing for a check an active rule decides", () => {
+      const resolver = resolverSuspending(
+        [{ ...rmDeny, pattern: "*", action: "allow" }],
+        { bash: { "*": "allow", "rm *": "deny" } },
+      );
+
+      expect(resolver.suspendedRuleDeciding(rmIntent)).toBeNull();
+    });
+
+    it("names a suspended deny that would have been final over a session allow", () => {
+      const resolver = resolverSuspending(
+        [rmDeny],
+        { bash: { "rm *": "deny" } },
+        [sessionRule("bash", "rm x")],
+      );
+
+      expect(resolver.suspendedRuleDeciding(rmIntent)).toEqual(rmDeny);
+    });
+
+    it("names nothing when a session rule decides ahead of the suspended one", () => {
+      const resolver = resolverSuspending(
+        [{ ...rmDeny, action: "ask" }],
+        { bash: { "rm *": "ask" } },
+        [sessionRule("bash", "rm x")],
+      );
+
+      expect(resolver.suspendedRuleDeciding(rmIntent)).toBeNull();
+    });
+
+    it("names the most restrictive direction's rule for a bare family", () => {
+      const writeDeny: ConfigRule = {
+        surface: "path_write",
+        pattern: "/x/*",
+        action: "deny",
+        origin: GLOBAL,
+      };
+      const resolver = resolverSuspending([writeDeny], {
+        path: { "*": "allow" },
+        path_write: { "/x/*": "deny" },
+      });
+
+      expect(
+        resolver.suspendedRuleDeciding({
+          kind: "path-values",
+          surface: "path",
+          values: ["/x/a"],
+        }),
+      ).toEqual(writeDeny);
+    });
+  });
+
+  describe("getPolicyIssues", () => {
+    it("delegates to permissionManager.getPolicyIssues", () => {
       const pm = makePermissionManager();
-      vi.mocked(pm.getConfigIssues).mockReturnValue(["issue-1"]);
+      vi.mocked(pm.getPolicyIssues).mockReturnValue(["issue-1"]);
       const { resolver } = makeResolver(pm);
 
-      const result = resolver.getConfigIssues("agent-1");
+      const result = resolver.getPolicyIssues("agent-1");
 
-      expect(pm.getConfigIssues).toHaveBeenCalledWith("agent-1");
+      expect(pm.getPolicyIssues).toHaveBeenCalledWith("agent-1");
       expect(result).toEqual(["issue-1"]);
     });
   });

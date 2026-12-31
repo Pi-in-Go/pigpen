@@ -1,9 +1,13 @@
 import type { ReviewLogger } from "#src/logging/session-logger";
 import type { PromptPayload } from "#src/presentation/prompt-payload";
 import { renderReviewLogFacts } from "#src/presentation/review-log-renderer";
-import type { SessionGrantWidth } from "#src/session/approval-grant";
+import type {
+  CoveredDeniesByWidth,
+  SessionGrantWidth,
+} from "#src/session/approval-grant";
+import type { PermissionCheckResult } from "#src/types";
 import type { TerminalAuthorizer } from "./authorizer";
-import type { DecisionSource } from "./decision-source";
+import type { Decider } from "./decider";
 import type { PermissionPromptDecision } from "./permission-dialog";
 import type {
   ForwardedAccessFacts,
@@ -19,6 +23,8 @@ export type PermissionReviewSource = "tool_call" | "skill_input" | "skill_read";
  * Absent means "proven" everywhere else this value travels, but the review log
  * is read rather than consumed, so a session-granting entry states its width
  * explicitly instead of leaving the reader to know the default (#813).
+ *
+ * Constraint: see constraints.md, "An absent grant width means the proven direction".
  */
 function recordedGrantWidth(
   decision: PermissionPromptDecision,
@@ -65,8 +71,22 @@ export interface PromptPermissionDetails {
   command?: string;
   target?: string;
   toolInputPreview?: string;
+  /**
+   * The rule origin of the rule that asked, for the review log. Absent on an
+   * ask a serving node rebuilt from the wire: its own policy did not raise it.
+   */
+  origin?: PermissionCheckResult["origin"];
+  /** Set when the fail-closed floor rewrote the rule that asked. */
+  ruleFloor?: PermissionCheckResult["ruleFloor"];
   /** Override label for the "for this session" dialog option. */
   sessionLabel?: string;
+  /**
+   * The config denies each session width's grant would cover, for the labels
+   * the dialog builds from the grants. Constraint: local only. Neither the
+   * review log nor a forwarded request carries it, so a serving node labels the
+   * grants as it would without it. Absent when nothing is covered.
+   */
+  coveredDenies?: CoveredDeniesByWidth;
   /** Explicit display-surface override (a forwarded ask carries the child's original). */
   surface?: string | null;
   /** Explicit display-value override (a forwarded ask carries the child's original). */
@@ -125,11 +145,9 @@ export interface PermissionPrompterDeps {
  * `ParentAuthorizer`, `DenyingAuthorizer`) — this class no longer threads
  * `ExtensionContext` per call.
  *
- * Yolo-mode auto-approval happens upstream: at the composition stage
- * (`PermissionManager.check`'s `rewriteAsksToYolo`) for a rule-driven ask, and
- * at `GateRunner`'s auto-approve fast path (`resolveYoloGrant`) for an ask
- * synthesized after resolution, which no rule rewrite can reach (#712) — an
- * `ask` never reaches this class under yolo, so it has no yolo-mode knowledge.
+ * Auto-approve is a terminal like the others (`AutoApprovingAuthorizer`),
+ * selected per ask by `AuthorizerSelection`, so this class has no
+ * auto-approve knowledge.
  */
 export class PermissionPrompter implements PermissionPrompterApi {
   constructor(private readonly deps: PermissionPrompterDeps) {}
@@ -163,20 +181,24 @@ export class PermissionPrompter implements PermissionPrompterApi {
   // ── Private helpers ──────────────────────────────────────────────────────
 
   /**
-   * The `waiting` entry carries no `decidedBy` — nothing has decided yet, and
-   * a `null` there would read as "decided by nobody" rather than "not yet".
+   * Constraint: the `waiting` entry carries no `decidedBy` — nothing has
+   * decided yet, and a `null` there would read as "decided by nobody" rather
+   * than "not yet".
+   *
+   * Constraint: see constraints.md, "Every ask entry states its facts one way".
    */
   private writeReviewEntry(
     event: string,
     details: PromptPermissionDetails & {
       resolution?: string;
       denialReason?: string;
-      decidedBy?: DecisionSource;
+      decidedBy?: Decider;
       sessionGrantWidth?: SessionGrantWidth;
     },
   ): void {
     this.deps.logger.review(event, {
       ...(details.decidedBy ? { decidedBy: details.decidedBy } : {}),
+      ...(details.ruleFloor ? { ruleFloor: details.ruleFloor } : {}),
       ...(details.sessionGrantWidth
         ? { sessionGrantWidth: details.sessionGrantWidth }
         : {}),
@@ -191,6 +213,7 @@ export class PermissionPrompter implements PermissionPrompterApi {
       command: details.command ?? null,
       target: details.target ?? null,
       toolInputPreview: details.toolInputPreview ?? null,
+      origin: details.origin ?? null,
       resolution: details.resolution ?? null,
       denialReason: details.denialReason ?? null,
     });

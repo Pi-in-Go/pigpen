@@ -15,7 +15,6 @@ func policyOf(t *testing.T, config string) *Policy {
 	c := Config{}
 	root := jo(t, config)
 	c.Permission = root.obj("permission")
-	c.Yolo, _ = root.vals["yoloMode"].(bool)
 	return NewPolicy(c)
 }
 
@@ -24,11 +23,11 @@ const allowPaths = `"path":"allow","external_directory":"allow"`
 func TestIsSimpleCommand(t *testing.T) {
 	for cmd, want := range map[string]bool{
 		"git status": true, "echo  hi": true, "npm i --save-dev x": true, "./run.sh a=b": true, "make test": true,
-		"": false, " ls": false, "ls ": false, "ls | wc": false, "ls; rm x": false, "echo $HOME": false, "echo `x`": false,
+		"": false, " ls": false, "ls ": false, "ls | wc": false, "ls; rm x": false, "echo $HOME": true, "echo ${HOME}/x": true, "echo ~/x": true, "echo $X": false, "echo `x`": false,
 		"echo 'a'": false, "echo \"a\"": false, "a && b": false, "cat < f": false, "cat > f": false, "ls\nrm": false, "ls\trm": false,
 		// a wrapper is a simple command too: it is classified per unit (classifyWrapperWords), not refused here
 		"sudo rm x": true, "env A=1 ls": true, "A=1 ls": false, "bash x.sh": true, "xargs rm": true, "find . -name x": true,
-		"echo (x)": false, "echo {a,b}": false, "echo *": false, "echo ~": false, "echo é": false,
+		"echo (x)": false, "echo {a,b}": false, "echo *": false, "echo ~": true, "echo é": false,
 		// a backslash is a word character only on Windows, where it is a path separator
 		"git status\\": runtime.GOOS == "windows",
 	} {
@@ -51,7 +50,7 @@ func TestDecideBash(t *testing.T) {
 	for _, cmd := range []string{"echo $(ls)", "", "ls &", "ls;", "git status > x"} {
 		v := p.Decide("bash", map[string]any{"command": cmd})
 		eq(t, v.Block, true, "blocked: "+cmd)
-		eq(t, strings.HasPrefix(v.Reason, packageName+" (Go port) does not support matching this bash command against bash patterns (") && strings.HasSuffix(v.Reason, "yet. Install the original extension, npm:@gotgenes/pi-permission-system@39.0.3, which runs unchanged in PiG."), true, "refuses with the exact text: "+cmd)
+		eq(t, strings.HasPrefix(v.Reason, packageName+" (Go port) does not support matching this bash command against bash patterns (") && strings.HasSuffix(v.Reason, "yet. Install the original extension, npm:@gotgenes/pi-permission-system@58.1.3, which runs unchanged in PiG."), true, "refuses with the exact text: "+cmd)
 	}
 	eq(t, p.Decide(" bash ", map[string]any{"command": "git status"}), Verdict{}, "the tool name is trimmed")
 	eq(t, p.Decide("bash", nil).Block, true, "no input")
@@ -61,14 +60,15 @@ func TestDecideBash(t *testing.T) {
 	eq(t, q.Decide("bash", map[string]any{"command": "ls | wc -l; rm x"}), Verdict{}, "constant allow")
 	d := policyOf(t, `{"permission":{`+allowPaths+`,"bash":"deny"}}`)
 	eq(t, d.Decide("bash", map[string]any{"command": "ls | wc"}).Reason, "[pi-permission-system] Denied by policy: 'bash' (rule '*').", "constant deny")
-	// a wrapper unit's allow is floored to ask (the original's <indirection-bash-wrapper> and <opaque-bash-wrapper>),
-	// while an indirection whose payload proves a read is exempt and allowed by the inner command's rule (below)
-	for _, cmd := range []string{"nice touch a", "echo x && sudo rm x", "/bin/sh -c ls", "fd -x rm", "eval x"} {
+	// a wrapper unit's allow is floored to ask (the original's <indirection-bash-wrapper> and <opaque-bash-wrapper>)
+	for _, cmd := range []string{"env touch b", "echo x && sudo rm x", "/bin/sh -c ls", "fd -x rm", "eval x", "nohup touch x"} {
 		eq(t, isBashAsk(q.Decide("bash", map[string]any{"command": cmd})), true, "floored: "+cmd)
 	}
-	// an indirection wrapper around a pure reader is exempt from the floor and allowed (isTransparentWrapper)
-	for _, cmd := range []string{"sudo ls", "env echo b", "timeout 5 wc -l", "xargs grep foo"} {
-		eq(t, q.Decide("bash", map[string]any{"command": cmd}), Verdict{}, "transparent wrapper: "+cmd)
+	// an indirection wrapper around a pure reader is exempt from the floor and allowed (isTransparentWrapper);
+	// an execution modifier (time, timeout, nice, stdbuf, setsid) resolves by the command it runs
+	for _, cmd := range []string{"sudo ls", "env echo b", "timeout 5 wc -l", "xargs grep foo",
+		"time touch a", "timeout 5 touch z", "nice touch a", "stdbuf -oL touch x", "setsid touch x", "time -f %e touch z"} {
+		eq(t, q.Decide("bash", map[string]any{"command": cmd}), Verdict{}, "exempt wrapper: "+cmd)
 	}
 	// a command that runs another command without a wrapper flag is decided by the rules alone: the original
 	// does not floor it, so the port does not either (the port once refused these, stricter than the original)
@@ -78,10 +78,10 @@ func TestDecideBash(t *testing.T) {
 	// a command the port cannot read is allowed by a plain allow: the value decides it, and the parse only
 	// ever added wrapper floors on top (the original allows it too)
 	eq(t, q.Decide("bash", map[string]any{"command": "echo $(sudo rm x)"}), Verdict{}, "unreadable is allowed")
-	// yoloMode grants the floored ask, and anything the catch-all allows
-	y := policyOf(t, `{"yoloMode":true,"permission":{`+allowPaths+`,"bash":"allow"}}`)
-	eq(t, y.Decide("bash", map[string]any{"command": "nice touch a"}), Verdict{}, "yolo floor")
-	eq(t, y.Decide("bash", map[string]any{"command": "echo $(sudo rm x)"}), Verdict{}, "yolo unreadable")
+	// session auto-approve grants the floored ask, and anything the catch-all allows
+	y := policyOf(t, `{"permission":{`+allowPaths+`,"bash":"allow"}}`).SetAutoApprove(true)
+	eq(t, y.Decide("bash", map[string]any{"command": "sudo rm x"}), Verdict{}, "auto-approve floor")
+	eq(t, y.Decide("bash", map[string]any{"command": "echo $(sudo rm x)"}), Verdict{}, "auto-approve unreadable")
 	// the session grant for a floored wrapper suggests the wrapper's prefix, the unit that runs
 	g := q.Decide("bash", map[string]any{"command": "ssh host rm x"})
 	eq(t, isBashAsk(g), false, "a non-wrapper command is not floored")
@@ -103,7 +103,7 @@ func TestBashSessionApprovalDefeatsWrapperFloor(t *testing.T) {
 	if v.Block || v.Ask == nil {
 		t.Fatalf("without a grant: block=%v ask=%v, want the wrapper floor to ask", v.Block, v.Ask)
 	}
-	session := Ruleset{{Surface: "bash", Pattern: shell + " *", Action: "allow", Layer: "session", Origin: "session"}}
+	session := Ruleset{rule("bash", shell+" *", "allow", "session", "prompt")}
 	for _, later := range []string{cmd, shell + ` -lc "git log --oneline"`} {
 		v = p.DecideIn("bash", map[string]any{"command": later}, session, `C:\Users\dev\workspace\pigpen`, true)
 		if v.Block || v.Ask != nil {
@@ -120,12 +120,12 @@ func TestDecideAsk(t *testing.T) {
 	eq(t, foo.Ask != nil && foo.Ask.Surface == "foo" && foo.Ask.Session.Surface == "foo" && foo.Ask.Session.Pattern == "*", true, "extension tool ask with a session option")
 	// The universal fallback is ask without any config.
 	eq(t, NewPolicy(Config{}).Decide("anything", nil).Ask != nil, true, "default ask")
-	// yoloMode turns asks into allows and leaves denies.
-	y := policyOf(t, `{"yoloMode":true,"permission":{`+allowPaths+`,"bash":{"*":"ask","rm *":"deny"},"foo":"deny"}}`)
-	eq(t, y.Decide("bash", map[string]any{"command": "ls"}), Verdict{}, "yolo allows an ask")
-	eq(t, y.Decide("bash", map[string]any{"command": "rm x"}).Block, true, "yolo keeps a deny")
-	eq(t, y.Decide("foo", nil).Block, true, "yolo keeps a tool deny")
-	eq(t, y.yolo, true, "yolo flag")
+	// auto-approve turns asks into allows and leaves denies.
+	y := policyOf(t, `{"permission":{`+allowPaths+`,"bash":{"*":"ask","rm *":"deny"},"foo":"deny"}}`).SetAutoApprove(true)
+	eq(t, y.Decide("bash", map[string]any{"command": "ls"}), Verdict{}, "auto-approve allows an ask")
+	eq(t, y.Decide("bash", map[string]any{"command": "rm x"}).Block, true, "auto-approve keeps a deny")
+	eq(t, y.Decide("foo", nil).Block, true, "auto-approve keeps a tool deny")
+	eq(t, y.autoApprove, true, "auto-approve flag")
 }
 
 func TestDecideExtensionTools(t *testing.T) {
@@ -185,10 +185,10 @@ func TestDecideGuards(t *testing.T) {
 
 func TestPolicyComposition(t *testing.T) {
 	p := policyOf(t, `{"permission":{"*":"deny","read":"allow","bash":{"a":"ask"}}}`)
-	eq(t, p.rules[0], Rule{Surface: "*", Pattern: "*", Action: "deny", Layer: "default", Origin: "global"}, "the universal fallback is the default rule")
+	eq(t, p.rules[0], Rule{Surface: "*", Pattern: "*", Action: "deny", Origin: RuleOrigin{Layer: "default", Scope: "global"}}, "the universal fallback is the default rule")
 	eq(t, len(p.rules), 3, "the '*' key is not a config rule")
-	eq(t, p.rules[1], Rule{Surface: "read", Pattern: "*", Action: "allow", Layer: "config", Origin: "global"}, "config rule")
-	eq(t, NewPolicy(Config{}).rules[0], Rule{Surface: "*", Pattern: "*", Action: "ask", Layer: "default", Origin: "builtin"}, "no config: ask, builtin")
+	eq(t, p.rules[1], Rule{Surface: "read", Pattern: "*", Action: "allow", Origin: RuleOrigin{Layer: "config", Scope: "global"}}, "config rule")
+	eq(t, NewPolicy(Config{}).rules[0], Rule{Surface: "*", Pattern: "*", Action: "ask", Origin: RuleOrigin{Layer: "default"}}, "no config: ask, default layer")
 	m := policyOf(t, `{"permission":{"*":"bogus"}}`)
 	eq(t, m.rules[0].Action, "ask", "an invalid universal value is ignored")
 	// path sugar expands to its directions
@@ -240,16 +240,17 @@ func TestLoadConfig(t *testing.T) {
 	}
 	write(`{"permission":{"bash":"allow"},"yoloMode":true}`)
 	c := loadConfig()
-	eq(t, c.Yolo, true, "yolo")
+	eq(t, len(c.Warnings), 1, "retired yoloMode warns")
+	eq(t, c.Warnings[0], retiredYoloMessage, "warning text")
 	eq(t, marshalJSON(c.Permission, ""), `{"bash":"allow"}`, "permission")
 	write(`{"yoloMode":"yes","permission":[1]}`)
 	c = loadConfig()
-	eq(t, c.Yolo, false, "yoloMode must be the boolean true")
 	eq(t, c.Permission == nil, true, "permission must be an object")
+	eq(t, strings.Contains(c.Issue, "Invalid config value at 'yoloMode'"), true, "invalid yoloMode is reported")
 	write(`{"permission":`)
 	eq(t, loadConfig().Issue != "", true, "invalid JSON is an issue")
 	write(`[1]`)
-	eq(t, loadConfig(), Config{Issue: "Invalid config value at '(root)': Invalid input: expected object, received array"}, "not an object")
+	eq(t, loadConfig(), Config{Issue: "'" + globalConfigPath() + "': Invalid config value at '(root)': Invalid input: expected object, received array"}, "not an object")
 	// the host's own answer wins: PiG starts every extension process with PIG_EXT_HOST_INFO carrying the directory
 	// the session runs with, which is the fact the original read through getAgentDir()
 	useFakeHome(t)
@@ -324,7 +325,7 @@ func TestRuleExtras(t *testing.T) {
 	}
 	// an array in place of a pattern map: its elements are patterns named by index
 	arr := NormalizeFlatConfig(jo(t, `{"bash":["allow","bogus","deny"]}`))
-	eq(t, arr, Ruleset{rule("bash", "0", "allow", "", "builtin"), rule("bash", "2", "deny", "", "builtin")}, "array")
+	eq(t, arr, Ruleset{rule("bash", "0", "allow", "", ""), rule("bash", "2", "deny", "", "")}, "array")
 }
 
 // `bash_unchecked: "allow"` in the permission map makes the bash surface unchecked: the bash word scan's

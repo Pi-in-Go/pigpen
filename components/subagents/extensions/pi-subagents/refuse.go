@@ -12,7 +12,7 @@ import (
 // names the original (pinned in provenance.json) as the working alternative: never a silent fallback, never a partial run.
 const (
 	portPackageName  = "@pi-in-go/pigpen-subagents"
-	originalSpec     = "npm:pi-subagents@0.73.1"
+	originalSpec     = "npm:pi-subagents@0.91.0"
 	refusalFormatFmt = "%s (Go port) does not support %s yet. Install the original extension, %s, which runs unchanged in PiG."
 )
 
@@ -30,7 +30,7 @@ type action struct {
 
 var (
 	// runParams are the parameters an execution ({agent, task}) honors.
-	runParams = map[string]bool{"agent": true, "task": true, "agentScope": true, "cwd": true, "model": true, "async": true, "includeProgress": true}
+	runParams = map[string]bool{"agent": true, "task": true, "agentScope": true, "cwd": true, "model": true, "async": true, "includeProgress": true, "label": true}
 	actions   = map[string]*action{}
 )
 

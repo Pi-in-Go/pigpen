@@ -7,7 +7,7 @@ const (
 	// packageName is "name" in ../../package.json.
 	packageName = "@pi-in-go/pigpen-permissions"
 	// originalSpec is the original extension at the pinned release (provenance.json; port/oracle/packages/pi-permission-system/package.json).
-	originalSpec = "npm:@gotgenes/pi-permission-system@39.0.3"
+	originalSpec = "npm:@gotgenes/pi-permission-system@58.1.3"
 )
 
 // refusal is the text that says the Go port does not support feature yet and where the original runs unchanged.

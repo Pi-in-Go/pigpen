@@ -157,7 +157,7 @@ func TestGoalCommandPalette(t *testing.T) {
 		if !hasPrefixItem(captured, "─── Editing: project (") {
 			t.Error("scope header names the edited layer")
 		}
-		for _, h := range []string{"─── Goal behavior ───", "─── Task tracking ───", "─── Completion auditor ───", "─── Blocker Oracle ───", "Done"} {
+		for _, h := range []string{"─── Goal behavior ───", "─── Advanced execution ───", "─── Task tracking ───", "─── Completion auditor ───", "─── Blocker Oracle ───", "Done"} {
 			if !contains(captured, h) {
 				t.Errorf("missing %q", h)
 			}
@@ -174,8 +174,8 @@ func TestGoalCommandPalette(t *testing.T) {
 				headers++
 			}
 		}
-		if headers != 5 {
-			t.Errorf("editing header + exactly four sections (incl. Blocker Oracle): %d", headers)
+		if headers != 6 {
+			t.Errorf("editing header + exactly five sections (incl. Advanced execution and Blocker Oracle): %d", headers)
 		}
 	})
 

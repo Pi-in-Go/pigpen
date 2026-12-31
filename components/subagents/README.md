@@ -18,19 +18,29 @@ tools: read, grep
 You help.
 ```
 
-The model sees two tools. `subagents_enable` makes the `subagent` tool available (it is not offered until then, as in the
-original); then:
+The model sees the v0.91 core tools directly: `subagent`, `subagent_agents`, `subagent_status`, `subagent_steer`,
+`subagent_resume`, `subagent_stop`, `subagent_wait` and `subagent_reply` (plus `contact_supervisor` inside a delegated
+child). The old `subagents_enable` loader, `bg_wait`, `subagent_supervisor` and the `subagent({action: ...})` surface are
+gone: a call with `action` is refused with the replacement tool names. `subagent_wait` is declared and refused (waiting is
+not ported). `subagent_workflow` is not registered (JavaScript workflow scripts are refused by the port).
 
-- `subagent {action: "list"}` lists the agents (`agentScope`: user, project or both; `capabilities: true` adds each one's tools, model
-  and thinking), `{action: "get", agent: "helper"}` shows one;
-- `subagent {agent: "helper", task: "..."}` runs one agent in a child `pig --print` process and returns its answer;
+- `subagent_agents` lists the agents (`agentScope`: user, project or both; at most 30 at a time, with `search` matching
+  names, aliases and descriptions; an overflow line points at `subagent_agents({search:"<term>"})`), or describes one with
+  `{agent: "helper"}`; an unknown name suggests the closest alternative;
+- `subagent {agent: "helper", task: "..."}` runs one agent in a child `pig --print` process and returns its answer
+  (`label` names the child in status rows and lifecycle events; `cwd`, `model`, `output`, `context`, `timeoutMs`, `async`
+  and `outputMode` are honored, and rare options may be passed top-level or under `options`);
 - `subagent {agent, task, async: true}` runs the child detached: the call returns `Async: <agent> [<id>]` at once and the
-  run lives in the fleet views. `stop`, `interrupt`, `resume` and `steer` manage it (`resume` and `steer` continue the
-  child's session; `steer` delivers your message into the running turn at its next safe point — or queues it as the next
-  turn when no link reaches the child — without interrupting either). Completions and steer replies are delivered as the
-  original's `subagent-notify` completion notifications that wake the session (siblings finishing together arrive as one
-  grouped message) and render in the transcript as one compact `● …` line each (the port renders every notice; the
-  original keeps a plain background success out of the transcript). The original defaults to async; the port keeps the foreground default. `bg_wait` is not ported;
+  run lives in the fleet views. `subagent_status`, `subagent_stop` (taking `ids`, or `interrupt: true` to pause),
+  `subagent_resume` and `subagent_steer` manage it (`subagent_resume` and `subagent_steer` continue the child's session;
+  `subagent_steer` delivers your message into the running turn at its next safe point — or queues it as the next turn when
+  no link reaches the child — without interrupting either). Completions and steer replies are delivered as the original's
+  `subagent-notify` completion notifications that wake the session (siblings finishing together arrive as one grouped
+  message) and render in the transcript as one compact `● …` line each (the port renders every notice; the original keeps a
+  plain background success out of the transcript). The original defaults to async; the port keeps the foreground default.
+  `subagent_status` shows each child's context usage (`ctx 84k/200k (42%)`) next to the tokens it spent when its model's
+  context window is known. Host events `task:subagent:lifecycle` (foreground single runs) and `subagent:jobs-changed` are
+  emitted in UI sessions;
 - `subagent {agent, task, timeoutMs: 120000, output: "notes/report.md"}` takes the original's run options. `timeoutMs`
   (alias `maxRuntimeMs`, same value or one alone) is the run's deadline: the child is stopped at it with the original's
   `Subagent timed out after <n>ms.`, and a run without one gets the original's 30-minute single-agent default. `output`
@@ -162,7 +172,7 @@ in the original's rows and text:
 - the **async agents view** is the `subagent-async` widget under the editor, live while children run: one child is an
   `async subagent <agent> · background` block with its `Step 1/1` row, its task and its activity (`⎿`), several children sit
   under the `● Async agents · background` header, and a finished child collapses to `✓ <agent> · complete · <elapsed>`;
-- the **fleet inspector** is `/subagents-fleet` (and `subagent({ action: "status", view: "fleet" })`): the original's
+- the **fleet inspector** is `/subagents-fleet` (and `subagent_status({view:"fleet"})`): the original's
   inspector overlay (a centred 95% frame with the roster, the detail pane and the key footer, driven by the original's
   keys: `↑/k` `↓/j` select, `K`/`J` scroll, `r` refresh, `Esc` close, `D` stops the selected run, `s` composes a steer
   message (Enter sends, Esc cancels); `p` and `x` show the port's refusal text where the original runs Prompt
@@ -172,9 +182,9 @@ in the original's rows and text:
   original's text: `Subagent fleet: N tracked`, `Foreground runs:`, `Recent runs:` with the session paths the port keeps
   (a port addition: the port runs children in the foreground), and the `Commands:` block.
 
-`subagent({ action: "status" })` lists the active runs; `{ action: "status", id }` shows one run's block and, with
-`view: "transcript"` (`index` picks the step of a chain), the child's live transcript while it runs (its session entries
-as the original's live view) and its result transcript tail once it settles. The inspector's Prompt Audit is not
+`subagent_status({})` lists the active runs; `subagent_status({id})` shows one run's block (with context usage when known)
+and, with `view: "transcript"` (`index` picks the step of a chain), the child's live transcript while it runs (its session
+entries as the original's live view) and its result transcript tail once it settles. The inspector's Prompt Audit is not
 ported (Enter's Windows Terminal tab is the port's Inspect — see above); the detail pane shows the child's live
 transcript and the progress rows the port can fill
 (current tool, turns, tools, tokens); rows it cannot fill are omitted.
@@ -188,39 +198,36 @@ the restore rebuilds it.
 
 ## What is ported
 
-Frontmatter parsing, agent and chain definitions (discovery in the project, the user's directories and the builtin set,
-precedence project over user over builtin, packages, aliases, name resolution), markdown chain files (parse and write), the
-`subagent` tool's `list`, `get` and `status`, the `subagents_enable` loader, running one agent or a chain through a child
+Frontmatter parsing (YAML comments in list values ignored, quoted names in `tools`/`excludeTools`/`extensions` unquoted,
+exact empty lines preserved inside nested indented blocks), agent and chain definitions (discovery in the project, the
+user's directories and the builtin set, precedence project over user over builtin, packages, aliases, name resolution,
+`+name`/`-name` tool modifiers rejected before launch, project trust honored for discovery, settings and explicit project
+scope), markdown chain files (parse and write), the `subagent_agents` list (30-agent cap + search + suggestions), `get`,
+the v0.91 `subagent` start-only tool and the core management tools (`subagent_status`, `subagent_steer`, `subagent_resume`,
+`subagent_stop`, `subagent_reply`; `subagent_wait` declared and refused), running one agent or a chain through a child
 process (a Go addition: the original runs children through its own executor and scripted workflows), and the runs'
-control: `async: true` detached runs and the `stop`, `interrupt`, `resume` and `steer` actions. `includeProgress` carries
-the run's full progress record (the original's AgentProgress) in the result.
+control: `async: true` detached runs and the stop/interrupt/resume/steer tools. `includeProgress` carries the run's full
+progress record (the original's AgentProgress) in the result. Fork context keeps signed Anthropic thinking verbatim and
+drops trailing unanswered assistant/tool-call messages. `agentOverrides`/`agentOverridesByProvider` are validated with
+typo suggestions and known thinking levels. Literal `"null"`/`"false"` placeholders some models send are ignored. The
+extension config (`~/.pi/agent/extensions/subagent/config.json`) refuses the removed `toolActivation`,
+`toolDescriptionMode` and `waitTool` keys and honors `enableSlashCommands: false`.
 
-**Not ported, and refused:** parallel runs, scripted workflows (`workflow`, `workflowScript`,
-`workflowScriptPath`) and the legacy `tasks`/`chain` inputs, council mode, worktree isolation, the fleet inspector's
-Prompt Audit and tool details, the supervisor channel, the watchdog, missions, profiles,
-`agentOverrides` other than `model` and `thinking`, `.chain.json` chains, `bg_wait`, the management actions other than
-`list`, `get`, `status`, `stop`, `interrupt`, `resume`, `steer`, `reply` and the four `inspector.*` actions. The tool honors `agent`, `task`, `agentScope`, `cwd`, `model`,
-`timeoutMs`, `maxRuntimeMs`, `checkpointBeforeDeadlineMs` and `output` (the run's deadline, its pre-deadline checkpoint
-steer and its output file),
-`async` (true detaches the child), for `list` and `get`, `action`, `agent` and `agentScope` (and `capabilities` for `list`),
-for `status`, `id`, `view`, `index`, `lines` and `includeProgress` (validated as at a run; the original's status
-reads nothing of it — only a run's result carries progress), for `stop`, `id` and `message` (accepted and ignored: the
-original's stop reads nothing of it), for `interrupt`, `id`, for `steer`, `id` and `message`, for
-`reply`, `id` and `message` (a supervisor's answer to a parked child question), for the four `inspector.*` actions
-(`open`, `command`, `status`, `close`) `id` (or `runId`), `index`, `dir` and `focus` — the original's inspector
-dispatcher (inspectors.go: `command` prints the standalone `pig --session <file>` command, `open` goes to the first
-available plugin — the port's built-in one is the Windows Terminal tab — and `status`/`close` answer from the plugin
-that owns the run), and
-for `resume`, `id`, `message` (or `task`), `timeoutMs`, `maxRuntimeMs`, `checkpointBeforeDeadlineMs` and `cwd` — the revived
-run's deadline and checkpoint steer, with no default deadline when none is given, as the original's resume applies
-none; `model` on a resume is answered with the original's own error (it reuses the persisted child model); and `cwd`
-as the original's request cwd — the run's recorded directory is the revived run's (checked before the revival with the
-original's `Async run '<id>' required cwd does not exist: <cwd>`), the call's only when the run recorded none. Any other
-parameter or action, and the tools `bg_wait` and `subagent_supervisor` (declared so the model sees the original's tools), is refused
-with one message and nothing runs:
+**Not ported, and refused:** parallel runs, scripted workflows (`workflow`, `workflowScript`, `workflowScriptPath`,
+`subagent_workflow`) and `tasks`/`chain` inputs, council mode, worktree isolation, the fleet inspector's Prompt Audit and
+tool details, the supervisor channel (`subagent_supervisor` removed), the watchdog, missions, profiles, rare tool families
+(deferred `subagent_*` tools), `.chain.json` chains, `subagent_wait`, and the `inspector.*` actions except where reached
+through the port's own dispatcher. `subagent` honors `agent`, `task`, `cwd`, `model`, `label`, `timeoutMs`
+(`maxRuntimeMs` alias), `async`, `context`, `outputMode`, `output`, `includeProgress` and `checkpointBeforeDeadlineMs`
+(top-level or under `options`); `subagent_agents` honors `agent`, `search`, `agentScope`, `cwd` (and `options.search`);
+`subagent_status` honors `id`, `view`, `index`, `lines` and `includeProgress` (validated); `subagent_steer` honors `id`,
+`message`, `mode` (and ignores `index`); `subagent_resume` honors `id`, `message`/`task`, `options` (`timeoutMs`,
+`maxRuntimeMs`, `checkpointBeforeDeadlineMs`, `cwd`, `model`, `context`, `outputMode`, `async`); `subagent_stop` honors
+`ids`, `interrupt` (a list gets one reply line per id); `subagent_reply` honors `replyTo` (or `to`), `message`. Any other
+parameter, the old `subagent({action: ...})` shape, or an unported tool is refused with one message and nothing runs:
 
-> @pi-in-go/pigpen-subagents (Go port) does not support the `acceptance` option yet. Install the original extension, npm:pi-subagents@0.73.1, which runs unchanged in PiG.
+> @pi-in-go/pigpen-subagents (Go port) does not support the `acceptance` option yet. Install the original extension, npm:pi-subagents@0.91.0, which runs unchanged in PiG.
 
 The original's slash commands other than the port's own `/run-chain` and the fleet inspector's `/subagents-fleet` (`/run`,
-`/subagents`, `/subagents-stop`, `/prompt-workflow`, ...) are not registered, and neither are its skills and prompt
-templates. See [port/PORT.md](port/PORT.md).
+`/subagents`, `/subagents-stop`, `/prompt-workflow`, ...) are not registered (and neither are either command when
+`enableSlashCommands: false`), and neither are its skills and prompt templates. See [port/PORT.md](port/PORT.md).

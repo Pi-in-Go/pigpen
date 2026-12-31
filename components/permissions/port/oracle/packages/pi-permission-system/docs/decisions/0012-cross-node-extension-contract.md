@@ -11,6 +11,7 @@ Accepted.
 Amended 2026-08-21 with decision 7's reclassification ([#794]): the ready latch and the locator's reclaimed spelling both ship as **major**, not the single minor this record originally classified.
 Amended 2026-08-30 ([#796]): decision 7's deferred removal is taken — the process-root slot, its reader, and the [#302] child guard are deleted in a further major.
 Amended 2026-09-01 ([#793]): decision 1 gains a third category — a **fact-shaping** registration's lookup may cross an in-process node boundary, which closes decision 6's converse hazard for in-process children without moving where any registration lands.
+Amended 2026-11-16 by `docs/decisions/0016-policy-channels.md` §6: an in-process child reads its parent's unrestricted mode through a process-global entry, one mode fact crossing decision 1's boundary; no registration or live authority moves.
 This decision settles the contract between three parties — pi-permission-system, subagent implementations, and sibling permission extensions — for a Pi process that hosts more than one session node.
 It fixes the one architectural lie the parties currently work around (a session-boundary-crossing service accessor), names the one supported adapter convention for subagent implementations, and classifies every adopted mechanism against the events stability guarantee.
 It composes with `docs/decisions/0007-model-judge-authorizer-chain-adr.md` (whose §7, one chain per node, it reaffirms unamended) and with pi-subagents [ADR-0002] (whose inverted dependency it leaves untouched).
@@ -54,8 +55,7 @@ Four facts constrain every candidate below, each re-verified against source at b
 
 Process shape changes the symptom, not the question.
 An in-process child (registry-detected) resolves the parent's service and throws; an own-process child (env-detected) publishes its own service, and a link registration succeeds into a registry nothing reads.
-Both node shapes answer "should this node host a consulted link?"
-identically: no, because both relay.
+Both node shapes answer "should this node host a consulted link?" identically: no, because both relay.
 Any fix keyed on "am I a registered in-process child" is process-specific by construction and leaves the silent case silently wrong.
 
 ### Objectives
@@ -285,7 +285,8 @@ Decision 6 names the converse hazard and states the contract cannot prevent it.
 Checked against pi-subagents' actual exclusion semantics, the hazard is narrower than that reads and it *is* preventable for an in-process child.
 
 Excluding a package keeps the tools it registers out of children too, so exclusion normally removes a tool and its extractor together and weakens nothing.
-A gap needs a **split** between providers: package A registers tool `deploy` whose path lives under `input.target`, package B registers the extractor for it, and the operator excludes only B. The child then holds `deploy` with its path undeclared, its `path` / `external_directory` gates never run for that call, and the parent gates its own calls correctly — so the weakening is visible nowhere.
+A gap needs a **split** between providers: package A registers tool `deploy` whose path lives under `input.target`, package B registers the extractor for it, and the operator excludes only B.
+The child then holds `deploy` with its path undeclared, its `path` / `external_directory` gates never run for that call, and the parent gates its own calls correctly — so the weakening is visible nowhere.
 
 Decision 1 splits registrations into recorded authority and live authority.
 It is silent on a third category, because that category was assumed complete in every node: **fact-shaping** registrations — extractors and formatters — which turn a call's raw input into a fact about it.

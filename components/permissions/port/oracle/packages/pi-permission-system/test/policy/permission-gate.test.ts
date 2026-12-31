@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { DecisionSource } from "#src/authority/decision-source";
+import type { Decider } from "#src/authority/decider";
 import type { PermissionPromptDecision } from "#src/authority/permission-dialog";
 import {
   applyPermissionGate,
@@ -11,11 +11,11 @@ import {
 } from "#test/helpers/decision-fixtures";
 
 /** The recorded authority every arm that never escalates is decided by. */
-const POLICY_RULE: DecisionSource = {
+const POLICY_RULE: Decider = {
   kind: "rule",
   surface: "bash",
   pattern: "*",
-  origin: "global",
+  origin: { layer: "config", scope: "global", file: "/global.json" },
 };
 
 function makeParams(
@@ -71,7 +71,7 @@ describe("applyPermissionGate", () => {
             kind: "rule",
             surface: "bash",
             pattern: "*",
-            origin: "global",
+            origin: { layer: "config", scope: "global", file: "/global.json" },
           },
         },
       );
@@ -260,6 +260,66 @@ describe("applyPermissionGate", () => {
         action: "allow",
         decidedBy: DECIDED_BY_HUMAN,
         sessionGrant: { width: "family" },
+      });
+    });
+
+    describe("a decision whose ask a link narrowed", () => {
+      const narrowedGrants = [{ surface: "bash", pattern: "git commit *" }];
+
+      it("reports the grants the narrowed answer covers", async () => {
+        const params = makeParams({
+          state: "ask",
+          promptForApproval: vi.fn().mockResolvedValue({
+            approved: true,
+            state: "approved_for_session",
+            narrowedGrants,
+            decidedBy: DECIDED_BY_HUMAN,
+          } satisfies PermissionPromptDecision),
+          canGrantForSession: true,
+        });
+        const result = await applyPermissionGate(params);
+        expect(result).toStrictEqual({
+          action: "allow",
+          decidedBy: DECIDED_BY_HUMAN,
+          sessionGrant: { width: "proven", grants: narrowedGrants },
+        });
+      });
+
+      it("reports an empty list as empty, not as the gate's own suggestion", async () => {
+        const params = makeParams({
+          state: "ask",
+          promptForApproval: vi.fn().mockResolvedValue({
+            approved: true,
+            state: "approved_for_session",
+            narrowedGrants: [],
+            decidedBy: DECIDED_BY_HUMAN,
+          } satisfies PermissionPromptDecision),
+          canGrantForSession: true,
+        });
+        const result = await applyPermissionGate(params);
+        expect(result).toStrictEqual({
+          action: "allow",
+          decidedBy: DECIDED_BY_HUMAN,
+          sessionGrant: { width: "proven", grants: [] },
+        });
+      });
+
+      it("names no grants when the answer carries none", async () => {
+        const params = makeParams({
+          state: "ask",
+          promptForApproval: vi.fn().mockResolvedValue({
+            approved: true,
+            state: "approved_for_session",
+            decidedBy: DECIDED_BY_HUMAN,
+          } satisfies PermissionPromptDecision),
+          canGrantForSession: true,
+        });
+        const result = await applyPermissionGate(params);
+        expect(result).toStrictEqual({
+          action: "allow",
+          decidedBy: DECIDED_BY_HUMAN,
+          sessionGrant: { width: "proven" },
+        });
       });
     });
 

@@ -132,6 +132,8 @@ type oracleRunResult struct {
 	advice    *oracleAdvice
 	errorCode string
 	message   string
+	// tokens is uncached input and output tokens the consultation spent, whatever its outcome.
+	tokens float64
 }
 
 func buildBlockerOraclePrompt(goal *jsObject, reason string, attemptedActions []string, recentEvidence string) string {
@@ -295,8 +297,8 @@ func runBlockerOracle(args runBlockerOracleArgs) oracleRunResult {
 	if msg != "" {
 		return oracleRunResult{errorCode: "config", message: msg}
 	}
-	abortedResult := oracleRunResult{errorCode: "aborted", message: "Oracle consultation aborted."}
-
+	tokens := 0.0
+	withTokens := func(r oracleRunResult) oracleRunResult { r.tokens = tokens; return r }
 	var mu sync.Mutex
 	var submitted *oracleAdvice
 	schema, _ := parseJSON([]byte(oracleAdviceSchemaJSON))
@@ -318,11 +320,12 @@ func runBlockerOracle(args runBlockerOracleArgs) oracleRunResult {
 			return oracleToolResult{content: []oracleToolContent{{"text", "Advice recorded."}}}
 		},
 	}
+	abortedResult := oracleRunResult{errorCode: "aborted", message: "Oracle consultation aborted."}
 	provider := func(err error) oracleRunResult {
 		if args.aborted() {
-			return abortedResult
+			return withTokens(abortedResult)
 		}
-		return oracleRunResult{errorCode: "provider", message: err.Error()}
+		return withTokens(oracleRunResult{errorCode: "provider", message: err.Error()})
 	}
 	if args.createSession == nil {
 		return provider(errNoAuditorSessionFactory)
@@ -344,6 +347,14 @@ func runBlockerOracle(args runBlockerOracleArgs) oracleRunResult {
 	if err != nil {
 		return provider(err)
 	}
+	unsubscribe := session.subscribe(func(event auditorSessionEvent) {
+		if event.typ == "message_end" && event.message != nil && event.message.role == "assistant" {
+			mu.Lock()
+			tokens += event.message.tokens
+			mu.Unlock()
+		}
+	})
+	defer unsubscribe()
 	stopWatch := watchAbortSignal(args.signal, session.abort)
 	var promptErr error
 	preAborted := false
@@ -363,20 +374,20 @@ func runBlockerOracle(args runBlockerOracleArgs) oracleRunResult {
 		promptErr = session.prompt(buildBlockerOraclePrompt(args.goal, args.reason, attempted, args.recentEvidence))
 	}()
 	if preAborted {
-		return abortedResult
+		return withTokens(abortedResult)
 	}
 	if promptErr != nil {
 		return provider(promptErr)
 	}
 	if args.aborted() {
-		return abortedResult
+		return withTokens(abortedResult)
 	}
 	mu.Lock()
 	defer mu.Unlock()
 	if submitted == nil {
-		return oracleRunResult{errorCode: "invalid_output", message: "Oracle returned no structured advice."}
+		return withTokens(oracleRunResult{errorCode: "invalid_output", message: "Oracle returned no structured advice."})
 	}
-	return oracleRunResult{ok: true, advice: submitted}
+	return withTokens(oracleRunResult{ok: true, advice: submitted})
 }
 
 // ── armed follow-up marker (session-scoped) ────────────────────────────────

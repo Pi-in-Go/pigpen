@@ -67,8 +67,8 @@ func TestPermissionMerge(t *testing.T) {
 		eq(t, m(t, `{"bash":{"rm *":"deny","git *":"ask"}}`, `{"bash":{"rm *":"allow","npm *":"allow"}}`),
 			`{"bash":{"rm *":"allow","git *":"ask","npm *":"allow"}}`, "merged")
 	})
-	tw(t, f, "object replaces string", func(t *testing.T) {
-		eq(t, m(t, `{"tools":"ask"}`, `{"tools":{"Write":"deny"}}`), `{"tools":{"Write":"deny"}}`, "merged")
+	tw(t, f, "a string base survives a pattern-map override as its catch-all", func(t *testing.T) {
+		eq(t, m(t, `{"tools":"ask"}`, `{"tools":{"Write":"deny"}}`), `{"tools":{"*":"ask","Write":"deny"}}`, "merged")
 	})
 	tw(t, f, "string replaces object", func(t *testing.T) {
 		eq(t, m(t, `{"tools":{"Write":"deny"}}`, `{"tools":"allow"}`), `{"tools":"allow"}`, "merged")
@@ -122,12 +122,11 @@ func TestScopeMerge(t *testing.T) {
 		_, has := r.Origins["bash"]["ls *"]
 		eq(t, has, false, "ls")
 	})
-	tw(t, f, "full replacement (object over string): higher scope re-attributes the entire surface to its own origin", func(t *testing.T) {
+	tw(t, f, "a pattern-map override keeps a string base as its catch-all, which keeps its origin", func(t *testing.T) {
 		r := MergeScopesWithOrigins([]Scope{sc("global", `{"bash":"ask"}`, t), sc("project", `{"bash":{"git *":"deny"}}`, t)})
-		eq(t, marshalJSON(r.Permission, ""), `{"bash":{"git *":"deny"}}`, "merged")
+		eq(t, marshalJSON(r.Permission, ""), `{"bash":{"*":"ask","git *":"deny"}}`, "merged")
 		eq(t, r.Origins["bash"]["git *"], "project", "git")
-		_, has := r.Origins["bash"]["*"]
-		eq(t, has, false, "star")
+		eq(t, r.Origins["bash"]["*"], "global", "star")
 	})
 	tw(t, f, "applies four-scope precedence in lowest→highest order (global → project → agent → project-agent)", func(t *testing.T) {
 		r := MergeScopesWithOrigins([]Scope{sc("global", `{"read":"ask"}`, t), sc("project", `{"write":"deny"}`, t), sc("agent", `{"bash":"deny"}`, t), sc("project-agent", `{"mcp":"allow"}`, t)})

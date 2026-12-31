@@ -6,40 +6,28 @@ import (
 	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
-// agentReasons drops the reasons that are trace-only: they stay in the trace, the agent is not told
-// (extension.ts agentDeliveryReasons).
-func agentReasons(v Verdict) []string {
-	drop := map[int]bool{}
+// agentDeliveryReasons removes the trace-only off-task reason at the agent boundary (a hold's reason);
+// intent mismatch and should-proceed remain in the reasons. (extension-core `agentDeliveryReasons`.)
+func agentDeliveryReasons(v Verdict) []string {
+	drop := -1
 	if v.OffTaskTraceOnly && v.OffTaskTraceOnlyReasonIndex >= 0 {
-		drop[v.OffTaskTraceOnlyReasonIndex] = true
-	}
-	if v.ShouldProceedTraceOnly && v.ShouldProceedTraceOnlyReasonIndex >= 0 {
-		drop[v.ShouldProceedTraceOnlyReasonIndex] = true
-	}
-	if v.IntentTraceOnly && v.IntentTraceOnlyReasonIndex >= 0 {
-		drop[v.IntentTraceOnlyReasonIndex] = true
+		drop = v.OffTaskTraceOnlyReasonIndex
 	}
 	var out []string
 	for i, r := range v.Reasons {
-		if !drop[i] {
+		if i != drop {
 			out = append(out, r)
 		}
 	}
 	return out
 }
 
-// deliveryVerdict is the verdict with the trace-only reasons and steer flags removed.
+// deliveryVerdict is the verdict with the trace-only off-task reason and steer flag removed.
 func deliveryVerdict(v Verdict) Verdict {
 	d := v
-	d.Reasons = agentReasons(v)
+	d.Reasons = agentDeliveryReasons(v)
 	if v.OffTaskTraceOnly {
 		d.OffTaskSteer = false
-	}
-	if v.ShouldProceedTraceOnly {
-		d.ShouldProceedSteer = false
-	}
-	if v.IntentTraceOnly {
-		d.IntentMismatch = false
 	}
 	return d
 }
@@ -81,6 +69,29 @@ func confirmMessage(v Verdict) string {
 
 func blockResult(reason string) any { return map[string]any{"block": true, "reason": reason} }
 
+func hasPatternID(patterns []PatternHit, id string) bool {
+	_, ok := patternByID(patterns, id)
+	return ok
+}
+
+func patternByID(patterns []PatternHit, id string) (PatternHit, bool) {
+	for _, h := range patterns {
+		if h.ID == id {
+			return h, true
+		}
+	}
+	return PatternHit{}, false
+}
+
+// configHoldNames extracts the config file names a warden-config-write hit names.
+func configHoldNames(h PatternHit) string {
+	names := strings.TrimPrefix(h.Label, "writes pi-warden's own config ")
+	if names == "" || names == h.Label {
+		return "its config"
+	}
+	return names
+}
+
 func (w *warden) onToolCall(ctx sdk.Context, data map[string]any) (any, error) {
 	cfg := w.config(ctx)
 	tool, _ := data["toolName"].(string)
@@ -95,11 +106,12 @@ func (w *warden) onToolCall(ctx sdk.Context, data map[string]any) (any, error) {
 	judge := w.judgeFor(ctx, cfg)
 	w.mu.Lock()
 	fallback := w.lastPrompt
+	configHome := w.configHome
 	w.stats.Inspected++
 	w.mu.Unlock()
 	call := ToolCallRef{ID: id, Tool: tool, Input: input}
 	conv := conversationOf(w.branchOf(ctx), id, fallback, call)
-	verdict := w.guard.Inspect(newContext(), call, conv, InspectOptions{Config: cfg.Action, Cwd: ctx.Cwd(), Judge: judge, Timeout: w.timeout(cfg), Git: w.opts.Git})
+	verdict := w.guard.Inspect(newContext(), call, conv, InspectOptions{Config: cfg.Action, Cwd: ctx.Cwd(), Judge: judge, Timeout: w.timeout(cfg), Git: w.opts.Git, ConfigHome: configHome})
 
 	dv := deliveryVerdict(verdict)
 	mode := w.mode(cfg, ctx)
@@ -118,38 +130,19 @@ func (w *warden) onToolCall(ctx sdk.Context, data map[string]any) (any, error) {
 		w.noteOnce(ctx, "err:"+verdict.Error, "warden: "+verdict.Error+" Judged checks are skipped for this call (offline patterns still apply).")
 	}
 
-	// What the agent is told about a call that runs (or that will not): the plan gap, the off-task drift.
-	var notes []string
-	if verdict.IntentMismatch && !verdict.IntentTraceOnly {
-		notes = append(notes, IntentSteer(verdict))
-	}
-	if verdict.OffTaskSteer && !verdict.OffTaskTraceOnly {
-		notes = append(notes, OffTaskSteer(verdict))
-	}
-	if verdict.ShouldProceedSteer && !verdict.ShouldProceedTraceOnly {
-		notes = append(notes, ShouldProceedMessage(verdict))
-	}
-	deliverNotes := func() {
-		if len(notes) > 0 {
-			w.steer(ctx, cfg, false, strings.Join(notes, "\n\n"), "steer", false)
-		}
-	}
 	reasons := strings.Join(verdict.Reasons, "; ")
 	deliveredReasons := strings.Join(dv.Reasons, "; ")
+	configHold := hasPatternID(verdict.Patterns, ConfigHoldID)
 
 	switch verdict.Level {
 	case LevelWarn:
-		deliverNotes()
 		w.bump(func(s *stats) { s.Warned++ })
 		w.record(ctx, verdict, "warned")
 		if cfg.Notices && ctx.HasUI() {
 			ctx.Notify("warden · "+tool+": "+reasons, "warning")
-		} else if !ctx.HasUI() && len(dv.Reasons) > 0 {
-			w.steer(ctx, cfg, false, "pi-warden: this "+tool+" call ran with a warning ("+deliveredReasons+"). Nobody sees this in a headless run, so it is on you: if the flagged risk is expected, continue; otherwise fix it or ask the user before going on.", "steer", false)
 		}
 		return nil, nil
 	case LevelDeny:
-		deliverNotes()
 		w.bump(func(s *stats) { s.Held++ })
 		w.record(ctx, verdict, "blocked")
 		if cfg.Notices && ctx.HasUI() {
@@ -158,7 +151,6 @@ func (w *warden) onToolCall(ctx sdk.Context, data map[string]any) (any, error) {
 		return blockResult("pi-warden blocked this " + tool + " call (" + deliveredReasons + "). A deny rule matched; this command is not allowed to run. Ask the user if this is genuinely required."), nil
 	case LevelConfirm:
 	default:
-		deliverNotes()
 		w.record(ctx, verdict, "allowed")
 		return nil, nil
 	}
@@ -175,7 +167,6 @@ func (w *warden) onToolCall(ctx sdk.Context, data map[string]any) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		deliverNotes()
 		if allowed, _ := answer.(bool); allowed {
 			w.record(ctx, verdict, "allowed by you")
 			return nil, nil
@@ -187,21 +178,29 @@ func (w *warden) onToolCall(ctx sdk.Context, data map[string]any) (any, error) {
 	if dialogRule && ctx.HasUI() {
 		return askUser()
 	}
+	// Nobody can approve the hold without a UI, and a write to warden's own config switches a check off: it is
+	// blocked in every mode there.
+	if configHold && !ctx.HasUI() {
+		names := "its config"
+		if hit, ok := patternByID(verdict.Patterns, ConfigHoldID); ok {
+			names = configHoldNames(hit)
+		}
+		w.bump(func(s *stats) { s.Held++ })
+		w.guard.Hold(conv.Task)
+		w.record(ctx, verdict, "held")
+		return blockResult("pi-warden held this " + tool + " call: it writes pi-warden's own config (" + names + "), which can switch a check off. Nothing was written. Do not retry it: ask the user to change that file."), nil
+	}
 	switch mode {
 	case "advise":
-		deliverNotes()
 		w.bump(func(s *stats) { s.Warned++ })
 		w.record(ctx, verdict, "advised")
 		if cfg.Notices && ctx.HasUI() {
 			ctx.Notify("warden · "+tool+" (advise mode, not held): "+reasons, "warning")
-		} else if !ctx.HasUI() {
-			w.steer(ctx, cfg, false, "pi-warden: this "+tool+" call ran with a warning ("+deliveredReasons+"). Nobody sees this in a headless run, so it is on you: if the flagged risk is expected, continue; otherwise fix it or ask the user before going on.", "steer", false)
 		}
 		return nil, nil
 	case "confirm":
 		return askUser()
 	}
-	deliverNotes()
 	w.bump(func(s *stats) { s.Held++ })
 	w.guard.Hold(conv.Task)
 	w.record(ctx, verdict, "held")

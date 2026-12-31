@@ -1,7 +1,7 @@
 {
   "name": "@pi-in-go/pigpen-permissions",
   "version": "0.1.1",
-  "description": "Go port of pi-permission-system: allow, ask and deny rules for tool calls, with last-match-wins wildcard patterns and a tool_call gate (partial: the rule engine and tool-name gating; everything else is refused with a message that names the original, not allowed)",
+  "description": "Go port of pi-permission-system 58.1.3: allow, ask and deny rules for tool calls, with wildcard rules, structured origins, directional path and skill gates, bash wrapper analysis, self-protection, prompt timeout and session-only auto-approve (partial: see port/PORT.md)",
   "keywords": [
     "pig-package",
     "permissions",

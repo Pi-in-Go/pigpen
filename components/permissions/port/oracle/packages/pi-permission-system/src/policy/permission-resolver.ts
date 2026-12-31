@@ -4,23 +4,43 @@ import type {
   ResolvedAccessIntent,
 } from "#src/access-intent/access-intent";
 import { surfaceFamilyMembers } from "#src/access-intent/path-surfaces";
+import type { PolicyIssueSource } from "#src/config/policy-issue-reporter";
 import type { SkillPermissionChecker } from "#src/exposure/skill-prompt-sanitizer";
 import type { SessionRules } from "#src/session/session-rules";
 import type { PermissionCheckResult, PermissionState } from "#src/types";
 import type { ScopedPermissionManager } from "./permission-manager";
-import { mostRestrictiveOf } from "./restrictiveness";
+import { mostRestrictiveBy, mostRestrictiveOf } from "./restrictiveness";
 import type { Rule } from "./rule";
+import { type ConfigRule, isConfigRule } from "./rule-suspension";
+import type { RuleInEffect } from "./rules-in-effect";
+import type { SuspendedDeciders } from "./suspension-audit";
 
 /**
  * Answers an {@link AccessIntent} a gate emits, applying the current session
  * rules internally.
  *
- * A single `resolve(intent)` entry point means adding a gate cannot widen the
- * resolver surface, and a test fixture cannot stub one resolution method and
- * forget another (the #393 false-green class) — #478.
+ * Constraint: a single `resolve(intent)` entry point. Adding a gate then cannot
+ * widen the resolver surface, and a test fixture cannot stub one resolution
+ * method and forget another (the #393 false-green class) — #478.
  */
 export interface ScopedPermissionResolver {
   resolve(intent: AccessIntent): PermissionCheckResult;
+}
+
+/**
+ * What a gate asks of the policy to make a session suggestion deny-aware: the
+ * config `deny` patterns a session pattern, given its spellings, would cover.
+ *
+ * A separate role from {@link ScopedPermissionResolver}, which stays
+ * single-method so a fixture cannot stub one resolution method and forget
+ * another.
+ */
+export interface DenyCoverage {
+  denyPatternsCoveredBy(
+    surface: string,
+    spellings: readonly string[],
+    agentName?: string,
+  ): readonly string[];
 }
 
 /**
@@ -54,6 +74,22 @@ function toResolvedIntent(
 }
 
 /**
+ * Ask `ask` about `intent` on each directional member of its surface family, in
+ * member order, or about `intent` alone when its surface is no family.
+ */
+function overFamilyMembers<T>(
+  intent: AccessIntent | PathValuesAccessIntent,
+  ask: (member: ResolvedAccessIntent) => T,
+): [T, ...T[]] {
+  const resolved = toResolvedIntent(intent);
+  const members = surfaceFamilyMembers(resolved.surface);
+  if (members === null) return [ask(resolved)];
+  const [first, ...rest] = members;
+  const askMember = (surface: string): T => ask({ ...resolved, surface });
+  return [askMember(first), ...rest.map(askMember)];
+}
+
+/**
  * Concrete collaborator that owns the resolution surface.
  *
  * Holds a `ScopedPermissionManager` and a `SessionRules` store, composing
@@ -64,7 +100,12 @@ function toResolvedIntent(
  * - `sessionRules` — narrowed to `getRuleset` (ISP: the resolver only reads, never records)
  */
 export class PermissionResolver
-  implements ScopedPermissionResolver, SkillPermissionChecker
+  implements
+    ScopedPermissionResolver,
+    DenyCoverage,
+    SkillPermissionChecker,
+    PolicyIssueSource,
+    SuspendedDeciders
 {
   constructor(
     private readonly permissionManager: ScopedPermissionManager,
@@ -77,35 +118,51 @@ export class PermissionResolver
    * `matchValues()` before handing a string-based intent to the manager.
    *
    * Also accepts a pre-fixed `path-values` intent (the forwarded-serving wire,
-   * #597) — a passthrough, since it is already a `ResolvedAccessIntent`. The
-   * gate-facing {@link ScopedPermissionResolver} interface stays narrow
-   * (`AccessIntent` only); this wider acceptance is available only through the
-   * concrete `PermissionResolver` instance the composition root holds.
+   * #597) — a passthrough, since it is already a `ResolvedAccessIntent`.
+   * Constraint: the gate-facing {@link ScopedPermissionResolver} interface
+   * stays narrow (`AccessIntent` only); this wider acceptance is available only
+   * through the concrete `PermissionResolver` instance the composition root
+   * holds.
    *
    * An intent naming a bare surface family (`path`, `external_directory`) is
    * folded over the family's directional members, most-restrictive (ADR 0013
-   * §10's fail-closed base case). The fold lives here rather than in the gates
-   * because this is the one entry point the gates, `LocalPermissionsService`,
-   * and `ServingPolicy` all share — a serving node resolving a forwarded child
-   * request against an emptied bare surface would stop hard-denying what the
-   * parent's config denies (the #712 defect class).
+   * §10's fail-closed base case). Constraint: the fold lives here rather than
+   * in the gates, because this is the one entry point the gates,
+   * `LocalPermissionsService`, and `ServingPolicy` all share — a serving node
+   * resolving a forwarded child request against an emptied bare surface would
+   * stop hard-denying what the parent's config denies (the #712 defect class).
+   *
+   * Constraint: see constraints.md, "No rule sits on a bare path family".
    */
   resolve(
     intent: AccessIntent | PathValuesAccessIntent,
   ): PermissionCheckResult {
-    const resolved = toResolvedIntent(intent);
     const sessionRuleset = this.sessionRules.getRuleset();
-    const members = surfaceFamilyMembers(resolved.surface);
-    if (members === null) {
-      return this.permissionManager.check(resolved, sessionRuleset);
-    }
-    const [first, ...rest] = members;
-    const checkMember = (surface: string): PermissionCheckResult =>
-      this.permissionManager.check({ ...resolved, surface }, sessionRuleset);
-    return mostRestrictiveOf([
-      checkMember(first),
-      ...rest.map((surface) => checkMember(surface)),
-    ]);
+    return mostRestrictiveOf(
+      overFamilyMembers(intent, (member) =>
+        this.permissionManager.check(member, sessionRuleset),
+      ),
+    );
+  }
+
+  /**
+   * The suspended rule that would decide `intent` were nothing suspended, or
+   * `null` when an active rule would.
+   *
+   * Constraint: folded over a bare surface family as {@link resolve} folds it,
+   * so it names the rule whose answer that check would have returned.
+   */
+  suspendedRuleDeciding(
+    intent: AccessIntent | PathValuesAccessIntent,
+  ): ConfigRule | null {
+    const sessionRuleset = this.sessionRules.getRuleset();
+    const { rule, suspended } = mostRestrictiveBy(
+      overFamilyMembers(intent, (member) =>
+        this.permissionManager.ruleDecidingAsWritten(member, sessionRuleset),
+      ),
+      (decider) => decider.rule.action,
+    );
+    return suspended && isConfigRule(rule) ? rule : null;
   }
 
   /**
@@ -139,7 +196,47 @@ export class PermissionResolver
     return this.permissionManager.isToolFullyDenied(toolName, agentName);
   }
 
-  getConfigIssues(agentName?: string): string[] {
-    return this.permissionManager.getConfigIssues(agentName);
+  /**
+   * The config `deny` patterns a session pattern, given its spellings, would
+   * cover.
+   *
+   * A bare surface family (`path`, `external_directory`) is folded over its
+   * directional members, each deny once in member order: sugar expansion
+   * leaves no composed rule on the bare name, and a grant there is recorded
+   * on both members.
+   */
+  denyPatternsCoveredBy(
+    surface: string,
+    spellings: readonly string[],
+    agentName?: string,
+  ): string[] {
+    const members = surfaceFamilyMembers(surface) ?? [surface];
+    return [
+      ...new Set(
+        members.flatMap((member) =>
+          this.permissionManager.denyPatternsCoveredBy(
+            member,
+            spellings,
+            agentName,
+          ),
+        ),
+      ),
+    ];
+  }
+
+  getPolicyIssues(agentName?: string): string[] {
+    return this.permissionManager.getPolicyIssues(agentName);
+  }
+
+  /**
+   * Every rule in effect for `agentName`, the session layer included, in
+   * evaluation order; the session ruleset is this resolver's own, as in
+   * {@link resolve}.
+   */
+  rulesInEffect(agentName?: string): RuleInEffect[] {
+    return this.permissionManager.rulesInEffect(
+      this.sessionRules.getRuleset(),
+      agentName,
+    );
   }
 }

@@ -114,7 +114,40 @@ func blockPrefix(raw string) string {
 	return ""
 }
 
-func stripBlock(raw string, folded bool) string {
+func stripBlockLines(lines []string, folded, literal bool) string {
+	if !folded && !literal {
+		// Drop exactly-empty edge lines, and every line from the first exactly-empty one after
+		// the last content line, so nested values without inner blank lines parse as before.
+		lastContent := -1
+		for i := len(lines) - 1; i >= 0; i-- {
+			if jsTrim(lines[i]) != "" {
+				lastContent = i
+				break
+			}
+		}
+		end := -1
+		for i := lastContent + 1; i < len(lines); i++ {
+			if lines[i] == "" {
+				end = i
+				break
+			}
+		}
+		start := 0
+		for start < len(lines) && lines[start] == "" {
+			start++
+		}
+		if start >= len(lines) {
+			return ""
+		}
+		if end < 0 {
+			end = len(lines)
+		}
+		if end < start {
+			end = start
+		}
+		lines = lines[start:end]
+	}
+	raw := strings.Join(lines, "\n")
 	prefix := blockPrefix(raw)
 	stripped := raw
 	if prefix != "" {
@@ -182,14 +215,20 @@ func ParseFrontmatter(content string) (Frontmatter, string) {
 	inBlock, folded, literal := false, false, false
 	currentIndent := 0
 	flush := func() {
-		fm.o.set(key, stripBlock(strings.Join(blockLines, "\n"), folded))
+		fm.o.set(key, stripBlockLines(blockLines, folded, literal))
 		inBlock, folded, literal = false, false, false
 		blockLines = nil
 	}
 	for _, line := range strings.Split(block, "\n") {
 		indent := jsFirstNonSpace(line)
 		trimmed := jsTrim(line)
-		if inBlock && (indent > currentIndent || ((folded || literal) && trimmed == "")) {
+		// Comment lines are content only inside a | or > block scalar. Elsewhere they must neither end a
+		// pending list block nor become part of its value.
+		if strings.HasPrefix(trimmed, "#") && !folded && !literal {
+			continue
+		}
+		// Exactly-empty lines are content of any pending block, whatever indicator opened it.
+		if inBlock && (indent > currentIndent || trimmed == "") {
 			blockLines = append(blockLines, line)
 			continue
 		}
@@ -201,7 +240,15 @@ func ParseFrontmatter(content string) (Frontmatter, string) {
 			continue
 		}
 		rawValue = jsTrim(rawValue)
-		quoted := len(rawValue) >= 1 && ((rawValue[0] == '"' && rawValue[len(rawValue)-1] == '"') || (rawValue[0] == '\'' && rawValue[len(rawValue)-1] == '\''))
+		quote := byte(0)
+		if len(rawValue) > 0 {
+			quote = rawValue[0]
+		}
+		nameList := k == "tools" || k == "excludeTools" || k == "mutationTools" || k == "extensions" || k == "subagentOnlyExtensions"
+		// `"read", "bash"` starts and ends with a quote, but it is a list. Keep those item quotes for the splitter.
+		quotedList := nameList && (quote == '"' || quote == '\'') &&
+			(strings.Contains(rawValue, string(quote)+",") || strings.Contains(rawValue, ", "+string(quote)))
+		quoted := !quotedList && len(rawValue) > 0 && (quote == '"' || quote == '\'') && rawValue[len(rawValue)-1] == quote
 		value := rawValue
 		if quoted {
 			if len(rawValue) >= 2 {
@@ -225,7 +272,20 @@ func ParseFrontmatter(content string) (Frontmatter, string) {
 	return fm, body
 }
 
+// stripListComment drops a trailing unquoted ` #...` comment from a block-list item: `(?:^|\s)#.*$`.
+func stripListComment(value string) string {
+	runes := []rune(value)
+	for i, r := range runes {
+		if r == '#' && (i == 0 || isJSSpace(runes[i-1])) {
+			return strings.TrimRightFunc(string(runes[:i]), isJSSpace)
+		}
+	}
+	return value
+}
+
 // ParseFrontmatterList normalizes a comma-separated or block-list value; nil stays nil (the key was absent).
+// A trailing ` #...` comment is dropped from unquoted `- item` lines. Single-line values are left alone because
+// ParseFrontmatter has already removed their quotes, so `"notes #1.md"` must survive.
 func ParseFrontmatterList(raw *string) []string {
 	if raw == nil {
 		return nil
@@ -233,20 +293,46 @@ func ParseFrontmatterList(raw *string) []string {
 	out := []string{}
 	for _, line := range strings.Split(*raw, "\n") {
 		value := jsTrim(line)
+		item := value
 		if strings.HasPrefix(value, "-") {
 			// /^-\s+(.+)$/: a dash, white space, then a non-empty rest without line terminators
 			rest := value[1:]
 			if r, _ := utf8.DecodeRuneInString(rest); rest != "" && isJSSpace(r) {
-				if item := strings.TrimLeftFunc(rest, isJSSpace); item != "" && !strings.ContainsAny(item, "\n\r\u2028\u2029") {
-					value = item
+				if candidate := strings.TrimLeftFunc(rest, isJSSpace); candidate != "" && !strings.ContainsAny(candidate, "\n\r\u2028\u2029") {
+					if strings.HasPrefix(candidate, "\"") || strings.HasPrefix(candidate, "'") {
+						item = candidate
+					} else {
+						item = stripListComment(candidate)
+					}
 				}
 			}
 		}
-		for _, part := range strings.Split(value, ",") {
+		for _, part := range strings.Split(item, ",") {
 			if p := jsTrim(part); p != "" {
 				out = append(out, p)
 			}
 		}
 	}
 	return out
+}
+
+// unquoteName removes one pair of matching single or double quotes around a list item.
+func unquoteName(value string) string {
+	if len(value) >= 2 && ((value[0] == '"' && value[len(value)-1] == '"') || (value[0] == '\'' && value[len(value)-1] == '\'')) {
+		return value[1 : len(value)-1]
+	}
+	return value
+}
+
+// ParseUnquotedList is ParseFrontmatterList with each item unquoted: a tool or extension name list whose items may
+// each be quoted, as in `"read", "bash"` or `- "read"`.
+func ParseUnquotedList(raw *string) []string {
+	list := ParseFrontmatterList(raw)
+	if list == nil {
+		return nil
+	}
+	for i, value := range list {
+		list[i] = unquoteName(value)
+	}
+	return list
 }

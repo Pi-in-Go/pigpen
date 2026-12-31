@@ -88,8 +88,8 @@ func commitGoalCompletion(c *core, opts completionCommitOpts) (r goalAgentResult
 	result, err := c.goalService.apply(c.st, goalMutationSpec{
 		reconcile:  falsePtr(),
 		focusToken: &token,
-		mutate: func(*jsObject) *jsObject {
-			return goalWith(opts.goal, "status", "complete", "stopReason", "agent", "updatedAt", nowIso())
+		mutate: func(current *jsObject) *jsObject {
+			return goalWith(current, "status", "complete", "stopReason", "agent", "updatedAt", nowIso())
 		},
 	})
 	if err != nil {
@@ -161,6 +161,73 @@ func runGoalCompletionFlow(c *core, completionSummary string) (goalAgentResult, 
 	// Append ledger: completion requested
 	c.goalService.appendEvents(c.st, []*jsObject{ledgerEvent("completion_requested", "goalId", goalID, "at", nowIso())})
 	cfg := loadGoalSettingsFileConfig(c.h.Cwd())
+	layered := loadGoalSettings(c.h.Cwd())
+	// Verify commands run first: the goal's own, then the `verify` setting. A failure rejects the completion without spending an audit.
+	verifyNote := ""
+	checkVerify := func(command string) (goalAgentResult, bool) {
+		c.h.Notify("Running verify command: "+command, "info")
+		base := c.h.Signal()
+		if base == nil {
+			base = context.Background()
+		}
+		verifyCtx, cancelVerify := context.WithCancel(base)
+		c.verifyAbort = cancelVerify
+		var result verifyResult
+		c.flush()
+		c.awaiting(func() {
+			c.await(func() { result = runVerifyCommand(c.h.Cwd(), command, 0, verifyCtx) })
+		})
+		c.verifyAbort = nil
+		cancelVerify()
+		if verifyCtx.Err() != nil {
+			return goalAgentResult{text: "Verify command cancelled. The goal remains active.", details: goalDetails(c.state(), "")}, true
+		}
+		if !result.ok {
+			how := "exited with code "
+			if result.exitCode != nil {
+				how += jsNumber(float64(*result.exitCode))
+			} else {
+				how += "unknown"
+			}
+			if result.timedOut {
+				how = "timed out"
+			}
+			output := result.output
+			if output == "" {
+				output = "(no output)"
+			}
+			return c.textResult("Goal completion rejected: the verify command `" + command + "` " + how + ". Fix the problem and request completion again.\n\n" + output), true
+		}
+		output := result.output
+		if output == "" {
+			output = "(no output)"
+		}
+		if verifyNote != "" {
+			verifyNote += "\n"
+		}
+		verifyNote += "The verify command `" + command + "` passed (exit 0). Output tail:\n" + output
+		return goalAgentResult{}, false
+	}
+	if !layered.disableContracts {
+		if command := extractVerifyCommand(gstr(auditTarget, "verificationContract")); command != "" {
+			if !isVerifyCommandTrusted(c.h.Cwd(), command) {
+				c.h.Notify("The verify command in this goal was not confirmed on this machine, so it was not run: "+command, "warning")
+			} else if rejected, rejectedOK := checkVerify(command); rejectedOK {
+				return rejected, nil
+			}
+		}
+		if commands, _, trusted, ok := settingsVerify(c.h.Cwd()); ok {
+			if !trusted {
+				c.h.Notify("The verify commands in the project settings were not confirmed on this machine, so they were not run: "+strings.Join(commands, ", "), "warning")
+			} else {
+				for _, command := range commands {
+					if rejected, rejectedOK := checkVerify(command); rejectedOK {
+						return rejected, nil
+					}
+				}
+			}
+		}
+	}
 	provider, _ := configString(cfg, "provider")
 	model, _ := configString(cfg, "model")
 	thinking, _ := configString(cfg, "thinkingLevel")
@@ -249,6 +316,12 @@ func runGoalCompletionFlow(c *core, completionSummary string) (goalAgentResult, 
 		}
 		warmContext = "Recent goal events (from the shared ledger):\n" + strings.Join(lines, "\n")
 	}
+	if verifyNote != "" {
+		if warmContext != "" {
+			warmContext += "\n"
+		}
+		warmContext += verifyNote
+	}
 	if previousAudit != nil && gstr(previousAudit, "verdict") == "disapproved" {
 		warmContext = warmContext + "\nPrevious rejection (verify whether resolved): " + utf16Prefix(gstr(previousAudit, "report"), 600)
 	}
@@ -281,6 +354,10 @@ func runGoalCompletionFlow(c *core, completionSummary string) (goalAgentResult, 
 	// and the progress callbacks reach the core meanwhile.
 	c.flush()
 	c.awaiting(func() { c.await(func() { auditor = runAuditor(args) }) })
+	// Bill the audit's tokens to the goal, whatever the verdict.
+	if auditor.tokens > 0 {
+		c.chargeGoalTokens(auditor.tokens)
+	}
 	// Clear abort controller — audit finished on its own
 	if c.auditAbortController != nil && auditCtx.Err() == nil {
 		c.auditAbortController = nil

@@ -3,7 +3,6 @@ import { getToolInputPath } from "#src/access-intent/tool-input-path";
 import type { PathNormalizer } from "#src/path/path-normalizer";
 import type { ScopedPermissionResolver } from "#src/policy/permission-resolver";
 import { buildPathAskPayload } from "#src/presentation/path-ask-payload";
-import { SessionApproval } from "#src/session/session-approval";
 import type { ToolAccessExtractorLookup } from "#src/tool-input/tool-access-extractor-registry";
 import type { GateDescriptor, GateResult } from "./descriptor";
 import {
@@ -11,7 +10,19 @@ import {
   buildPathGateLogContext,
   buildPathGatePromptDetails,
 } from "./helpers";
+import {
+  coveredDeniesFact,
+  PathSessionSuggester,
+} from "./path-session-suggester";
 import type { ToolCallContext } from "./types";
+
+/** What else the path gate is handed, when the pipeline has it. */
+interface PathGateOptions {
+  /** Extractors other extensions registered for their tools' paths. */
+  extractors?: ToolAccessExtractorLookup;
+  /** The session's path-grant suggester; absent, one over `normalizer` alone. */
+  suggester?: PathSessionSuggester;
+}
 
 /**
  * Build a pure descriptor for the cross-cutting path permission gate (tools).
@@ -25,7 +36,10 @@ export function describePathGate(
   tcc: ToolCallContext,
   resolver: ScopedPermissionResolver,
   normalizer: PathNormalizer,
-  extractors?: ToolAccessExtractorLookup,
+  {
+    extractors,
+    suggester = new PathSessionSuggester(normalizer),
+  }: PathGateOptions = {},
 ): GateResult {
   const { path: filePath, source: pathSource } = getToolInputPath(
     tcc.toolName,
@@ -39,10 +53,10 @@ export function describePathGate(
   // resolver folds over both directional members (ADR 0013 §10).
   const surface = capabilitySurfaceForTool("path", tcc.toolName);
 
-  // Emit an access-path intent so the resolver matches the lexical aliases
-  // *and* the canonical (symlink-resolved) form, the same set
-  // `external_directory` matches (#418, #486). A built-in tool's path is the
-  // file Pi's resolver opens, not the spelling the model typed.
+  // Constraint: emit an access-path intent, so the resolver matches the lexical
+  // aliases *and* the canonical (symlink-resolved) form, the same set
+  // `external_directory` matches (#418, #486). Constraint: a built-in tool's
+  // path is the file Pi's resolver opens, not the spelling the model typed.
   const accessPath = normalizer.forToolPath(tcc.toolName, filePath);
   const check = resolver.resolve({
     kind: "access-path",
@@ -58,9 +72,9 @@ export function describePathGate(
   // "path" key should not trigger path-level prompts (#58).
   if (check.matchedPattern === undefined) return null;
 
-  // Derive the approval patterns from the lexical absolute form so they match
-  // the policy values a later call produces.
-  const patterns = normalizer.approvalPatternsFor(accessPath);
+  const { approval, coveredDenies } = suggester.suggest([
+    { surface, path: accessPath },
+  ]);
 
   const payload = buildPathAskPayload({
     toolName: tcc.toolName,
@@ -75,12 +89,15 @@ export function describePathGate(
     surface,
     input: { path: filePath },
     payload,
-    sessionApproval: SessionApproval.forPatterns(surface, patterns),
-    promptDetails: buildPathGatePromptDetails(
-      tcc,
-      filePath,
-      accessFactsFromPath(surface, accessPath),
-    ),
+    sessionApproval: approval,
+    promptDetails: {
+      ...buildPathGatePromptDetails(
+        tcc,
+        filePath,
+        accessFactsFromPath(surface, accessPath),
+      ),
+      ...coveredDeniesFact(coveredDenies),
+    },
     logContext: buildPathGateLogContext(tcc, filePath, pathSource),
     decision: {
       surface,

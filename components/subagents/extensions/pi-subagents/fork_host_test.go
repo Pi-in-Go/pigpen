@@ -84,8 +84,8 @@ func TestForkContextContinuesABranchOfTheParentSession(t *testing.T) {
 	parentBody := "{\"type\":\"session\",\"id\":\"parent-1\"}\n{\"type\":\"message\",\"id\":\"m1\"}\n"
 	writeFile(t, parentFile, parentBody)
 	branchFile := filepath.Join(childDir, "2026-11-28T12-00-01-000Z_branch-42.jsonl")
-	// the branch carries an Anthropic assistant message with a signed thinking block: the launch must strip it
-	// (a signature is bound to the session that produced it and cannot be replayed into a branch)
+	// the branch carries an Anthropic assistant message with a signed thinking block: a verbatim fork keeps it (the
+	// signature is bound to the content and lets the child reuse the parent's prompt cache)
 	branchBody := "{\"type\":\"session\",\"id\":\"branch-42\"}\n" +
 		"{\"type\":\"message\",\"id\":\"m1\",\"message\":{\"role\":\"assistant\",\"provider\":\"anthropic\"," +
 		"\"content\":[{\"type\":\"thinking\",\"text\":\"hmm\",\"thinkingSignature\":\"sig\"},{\"type\":\"text\",\"text\":\"hi\"}]}}\n"
@@ -105,13 +105,13 @@ func TestForkContextContinuesABranchOfTheParentSession(t *testing.T) {
 	if !strings.Contains(joined, "--session-dir "+childDir+" --session-id branch-42") {
 		t.Errorf("the child continues the branch: %v", (*calls)[0].Args)
 	}
-	// the branch file is sanitized in place
+	// a verbatim fork keeps signed thinking
 	sanitized, err := os.ReadFile(branchFile)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(sanitized), "thinkingSignature") {
-		t.Errorf("the signed thinking block survived the fork: %s", sanitized)
+	if !strings.Contains(string(sanitized), "thinkingSignature") {
+		t.Errorf("the signed thinking block was dropped from a verbatim fork: %s", sanitized)
 	}
 	if !strings.Contains(string(sanitized), "\"hi\"") {
 		t.Errorf("the branch lost the message text: %s", sanitized)
@@ -211,5 +211,34 @@ func TestFreshContextKeepsAFreshSession(t *testing.T) {
 	}
 	if !strings.Contains(joined, "--session-id ") {
 		t.Errorf("a fresh run still pins its own session: %v", (*calls)[0].Args)
+	}
+}
+
+func TestForkContextDropsAnUnansweredTrailingToolCall(t *testing.T) {
+	cwd := t.TempDir()
+	writeFile(t, filepath.Join(cwd, ".pi", "agents", "helper.md"), agentMD("helper", "Helps", "You help."))
+	parentDir, childDir := t.TempDir(), t.TempDir()
+	parentFile := filepath.Join(parentDir, "2026-11-28T12-00-00-000Z_parent-1.jsonl")
+	writeFile(t, parentFile, "{\"type\":\"session\",\"id\":\"parent-1\"}\n")
+	branchFile := filepath.Join(childDir, "2026-11-28T12-00-01-000Z_branch-42.jsonl")
+	branchBody := "{\"type\":\"session\",\"id\":\"branch-42\"}\n" +
+		"{\"type\":\"message\",\"id\":\"u1\",\"message\":{\"role\":\"user\",\"content\":\"prompt\"}}\n" +
+		"{\"type\":\"message\",\"id\":\"a1\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"answered\"}]}}\n" +
+		"{\"type\":\"message\",\"id\":\"a2\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"toolCall\",\"id\":\"call-live\",\"name\":\"subagent\",\"arguments\":{}}]}}\n"
+	writeFile(t, branchFile, branchBody)
+	s := sessionHost{parentFile: parentFile, childDir: childDir, branchFile: branchFile, leaf: "leaf-9", branchID: "branch-42"}
+	h, calls := startForkHost(t, cwd, s)
+	_, failure := h.Tool("subagent", map[string]any{"agent": "helper", "task": "t", "context": "fork"})
+	eq(t, failure, "", "the forked launch")
+	eq(t, len(*calls), 1, "one child started")
+	written, err := os.ReadFile(branchFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(written), "call-live") {
+		t.Errorf("the unanswered trailing tool call survived the fork: %s", written)
+	}
+	if !strings.Contains(string(written), "\"answered\"") {
+		t.Errorf("the answered tail was lost: %s", written)
 	}
 }

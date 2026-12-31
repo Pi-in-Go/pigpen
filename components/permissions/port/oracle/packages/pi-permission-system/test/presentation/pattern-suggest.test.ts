@@ -1,9 +1,16 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
+  bashCoveredDenies,
   buildDirectionalSessionLabels,
+  buildEditedSessionLabels,
   buildForwardedScopeLabels,
+  buildPathAccessSessionLabel,
+  type CoveredDenies,
   describeGrantTarget,
+  NO_COVERED_DENIES,
+  suggestBashChainSessionPatterns,
   suggestBashPattern,
+  suggestBashSessionPattern,
   suggestMcpPattern,
   suggestPathSessionPattern,
   suggestSessionPattern,
@@ -61,6 +68,16 @@ describe("suggestBashPattern", () => {
     );
   });
 
+  describe("cd", () => {
+    it("keeps the directory in the pattern instead of every cd", () => {
+      expect(suggestBashPattern("cd sub")).toBe("cd sub*");
+    });
+
+    it("keeps the exact command for a bare cd", () => {
+      expect(suggestBashPattern("cd")).toBe("cd");
+    });
+  });
+
   it("returns empty for comment-only input", () => {
     expect(suggestBashPattern("# just a comment")).toBe("");
   });
@@ -69,6 +86,66 @@ describe("suggestBashPattern", () => {
     expect(suggestBashPattern("# description\nrm -rf ./build; echo done")).toBe(
       "rm *",
     );
+  });
+
+  describe("wrapper commands", () => {
+    describe("generalizes past the wrappers to the inner command", () => {
+      it.each([
+        ["nohup mytool argument", "nohup mytool *"],
+        ["nohup mytool", "nohup mytool *"],
+        ["nohup git status --short", "nohup git status *"],
+        ["nohup ./run.sh a", "nohup ./run.sh *"],
+        ["sudo aws s3 rm s3://bucket", "sudo aws s3 rm *"],
+        ["sudo FOO=bar mytool a", "sudo FOO=bar mytool *"],
+        ["env FOO=bar mytool argument", "env FOO=bar mytool *"],
+        ["doas mytool a", "doas mytool *"],
+        ["xargs mytool argument", "xargs mytool *"],
+        ["xargs -0 mytool a", "xargs -0 mytool *"],
+        ["xargs -n 1 mytool a", "xargs -n 1 mytool *"],
+        ["xargs -L1 mytool a", "xargs -L1 mytool *"],
+        ["timeout 5 mytool argument", "timeout 5 mytool *"],
+        ["nice -n 5 mytool a", "nice -n 5 mytool *"],
+        ["stdbuf -oL mytool a", "stdbuf -oL mytool *"],
+        ["flock /tmp/l mytool a", "flock /tmp/l mytool *"],
+        ["sudo -u root nohup mytool argument", "sudo -u root nohup mytool *"],
+      ])("%s suggests %s", (command, pattern) => {
+        expect(suggestBashPattern(command)).toBe(pattern);
+      });
+    });
+
+    describe("keeps the whole command when generalizing is unproven", () => {
+      it.each([
+        ["shell syntax", "sudo mytool $HOME"],
+        ["shell syntax", "timeout $T mytool a"],
+        ["shell syntax", "nice -n $N mytool a"],
+        ["shell syntax", "nice FOO=$Y mytool a"],
+        ["a non-literal inner command", "nohup ~/bin/mytool a"],
+        ["a non-breaking space inside a word", "nohup rm\u00a0-rf\u00a0x"],
+        ["a carriage return inside a word", "sudo rm\r-rf x"],
+        ["an opaque payload", "sudo bash -c mytool"],
+        ["an opaque payload", "sh -c ls"],
+        ["an opaque payload", "eval mytool a"],
+        ["a refused peel", "sudo -s mytool"],
+        ["a refused peel", "env -C /tmp mytool a"],
+        ["an exec clause", "find . -exec mytool x +"],
+        ["an exec clause", "fd x -x mytool"],
+        ["an opaque command line", "watch mytool x"],
+        ["an opaque command line", "parallel mytool ::: a"],
+        ["an unadmitted option", "timeout --sig KILL 5 mytool a"],
+        ["an unadmitted option", "flock -w 5 /tmp/l mytool a"],
+        ["an unadmitted option", "nohup -- mytool a"],
+        ["the peel depth", "nohup nohup nohup nohup nohup mytool a"],
+        ["a reserved word", "nohup if a"],
+        ["an xargs replacement", "xargs -I X mytool X first"],
+        ["an xargs replacement", "xargs -IX nohup X a"],
+        ["an xargs replacement", "xargs -i mytool a"],
+        ["an xargs replacement", "xargs --replace mytool a"],
+        ["an xargs replacement", "xargs --rep=X mytool X"],
+        ["an xargs replacement", "xargs -0I X mytool X"],
+      ])("%s: %s", (_reason, command) => {
+        expect(suggestBashPattern(command)).toBe(command);
+      });
+    });
   });
 });
 
@@ -213,6 +290,259 @@ describe("suggestPathSessionPattern", () => {
       label: 'Yes, allow read "c:\\projects\\app\\src\\*" for this session',
     });
   });
+
+  it("names the config denies its directory grant would cover", () => {
+    expect(
+      suggestPathSessionPattern(
+        "write",
+        ["/proj/src/a.ts"],
+        ["/proj/src/secrets/*", "src/keys/*"],
+      ),
+    ).toEqual({
+      surface: "write",
+      patterns: ["/proj/src/a.ts"],
+      label:
+        'Yes, allow write "/proj/src/a.ts" for this session (config denies "/proj/src/secrets/*", "src/keys/*")',
+    });
+  });
+});
+
+describe("buildEditedSessionLabels", () => {
+  it("names the edited bash patterns on both rows", () => {
+    expect(
+      buildEditedSessionLabels([
+        { surface: "bash", pattern: "git push origin *" },
+        { surface: "bash", pattern: "ls" },
+      ]),
+    ).toEqual({
+      sessionLabel: 'Yes, for this session: "git push origin *", "ls"',
+      widenedLabel:
+        'Yes, for this session in both directions: "git push origin *", "ls"',
+    });
+  });
+
+  it("names an edited directory approval by its contents", () => {
+    expect(
+      buildEditedSessionLabels([
+        { surface: "path_read", pattern: "/r" },
+        { surface: "path_read", pattern: "/r/*" },
+      ]).sessionLabel,
+    ).toBe('Yes, for this session: "/r/*"');
+  });
+});
+
+describe("buildPathAccessSessionLabel", () => {
+  it("names the target of a path-family grant", () => {
+    expect(
+      buildPathAccessSessionLabel([{ surface: "path", pattern: "/r/*" }]),
+    ).toBe('Yes, allow access to "/r/*" for this session');
+  });
+
+  it("names the config denies the grant would cover", () => {
+    expect(
+      buildPathAccessSessionLabel(
+        [{ surface: "path", pattern: "/r/a.ts" }],
+        ["/r/secrets/*"],
+      ),
+    ).toBe(
+      'Yes, allow access to "/r/a.ts" for this session (config denies "/r/secrets/*")',
+    );
+  });
+
+  it("labels nothing off the path families, whatever the denies", () => {
+    expect(
+      buildPathAccessSessionLabel(
+        [{ surface: "bash", pattern: "git *" }],
+        ["git push *"],
+      ),
+    ).toBeNull();
+  });
+});
+
+describe("suggestBashChainSessionPatterns", () => {
+  it("records one pattern per asking unit and names them all", () => {
+    expect(
+      suggestBashChainSessionPatterns([
+        { command: "cd sub" },
+        { command: "npm test" },
+      ]),
+    ).toEqual({
+      surface: "bash",
+      patterns: ["cd sub*", "npm test*"],
+      label: 'Yes, allow bash "cd sub*", "npm test*" for this session',
+    });
+  });
+
+  it("records a pattern two units share once, under the single-unit label", () => {
+    expect(
+      suggestBashChainSessionPatterns([
+        { command: "echo a" },
+        { command: "echo b" },
+      ]),
+    ).toEqual({
+      surface: "bash",
+      patterns: ["echo *"],
+      label: suggestSessionPattern("bash", "echo a").label,
+    });
+  });
+
+  it("drops a unit that suggests no pattern", () => {
+    expect(
+      suggestBashChainSessionPatterns([
+        { command: "# just a comment" },
+        { command: "npm test" },
+      ]),
+    ).toEqual({
+      surface: "bash",
+      patterns: ["npm test*"],
+      label: 'Yes, allow bash "npm test*" for this session',
+    });
+  });
+
+  it("falls back to the exact command only for the unit whose pattern covers a deny", () => {
+    expect(
+      suggestBashChainSessionPatterns([
+        { command: "git status --short" },
+        { command: "rm -rf build", coveredDenies: ["rm -rf /srv/*"] },
+      ]),
+    ).toEqual({
+      surface: "bash",
+      patterns: ["git status *", "rm -rf build"],
+      label:
+        'Yes, allow bash "git status *", "rm -rf build" for this session (config denies "rm -rf /srv/*")',
+    });
+  });
+
+  it("keeps the arity pattern for a unit whose covered denies are empty", () => {
+    expect(
+      suggestBashChainSessionPatterns([
+        { command: "npm test", coveredDenies: [] },
+        { command: "cd sub" },
+      ]).patterns,
+    ).toEqual(["npm test*", "cd sub*"]);
+  });
+
+  it("deduplicates after each unit's choice, so two exact units stay apart", () => {
+    expect(
+      suggestBashChainSessionPatterns([
+        { command: "rm a", coveredDenies: ["rm -rf /srv/*"] },
+        { command: "rm b", coveredDenies: ["rm -rf /srv/*"] },
+      ]),
+    ).toEqual({
+      surface: "bash",
+      patterns: ["rm a", "rm b"],
+      label:
+        'Yes, allow bash "rm a", "rm b" for this session (config denies "rm -rf /srv/*")',
+    });
+  });
+});
+
+describe("deny-aware bash session suggestions", () => {
+  /** A lookup reporting `denies` for exactly the patterns named in `covers`. */
+  function covering(covers: Record<string, readonly string[]>): CoveredDenies {
+    return (pattern) => covers[pattern] ?? [];
+  }
+
+  describe("bashCoveredDenies", () => {
+    it("reports the denies the command's arity pattern would cover", () => {
+      expect(
+        bashCoveredDenies(
+          "systemctl restart nginx",
+          covering({ "systemctl restart *": ["systemctl restart trader"] }),
+        ),
+      ).toEqual(["systemctl restart trader"]);
+    });
+
+    it("reports none when the lookup finds none", () => {
+      expect(
+        bashCoveredDenies("systemctl restart nginx", NO_COVERED_DENIES),
+      ).toEqual([]);
+    });
+
+    it("does not consult the lookup for a command that suggests no pattern", () => {
+      const lookup = vi.fn<CoveredDenies>(() => ["anything"]);
+      expect(bashCoveredDenies("# note", lookup)).toEqual([]);
+      expect(lookup).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("suggestBashSessionPattern", () => {
+    it("keeps the arity pattern when it covers no deny", () => {
+      expect(
+        suggestBashSessionPattern("systemctl restart nginx", NO_COVERED_DENIES),
+      ).toEqual({
+        surface: "bash",
+        pattern: "systemctl restart *",
+        label: 'Yes, allow bash "systemctl restart *" for this session',
+      });
+    });
+
+    it("grants the exact command and names the deny the arity pattern would cover", () => {
+      expect(
+        suggestBashSessionPattern(
+          "systemctl restart nginx",
+          covering({ "systemctl restart *": ["systemctl restart trader"] }),
+        ),
+      ).toEqual({
+        surface: "bash",
+        pattern: "systemctl restart nginx",
+        label:
+          'Yes, allow bash "systemctl restart nginx" for this session (config denies "systemctl restart trader")',
+      });
+    });
+
+    it("names every covered deny once, in the order reported", () => {
+      expect(
+        suggestBashSessionPattern(
+          "rm -rf build",
+          covering({ "rm *": ["rm -rf /srv/*", "rm -rf /", "rm -rf /srv/*"] }),
+        ).label,
+      ).toBe(
+        'Yes, allow bash "rm -rf build" for this session (config denies "rm -rf /srv/*", "rm -rf /")',
+      );
+    });
+
+    it("keeps the pattern and still names the deny when the exact command is the pattern", () => {
+      expect(
+        suggestBashSessionPattern("reboot", covering({ reboot: ["reboot"] })),
+      ).toEqual({
+        surface: "bash",
+        pattern: "reboot",
+        label:
+          'Yes, allow bash "reboot" for this session (config denies "reboot")',
+      });
+    });
+
+    it("grants an exact command holding a wildcard verbatim, which is still a glob", () => {
+      expect(
+        suggestBashSessionPattern(
+          "rm -rf build/*",
+          covering({ "rm *": ["rm -rf /srv/*"] }),
+        ).pattern,
+      ).toBe("rm -rf build/*");
+    });
+
+    it("grants the command with its own separators, as typed", () => {
+      // The arity pattern rejoins tokens with single spaces, so for a
+      // tab-separated command it never matched the command itself; the exact
+      // fallback keeps the tab, so the grant matches what was asked about.
+      expect(
+        suggestBashSessionPattern(
+          "rm\t-rf build",
+          covering({ "rm *": ["rm -rf /srv/*"] }),
+        ).pattern,
+      ).toBe("rm\t-rf build");
+    });
+
+    it("grants the command without a leading comment line", () => {
+      expect(
+        suggestBashSessionPattern(
+          "# restart the web tier\nsystemctl restart nginx",
+          covering({ "systemctl restart *": ["systemctl restart trader"] }),
+        ).pattern,
+      ).toBe("systemctl restart nginx");
+    });
+  });
 });
 
 describe("describeGrantTarget", () => {
@@ -241,6 +571,15 @@ describe("describeGrantTarget", () => {
         { surface: "external_directory_read", pattern: "/outside/a/*" },
       ]),
     ).toBe('"/outside/a/*"');
+  });
+
+  it("lists every pattern of several bash grants rather than counting paths", () => {
+    expect(
+      describeGrantTarget([
+        { surface: "bash", pattern: "cd sub*" },
+        { surface: "bash", pattern: "npm test*" },
+      ]),
+    ).toBe('"cd sub*", "npm test*"');
   });
 
   it("names a directory approval by its contents glob", () => {
@@ -272,6 +611,32 @@ describe("buildDirectionalSessionLabels", () => {
     expect(buildDirectionalSessionLabels("read", "3 paths")).toEqual({
       sessionLabel: "Yes, allow reads to 3 paths for this session",
       widenedLabel: "Yes, allow reads and writes to 3 paths for this session",
+    });
+  });
+
+  it("names each width's own covered denies, each once", () => {
+    expect(
+      buildDirectionalSessionLabels("read", '"/proj/src/*"', {
+        proven: ["src/keys/*"],
+        family: ["src/keys/*", "src/secrets/*", "src/keys/*"],
+      }),
+    ).toEqual({
+      sessionLabel:
+        'Yes, allow reads to "/proj/src/*" for this session (config denies "src/keys/*")',
+      widenedLabel:
+        'Yes, allow reads and writes to "/proj/src/*" for this session (config denies "src/keys/*", "src/secrets/*")',
+    });
+  });
+
+  it("leaves a width whose list is empty unlabeled", () => {
+    expect(
+      buildDirectionalSessionLabels("write", '"/tmp/*"', {
+        proven: [],
+        family: [],
+      }),
+    ).toEqual({
+      sessionLabel: 'Yes, allow writes to "/tmp/*" for this session',
+      widenedLabel: 'Yes, allow reads and writes to "/tmp/*" for this session',
     });
   });
 });
@@ -310,6 +675,17 @@ describe("buildForwardedScopeLabels", () => {
       ]).servingSessionLabel,
     ).toBe(
       "The whole session — allow external_directory 2 paths for parent and all subagents",
+    );
+  });
+
+  it("names every pattern of a bash chain's grants", () => {
+    expect(
+      buildForwardedScopeLabels("Explore", [
+        { surface: "bash", pattern: "cd sub*" },
+        { surface: "bash", pattern: "npm test*" },
+      ]).servingSessionLabel,
+    ).toBe(
+      'The whole session — allow bash "cd sub*", "npm test*" for parent and all subagents',
     );
   });
 

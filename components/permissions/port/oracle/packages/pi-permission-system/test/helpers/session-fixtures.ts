@@ -15,6 +15,10 @@ import { vi } from "vitest";
 import type { ResolvedAccessIntent } from "#src/access-intent/access-intent";
 import type { AuthorizerSelectionLifecycle } from "#src/authority/authorizer-selection";
 import type { ForwardingController } from "#src/authority/forwarding-manager";
+import {
+  type DeclaredCommandEffects,
+  NO_DECLARED_COMMAND_EFFECTS,
+} from "#src/config/command-effects-config";
 import type { SessionConfigStore } from "#src/config/config-store";
 import { DEFAULT_EXTENSION_CONFIG } from "#src/config/extension-config";
 import type { ExtensionPaths } from "#src/config/extension-paths";
@@ -23,6 +27,8 @@ import { type PathFlavor, pathFlavorForPlatform } from "#src/path/path-flavor";
 import type { ScopedPermissionManager } from "#src/policy/permission-manager";
 import { PermissionResolver } from "#src/policy/permission-resolver";
 import type { Ruleset } from "#src/policy/rule";
+import type { RuleInEffect } from "#src/policy/rules-in-effect";
+import type { ComposedRule } from "#src/policy/scope-composition";
 import { PermissionSession } from "#src/session/permission-session";
 import { SessionRules } from "#src/session/session-rules";
 import type { PermissionCheckResult, PermissionState } from "#src/types";
@@ -33,13 +39,12 @@ export function makePaths(
   overrides: Partial<ExtensionPaths> = {},
 ): ExtensionPaths {
   return {
-    agentDir: "/test/agent",
-    sessionsDir: "/test/agent/sessions",
     subagentSessionsDir: "/test/agent/subagent-sessions",
     forwardingDir: "/test/agent/sessions/permission-forwarding",
     globalLogsDir: "/test/agent/logs",
     piInfrastructureDirs: ["/test/agent", "/test/agent/git"],
     piInfrastructureExcludedDirs: ["/test/agent/logs"],
+    globalSelfProtectedRoots: [],
     ...overrides,
   };
 }
@@ -65,6 +70,9 @@ export function makeConfigStore(
       overrides.refresh ??
       vi.fn<(cwd: string | undefined, projectTrusted: boolean) => void>(),
     logResolvedPaths: overrides.logResolvedPaths ?? vi.fn<() => void>(),
+    declaredCommandEffects:
+      overrides.declaredCommandEffects ??
+      vi.fn<() => DeclaredCommandEffects>(() => NO_DECLARED_COMMAND_EFFECTS),
   };
 }
 
@@ -102,15 +110,39 @@ export function makeFakePermissionManager() {
         state: "allow",
         toolName: "read",
         source: "tool",
-        origin: "builtin",
+        origin: { layer: "default" },
       }),
+    ruleDecidingAsWritten: vi.fn(
+      (
+        _intent: ResolvedAccessIntent,
+        _sessionRules?: Ruleset,
+      ): ComposedRule => ({
+        rule: {
+          surface: "*",
+          pattern: "*",
+          action: "allow",
+          origin: { layer: "default" },
+        },
+        suspended: false,
+      }),
+    ),
     getToolPermission: vi
       .fn<(toolName: string, agentName?: string) => PermissionState>()
       .mockReturnValue("allow"),
     isToolFullyDenied: vi
       .fn<(toolName: string, agentName?: string) => boolean>()
       .mockReturnValue(false),
-    getConfigIssues: vi.fn((): string[] => []),
+    denyPatternsCoveredBy: vi.fn(
+      (
+        _surface: string,
+        _spellings: readonly string[],
+        _agentName?: string,
+      ): string[] => [],
+    ),
+    getPolicyIssues: vi.fn((): string[] => []),
+    rulesInEffect: vi.fn(
+      (_sessionRules: Ruleset, _agentName?: string): RuleInEffect[] => [],
+    ),
   };
 }
 
@@ -159,7 +191,7 @@ export function makeRealSession(overrides?: {
     paths,
     forwarding,
     permissionManager,
-    sessionRules,
+    [sessionRules],
     configStore,
     authorizerSelection,
     flavor,

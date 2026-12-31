@@ -1,7 +1,5 @@
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
-import * as os from "node:os";
-import * as path from "node:path";
 import test from "node:test";
 
 import {
@@ -11,14 +9,10 @@ import {
 	resolveAuditorSessionModelOptions,
 	runGoalCompletionAuditor,
 } from "../extensions/goal-auditor.ts";
-import {
-	goalSettingsPath,
-	loadGoalSettings,
-	loadGoalSettingsFileConfig,
-	parseGoalSettings,
-	saveGoalSettingsFileConfig,
-} from "../extensions/goal-settings.ts";
+import { loadGoalSettings } from "../extensions/settings/resolve.ts";
 import type { GoalRecord } from "../extensions/goal-record.ts";
+import { parseSettings } from "./support/settings.ts";
+import { tempDir } from "./support/fs.ts";
 
 function goal(overrides: Partial<GoalRecord> = {}): GoalRecord {
 	return {
@@ -62,16 +56,14 @@ test("resolveAuditorSessionModelOptions shares parent ModelRuntime when availabl
 	const modelRegistry = { runtime, find: () => undefined };
 	const withRuntime = resolveAuditorSessionModelOptions({ modelRegistry } as any);
 	assert.equal(withRuntime.modelRuntime, runtime);
-	assert.equal(withRuntime.modelRegistry, modelRegistry);
+	assert.equal("modelRegistry" in withRuntime, false, "child sessions receive the supported ModelRuntime option");
 
-	const legacyRegistry = { find: () => undefined };
-	const legacy = resolveAuditorSessionModelOptions({ modelRegistry: legacyRegistry } as any);
-	assert.equal(legacy.modelRuntime, undefined);
-	assert.equal(legacy.modelRegistry, legacyRegistry);
+	const withoutRuntime = resolveAuditorSessionModelOptions({ modelRegistry: undefined } as any);
+	assert.equal(withoutRuntime.modelRuntime, undefined);
 });
 
 test("runGoalCompletionAuditor passes parent modelRuntime into createSession", async () => {
-	const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pi-goal-auditor-test-"));
+	const cwd = tempDir("pi-goal-auditor-test-");
 	try {
 		const runtime = { id: "parent-runtime" };
 		const modelRegistry = { runtime, find: () => undefined, getAvailable: () => [] };
@@ -93,68 +85,27 @@ test("runGoalCompletionAuditor passes parent modelRuntime into createSession", a
 		});
 
 		assert.equal(captured?.modelRuntime, runtime);
-		assert.equal(captured?.modelRegistry, modelRegistry);
+		assert.equal(captured?.modelRegistry, undefined);
 	} finally {
 		fs.rmSync(cwd, { recursive: true, force: true });
 	}
 });
 
-test("parseGoalSettings supports provider/model and thinking_level aliases", () => {
-	assert.deepEqual(parseGoalSettings({ provider: "fireworks", model: "accounts/fireworks/routers/kimi", thinking_level: "high" }), {
+test("parseSettings supports provider/model and thinking_level aliases", () => {
+	assert.deepEqual(parseSettings({ thinking_level: "max", oracle: { thinking_level: "max" } }), { thinkingLevel: "max", oracle: { thinkingLevel: "max" } });
+	assert.deepEqual(parseSettings({ provider: "fireworks", model: "accounts/fireworks/routers/kimi", thinking_level: "high" }), {
 		provider: "fireworks",
 		model: "accounts/fireworks/routers/kimi",
 		thinkingLevel: "high",
 	});
-	assert.deepEqual(parseGoalSettings({ provider: " ", model: 123, thinkingLevel: "ludicrous" }), {});
+	assert.deepEqual(parseSettings({ provider: " ", model: 123, thinkingLevel: "ludicrous" }), {});
 });
 
-test("parseGoalSettings reads disabled flag (explicit false preserved for layering)", () => {
-	assert.deepEqual(parseGoalSettings({ disabled: true }), { disabled: true });
-	assert.deepEqual(parseGoalSettings({ disabled: "true" }), { disabled: true });
-	assert.deepEqual(parseGoalSettings({ disabled: false }), { disabled: false }, "explicit false survives so project can override global true");
-	assert.deepEqual(parseGoalSettings({}), {});
-});
-
-test("saveGoalSettingsFileConfig persists UI-editable settings (auditor + task fields)", () => {
-	const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pi-goal-settings-test-"));
-	try {
-		const saved = saveGoalSettingsFileConfig(cwd, {
-			provider: "fireworks",
-			model: "accounts/fireworks/routers/kimi",
-			thinkingLevel: "high",
-		});
-		assert.deepEqual(saved, {
-			provider: "fireworks",
-			model: "accounts/fireworks/routers/kimi",
-			thinkingLevel: "high",
-		});
-		assert.equal(goalSettingsPath(cwd), path.join(cwd, ".pi", "pi-goal-x-settings.json"));
-		assert.deepEqual(loadGoalSettingsFileConfig(cwd), saved);
-		assert.match(fs.readFileSync(goalSettingsPath(cwd), "utf8"), /"thinking_level": "high"/);
-
-		// Save with disabled flag
-		const saved2 = saveGoalSettingsFileConfig(cwd, {
-			provider: "fireworks",
-			model: "accounts/fireworks/routers/kimi",
-			thinkingLevel: "high",
-			disabled: true,
-		});
-		assert.equal(saved2.disabled, true);
-		assert.match(fs.readFileSync(goalSettingsPath(cwd), "utf8"), /"disabled": true/);
-		assert.deepEqual(loadGoalSettingsFileConfig(cwd), saved2);
-
-		// autoSelectSingleGoal: persisted only when true (default is false)
-		const saved3 = saveGoalSettingsFileConfig(cwd, { autoSelectSingleGoal: true });
-		assert.deepEqual(saved3, { autoSelectSingleGoal: true });
-		assert.match(fs.readFileSync(goalSettingsPath(cwd), "utf8"), /"autoSelectSingleGoal": true/);
-		assert.deepEqual(loadGoalSettingsFileConfig(cwd), saved3);
-		const saved4 = saveGoalSettingsFileConfig(cwd, { autoSelectSingleGoal: false });
-		// Layered rewrite: explicit false is persisted so it can override a global true.
-		assert.equal(saved4.autoSelectSingleGoal, false);
-		assert.match(fs.readFileSync(goalSettingsPath(cwd), "utf8"), /"autoSelectSingleGoal": false/);
-	} finally {
-		fs.rmSync(cwd, { recursive: true, force: true });
-	}
+test("parseSettings reads disabled flag (explicit false preserved for layering)", () => {
+	assert.deepEqual(parseSettings({ disabled: true }), { disabled: true });
+	assert.deepEqual(parseSettings({ disabled: "true" }), { disabled: true });
+	assert.deepEqual(parseSettings({ disabled: false }), { disabled: false }, "explicit false survives so project can override global true");
+	assert.deepEqual(parseSettings({}), {});
 });
 
 test("loadGoalSettings does not read old env vars", () => {
@@ -269,7 +220,7 @@ test("buildGoalAuditorPrompt escapes verification contract, warm context, and ta
 });
 
 test("runGoalCompletionAuditor returns aborted error when signal is already aborted (pre-flight)", async () => {
-	const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pi-goal-auditor-test-"));
+	const cwd = tempDir("pi-goal-auditor-test-");
 	try {
 		const ctrl = new AbortController();
 		ctrl.abort(); // Already aborted before call
@@ -302,7 +253,7 @@ test("runGoalCompletionAuditor returns aborted error when signal is already abor
 });
 
 test("runGoalCompletionAuditor aborts running prompt when signal fires (abort during prompt)", async () => {
-	const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pi-goal-auditor-test-"));
+	const cwd = tempDir("pi-goal-auditor-test-");
 	try {
 		const ctrl = new AbortController();
 		let abortCalledOnSession = false;
@@ -348,7 +299,7 @@ test("runGoalCompletionAuditor aborts running prompt when signal fires (abort du
  * "Auditor aborted." error instead of treating it as a normal (empty) result.
  */
 test("runGoalCompletionAuditor detects abort when session.prompt returns normally (no throw)", async () => {
-	const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pi-goal-auditor-test-"));
+	const cwd = tempDir("pi-goal-auditor-test-");
 	try {
 		const ctrl = new AbortController();
 		let abortCalledOnSession = false;
@@ -397,7 +348,7 @@ test("runGoalCompletionAuditor detects abort when session.prompt returns normall
  * (non-aborted) audit run resolves, preventing memory leaks.
  */
 test("runGoalCompletionAuditor cleans up abort listener on normal completion", async () => {
-	const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pi-goal-auditor-test-"));
+	const cwd = tempDir("pi-goal-auditor-test-");
 	try {
 		const ctrl = new AbortController();
 		let abortCalledOnSession = false;
@@ -462,4 +413,183 @@ test("resolveAuditorModel resolves explicit provider/model and falls back to the
 		model: session,
 	} as never, {} as never);
 	assert.equal(unset.model, session);
+});
+
+test("runGoalCompletionAuditor stops an audit that runs past the time limit", async t => {
+	const cwd = tempDir("pi-goal-auditor-limit-");
+	try {
+		fs.mkdirSync(`${cwd}/.pi`, { recursive: true });
+		fs.writeFileSync(`${cwd}/.pi/pi-goal-x-settings.json`, JSON.stringify({ auditorTimeoutMinutes: 2 }));
+		const { invalidateGoalSettingsCache } = await import("../extensions/settings/files.ts");
+		invalidateGoalSettingsCache();
+		let release!: () => void;
+		let aborted = 0;
+		const mockSession = {
+			abort: () => { aborted++; release(); },
+			subscribe: () => () => {},
+			prompt: () => new Promise<void>(resolve => { release = resolve; }),
+		};
+		t.mock.timers.enable({ apis: ["setTimeout"] });
+		const pending = runGoalCompletionAuditor({
+			ctx: { cwd, model: undefined } as any,
+			goal: goal(),
+			detailedSummary: "test",
+			createSession: async () => ({ session: mockSession }) as any,
+		});
+		for (let i = 0; i < 20 && aborted === 0; i++) { await new Promise<void>(r => setImmediate(r)); t.mock.timers.tick(60_000); }
+		const result = await pending;
+		assert.equal(aborted, 1);
+		assert.equal(result.approved, false);
+		assert.match(result.error ?? "", /Audit stopped: the auditor ran longer than/);
+	} finally {
+		fs.rmSync(cwd, { recursive: true, force: true });
+	}
+});
+
+test("runGoalCompletionAuditor stops an audit that makes too many tool calls", async () => {
+	const cwd = tempDir("pi-goal-auditor-toolcap-");
+	try {
+		fs.mkdirSync(`${cwd}/.pi`, { recursive: true });
+		fs.writeFileSync(`${cwd}/.pi/pi-goal-x-settings.json`, JSON.stringify({ auditorMaxToolCalls: 100 }));
+		const { invalidateGoalSettingsCache } = await import("../extensions/settings/files.ts");
+		invalidateGoalSettingsCache();
+		let listener: ((event: unknown) => void) | undefined;
+		let release!: () => void;
+		let aborted = 0;
+		const mockSession = {
+			abort: () => { aborted++; release(); },
+			subscribe: (fn: (event: unknown) => void) => { listener = fn; return () => {}; },
+			prompt: () => new Promise<void>(resolve => {
+				release = resolve;
+				for (let i = 0; i < 150; i++) listener?.({ type: "tool_execution_start", toolName: "read", args: {} });
+			}),
+		};
+		const result = await runGoalCompletionAuditor({
+			ctx: { cwd, model: undefined } as any,
+			goal: goal(),
+			detailedSummary: "test",
+			createSession: async () => ({ session: mockSession }) as any,
+		});
+		assert.equal(aborted, 1, "aborts once, not once per extra call");
+		assert.match(result.error ?? "", /used more than 100 tool calls/);
+	} finally {
+		fs.rmSync(cwd, { recursive: true, force: true });
+	}
+});
+
+test("runGoalCompletionAuditor has no tool call or time limit unless one is set", async () => {
+	const cwd = tempDir("pi-goal-auditor-nolimit-");
+	try {
+		const { invalidateGoalSettingsCache } = await import("../extensions/settings/files.ts");
+		invalidateGoalSettingsCache();
+		let listener: ((event: unknown) => void) | undefined;
+		let aborted = 0;
+		const mockSession = {
+			abort: () => { aborted++; },
+			subscribe: (fn: (event: unknown) => void) => { listener = fn; return () => {}; },
+			prompt: async () => {
+				for (let i = 0; i < 300; i++) listener?.({ type: "tool_execution_start", toolName: "read", args: {} });
+			},
+		};
+		await runGoalCompletionAuditor({
+			ctx: { cwd, model: undefined } as any,
+			goal: goal(),
+			detailedSummary: "test",
+			createSession: async () => ({ session: mockSession }) as any,
+		});
+		assert.equal(aborted, 0);
+	} finally {
+		fs.rmSync(cwd, { recursive: true, force: true });
+	}
+});
+
+test("with project resources on, the auditor gets a loader built from the real settings and starts its extensions (#196)", async () => {
+	const cwd = tempDir("pi-goal-auditor-project-");
+	try {
+		const modelRegistry = { runtime: {}, find: () => undefined, getAvailable: () => [] };
+		for (const projectResources of [false, true]) {
+			let captured: any;
+			let bound = 0;
+			await runGoalCompletionAuditor({
+				ctx: { cwd, model: undefined, modelRegistry } as any,
+				goal: goal(),
+				detailedSummary: "test",
+				settings: { auditorProjectResources: projectResources } as any,
+				createSession: async (opts: any) => {
+					captured = opts;
+					return { session: { abort: () => {}, subscribe: () => () => {}, prompt: async () => {}, bindExtensions: async () => { bound++; } } } as any;
+				},
+			});
+			assert.equal("resourceLoaderOptions" in captured, false, "the SDK has no such option");
+			assert.match(captured.resourceLoader.getSystemPrompt(), /read-only completion auditor/);
+			assert.equal(bound, projectResources ? 1 : 0);
+			if (projectResources) {
+				assert.equal(captured.resourceLoader.reloaded, true);
+				assert.equal(captured.resourceLoader.options.settingsManager.fromDisk, true, "packages come from the settings files, not an empty in-memory manager");
+			} else {
+				assert.equal(captured.resourceLoader.options, undefined, "the default loader is the empty one");
+			}
+		}
+	} finally {
+		fs.rmSync(cwd, { recursive: true, force: true });
+	}
+});
+
+test("the auditor reports the tokens it spent and shuts its extensions down before disposing (#203, #205)", async () => {
+	const cwd = tempDir("pi-goal-auditor-test-");
+	try {
+		const order: string[] = [];
+		let listener: ((event: any) => void) | undefined;
+		const mockSession = {
+			abort: () => {},
+			subscribe: (next: (event: any) => void) => { listener = next; return () => {}; },
+			bindExtensions: async () => { order.push("bind"); },
+			prompt: async () => {
+				listener?.({ type: "message_end", message: { role: "assistant", usage: { input: 1000, output: 50, cacheRead: 5000 } } });
+				listener?.({ type: "message_end", message: { role: "assistant", usage: { input: 20, output: 30 } } });
+			},
+			extensionRunner: { hasHandlers: () => true, emit: async (event: { type: string }) => { order.push(event.type); } },
+			dispose: () => { order.push("dispose"); },
+		};
+		const result = await runGoalCompletionAuditor({
+			ctx: { cwd, model: undefined } as any,
+			goal: goal(),
+			detailedSummary: "test",
+			settings: { auditorProjectResources: true } as any,
+			createSession: async () => ({ session: mockSession }) as any,
+		});
+		assert.equal(result.tokens, 1100, "uncached input plus output, like the goal's own usage");
+		assert.deepEqual(order, ["bind", "session_shutdown", "dispose"]);
+	} finally {
+		fs.rmSync(cwd, { recursive: true, force: true });
+	}
+});
+
+test("a failed audit still reports its tokens, and a failing extension cannot block disposal", async () => {
+	const cwd = tempDir("pi-goal-auditor-test-");
+	try {
+		let listener: ((event: any) => void) | undefined;
+		let disposed = 0;
+		const mockSession = {
+			abort: () => {},
+			subscribe: (next: (event: any) => void) => { listener = next; return () => {}; },
+			prompt: async () => {
+				listener?.({ type: "message_end", message: { role: "assistant", usage: { input: 7, output: 3 } } });
+				throw new Error("provider down");
+			},
+			extensionRunner: { hasHandlers: () => true, emit: async () => { throw new Error("watcher crashed"); } },
+			dispose: () => { disposed++; },
+		};
+		const result = await runGoalCompletionAuditor({
+			ctx: { cwd, model: undefined } as any,
+			goal: goal(),
+			detailedSummary: "test",
+			createSession: async () => ({ session: mockSession }) as any,
+		});
+		assert.equal(result.error, "provider down");
+		assert.equal(result.tokens, 10);
+		assert.equal(disposed, 1);
+	} finally {
+		fs.rmSync(cwd, { recursive: true, force: true });
+	}
 });

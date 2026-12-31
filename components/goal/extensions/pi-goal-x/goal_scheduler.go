@@ -131,13 +131,24 @@ type goalScheduler struct {
 	runGoalID       string // "" is undefined
 	denied          bool
 	unsubscribe     func()
+	unsubscribeBusy func()
 	attached        bool
+	// Background work that other extensions report with "pi-goal:busy", by source. While any is running, no continuation is queued.
+	busy      map[string]float64
+	busySince int64
+	// Idle-turn breaker and idle pacing.
+	runTools          int
+	runWasDispatch    bool
+	idleStreak        int
+	runPacingEnabled  bool
+	runGoalContent    string
+	runHadWork        bool
 	// dispatch hands an armed goal to the runtime's continuation queue (runtime.queueContinuation(ctx, goal, true)).
 	dispatch func(goal *jsObject)
 }
 
 func newGoalSchedulerFor(c *core) *goalScheduler {
-	s := &goalScheduler{c: c}
+	s := &goalScheduler{c: c, busy: map[string]float64{}}
 	s.dispatch = func(goal *jsObject) { c.runtime.queueContinuation(hostRuntimeCtx{c.h}, goal, true) }
 	return s
 }
@@ -297,12 +308,25 @@ func (s *goalScheduler) allowanceReason() string {
 	return "Autonomous-run allowance exhausted. Increase or remove maxAutonomousRuns, or use /goal-resume to renew."
 }
 
+const busyHoldFallbackMs = 60 * 60_000
+
 // attach binds once per live session. The wake event is deliberately not a triggerTurn message.
 func (s *goalScheduler) attach() {
 	s.attached = true
 	if s.unsubscribe != nil {
 		s.unsubscribe()
 	}
+	if s.unsubscribeBusy != nil {
+		s.unsubscribeBusy()
+	}
+	s.unsubscribeBusy = s.c.h.OnEvent("pi-goal:busy", func(event any) {
+		switch event.(type) {
+		case *jsObject, map[string]any:
+		default:
+			return
+		}
+		s.reportBusy(event)
+	})
 	s.unsubscribe = s.c.h.OnEvent("pi-goal:wake", func(event any) {
 		switch event.(type) {
 		case *jsObject, map[string]any:
@@ -315,18 +339,62 @@ func (s *goalScheduler) attach() {
 	})
 }
 
+// reportBusy handles a "pi-goal:busy" event: a source reports how many background jobs it has running.
+func (s *goalScheduler) reportBusy(event any) {
+	source, _ := sessionMessageField(event, "source")
+	countVal, _ := sessionMessageField(event, "count")
+	key := "unknown"
+	if s, ok := source.(string); ok && s != "" {
+		key = s
+	}
+	n := 0.0
+	if f, ok := countVal.(float64); ok && finiteNumber(f) {
+		n = math.Trunc(f)
+		if n < 0 {
+			n = 0
+		}
+	}
+	was := s.busyTotal()
+	if n > 0 {
+		s.busy[key] = n
+	} else {
+		delete(s.busy, key)
+	}
+	if was == 0 && s.busyTotal() > 0 {
+		s.busySince = clockMs()
+	}
+	if was > 0 && s.busyTotal() == 0 && !s.inRun {
+		s.schedule()
+	}
+}
+
+func (s *goalScheduler) busyTotal() float64 {
+	total := 0.0
+	for _, n := range s.busy {
+		total += n
+	}
+	return total
+}
+
 func (s *goalScheduler) shutdown() {
 	s.cancelTimer()
 	if s.unsubscribe != nil {
 		s.unsubscribe()
 	}
+	if s.unsubscribeBusy != nil {
+		s.unsubscribeBusy()
+	}
+	s.unsubscribeBusy = nil
+	s.busy = map[string]float64{}
 	s.unsubscribe = nil
 	s.attached = false
+	s.denied = false
 }
 
 func (s *goalScheduler) restore() {
 	s.attach()
-	s.inRun, s.declared, s.runGoalID = false, false, ""
+	s.idleStreak = 0
+	s.inRun, s.declared, s.runGoalID, s.denied = false, false, "", false
 	s.cancelTimer()
 	s.safe(func() {
 		s.c.reconcileFocusedGoalFromDisk(false)
@@ -349,6 +417,7 @@ func (s *goalScheduler) restore() {
 
 // resume is the explicit user resume: only it resets spent allowance, including while already active or waiting.
 func (s *goalScheduler) resume() bool {
+	s.idleStreak = 0
 	invalidateGoalSettingsCache()
 	if l := s.limit(); l != nil && *l == 0 {
 		s.c.h.Notify(s.allowanceReason(), "warning")
@@ -382,6 +451,7 @@ func (s *goalScheduler) resume() bool {
 }
 
 func (s *goalScheduler) kickoff() {
+	s.idleStreak = 0
 	if s.inRun {
 		return // creating a goal within a user run needs no extra run
 	}
@@ -511,7 +581,7 @@ func (s *goalScheduler) declare(input goalContinuation) goalAgentResult {
 			}
 		}
 		settings := loadGoalSettings(c.h.Cwd())
-		text := "Scheduling decision saved. Stop this execution.\n" + schedulerSummary(sch, s.limit(), settings.showAutonomousRuns)
+		text := "Scheduling decision saved. Stop this execution.\n" + schedulerSummary(sch, s.limit(), settings.showAutonomousRuns, settings.idleContinuationBackoff)
 		details := newObject()
 		details.set("goal", goal)
 		if wait != nil {
@@ -540,12 +610,35 @@ func (s *goalScheduler) begin() {
 	}
 	s.inRun, s.declared, s.denied = true, false, false
 	s.runGoalID = ""
+	var goal *jsObject
 	if g := c.state(); g != nil {
 		s.runGoalID = gstr(g, "id")
+		goal = g
 	}
+	s.runPacingEnabled = loadGoalSettings(c.h.Cwd()).idleContinuationBackoff
+	if s.runPacingEnabled {
+		s.runGoalContent = goalContentKey(goal)
+	} else {
+		s.runGoalContent = ""
+	}
+	s.runHadWork, s.runTools, s.runWasDispatch = false, 0, false
 	s.cancelTimer()
 	c.runtime.clearContinuationTimer()
 	c.setRunningGoalFromState()
+}
+
+// noteTool counts any tool call except get_goal as work for the idle-turn breaker.
+func (s *goalScheduler) noteTool() {
+	if s.inRun {
+		s.runTools++
+	}
+}
+
+// recordWork marks that the run did real work (used by idle pacing).
+func (s *goalScheduler) recordWork() {
+	if s.inRun && s.runPacingEnabled {
+		s.runHadWork = true
+	}
 }
 
 func (s *goalScheduler) turn() {
@@ -595,6 +688,7 @@ func (s *goalScheduler) message(raw any) {
 				}
 				// Retain the admitted action as context; phase prevents reusing its authorization.
 				sch.set("phase", "running")
+				s.runWasDispatch = true
 			})
 		})
 		if err != nil {
@@ -615,6 +709,7 @@ func (s *goalScheduler) message(raw any) {
 }
 
 func (s *goalScheduler) takeover() {
+	s.idleStreak = 0
 	s.cancelTimer()
 	s.c.runtime.clearContinuationState(true)
 	s.declared = false
@@ -646,10 +741,14 @@ func (s *goalScheduler) settled(successful bool) {
 	s.inRun = false
 	c := s.c
 	if s.denied {
+		s.denied = false
+		s.runGoalID = ""
+		s.schedule()
 		return
 	}
 	if s.runGoalID != "" {
 		if g := c.state(); g == nil || gstr(g, "id") != s.runGoalID {
+			s.schedule()
 			return
 		}
 	}
@@ -659,13 +758,45 @@ func (s *goalScheduler) settled(successful bool) {
 		if goal == nil || gstr(goal, "status") != "active" || !gflag(goal, "autoContinue") || !successful {
 			return
 		}
-		if sch := goal.obj("scheduler"); s.declared && sch != nil && goal.has("scheduler") && sch.has("decision") {
-			s.schedule()
-			return
-		}
 		sch := s.state(goal)
+		if s.declared {
+			dec := sch.obj("decision")
+			if dec != nil && sch.has("decision") && (s.strict(sch) || !inList(gstr(dec, "purpose"), "ready")) {
+				s.schedule()
+				return
+			}
+		}
 		if !s.strict(sch) {
-			s.update(func(state, _ *jsObject) { s.implicitReady(state) })
+			// Idle-turn breaker: an automatic turn with no tool call is idle.
+			if s.runWasDispatch && s.runTools == 0 {
+				s.idleStreak++
+			} else {
+				s.idleStreak = 0
+			}
+			settings := loadGoalSettings(c.h.Cwd())
+			maxIdle := settings.maxIdleTurns
+			if settings.idleContinuationBackoff {
+				maxIdle = 0
+			}
+			if maxIdle > 0 && float64(s.idleStreak) >= maxIdle {
+				s.idleStreak = 0
+				s.pause("The agent made no tool call in " + jsNumber(maxIdle) + " automatic turns in a row, so the goal was paused. Use /goal-resume to continue.")
+				return
+			}
+			s.update(func(state, current *jsObject) {
+				s.implicitReady(state)
+				settingsNow := loadGoalSettings(c.h.Cwd())
+				if settingsNow.idleContinuationBackoff && s.runPacingEnabled {
+					progressed := s.runHadWork || goalContentKey(current) != s.runGoalContent
+					if idle := nextIdlePacing(state.obj("idle"), progressed, clockMs()); idle != nil {
+						state.set("idle", idle)
+					} else {
+						state.set("idle", undef{})
+					}
+				} else {
+					state.set("idle", undef{})
+				}
+			})
 			s.schedule()
 			return
 		}
@@ -746,7 +877,10 @@ func (s *goalScheduler) signal(goalID, token any) {
 
 // schedule arms the next dispatch of a ready or waiting goal, or stops the goal when its allowance, budget or wait ran out.
 func (s *goalScheduler) schedule() {
-	if s.inRun {
+	if s.inRun || s.denied {
+		return
+	}
+	if s.c.hasActiveDraft() {
 		return
 	}
 	invalidateGoalSettingsCache()
@@ -758,6 +892,10 @@ func (s *goalScheduler) schedule() {
 			return
 		}
 		sch := s.state(g)
+		settings := loadGoalSettings(c.h.Cwd())
+		if !settings.idleContinuationBackoff && sch.has("idle") {
+			sch = s.update(func(state, _ *jsObject) { state.set("idle", undef{}) }).obj("scheduler")
+		}
 		if phase, _ := sch.str("phase"); phase == "ready" && repairPending(sch) && !s.strict(sch) {
 			sch = s.update(func(state, _ *jsObject) { s.implicitReady(state) }).obj("scheduler")
 		}
@@ -768,6 +906,22 @@ func (s *goalScheduler) schedule() {
 		if budgetReached(g) {
 			s.pause("Goal token budget exhausted.")
 			return
+		}
+		if settings.schedule.hasPauseAtBudget && g.has("tokenBudget") {
+			if budget, ok := g.num("tokenBudget"); ok && budget > 0 {
+				used := gnum(g.obj("usage"), "tokensUsed")
+				if used*100 >= budget*settings.schedule.pauseAtBudgetPercent {
+					s.pause("Goal used " + jsNumber(settings.schedule.pauseAtBudgetPercent) + "% of its token budget (pauseAtBudgetPercent). Raise the budget or this setting, then use /goal-resume.")
+					return
+				}
+			}
+		}
+		if settings.maxGoalMinutes > 0 {
+			usedSeconds := gnum(g.obj("usage"), "activeSeconds")
+			if usedSeconds >= settings.maxGoalMinutes*60 {
+				s.pause("Goal time limit of " + jsNumber(settings.maxGoalMinutes) + " minutes reached. Raise maxGoalMinutes in /goal-settings, then use /goal-resume.")
+				return
+			}
 		}
 		if !s.available(sch) {
 			s.pause(s.allowanceReason())
@@ -804,6 +958,28 @@ func (s *goalScheduler) schedule() {
 				return
 			}
 		}
+		// Quiet hours and idle pacing hold the goal rather than pausing it.
+		paced := idleDelayMs(sch, clockMs())
+		if qd := quietDelayMs(settings.schedule.quietHours, clockMs()); qd > paced {
+			paced = qd
+		}
+		if paced > 0 {
+			c.clearContinuationTimer()
+			c.clearActiveAccounting()
+			s.later(float64(paced), func() { s.schedule() })
+			return
+		}
+		// Hold while background work runs. A hung job cannot hold the goal forever: after the fallback, one normal turn goes out.
+		if s.busyTotal() > 0 {
+			heldFor := clockMs() - s.busySince
+			if heldFor < busyHoldFallbackMs {
+				c.clearContinuationTimer()
+				c.clearActiveAccounting()
+				s.later(float64(busyHoldFallbackMs-heldFor), func() { s.schedule() })
+				return
+			}
+			s.busySince = clockMs()
+		}
 		s.cancelTimer()
 		// Runtime readiness polling cannot authorize: claim() is called again at delivery.
 		s.armedGeneration, _ = sch.str("generation")
@@ -830,6 +1006,7 @@ func (s *goalScheduler) claim() *jsObject {
 	s.armedGeneration = ""
 	invalidateGoalSettingsCache()
 	var result *jsObject
+	deferred := false
 	err := tryGoal(func() {
 		s.update(func(sch, g *jsObject) {
 			if gen, _ := sch.str("generation"); gen != generation {
@@ -847,8 +1024,16 @@ func (s *goalScheduler) claim() *jsObject {
 					throwGoal("Wait deadline reached.")
 				}
 			}
+			settings := loadGoalSettings(s.c.h.Cwd())
 			if phase, _ := sch.str("phase"); phase == "ready" && repairPending(sch) && !s.strict(sch) {
 				s.implicitReady(sch)
+			}
+			if !settings.idleContinuationBackoff && sch.has("idle") {
+				sch.set("idle", undef{})
+			}
+			if idleDelayMs(sch, clockMs()) > 0 || quietDelayMs(settings.schedule.quietHours, clockMs()) > 0 {
+				deferred = true
+				return
 			}
 			kind := ""
 			phase, _ := sch.str("phase")
@@ -908,6 +1093,10 @@ func (s *goalScheduler) claim() *jsObject {
 		s.safe(func() { s.pause("Goal wake stopped: " + msg) })
 		return nil
 	}
+	if deferred {
+		s.schedule()
+		return nil
+	}
 	return result
 }
 
@@ -930,7 +1119,30 @@ func (s *goalScheduler) isWaiting() bool {
 		return false
 	}
 	phase, _ := sch.str("phase")
-	return phase == "waiting"
+	if phase == "waiting" {
+		return true
+	}
+	if loadGoalSettings(s.c.h.Cwd()).idleContinuationBackoff && idleDelayMs(sch, clockMs()) > 0 {
+		return true
+	}
+	return false
+}
+
+// refreshSettings applies an explicit preference edit without renewing runs or lifecycle state.
+func (s *goalScheduler) refreshSettings() {
+	invalidateGoalSettingsCache()
+	if s.inRun && !loadGoalSettings(s.c.h.Cwd()).idleContinuationBackoff {
+		s.runPacingEnabled = false
+		if g := s.c.state(); g != nil {
+			if sch := g.obj("scheduler"); sch != nil && g.has("scheduler") && sch.has("idle") {
+				s.safe(func() {
+					s.update(func(state, _ *jsObject) { state.set("idle", undef{}) })
+				})
+			}
+		}
+	}
+	s.schedule()
+	loadGoalSettings(s.c.h.Cwd())
 }
 
 func (s *goalScheduler) isDenied() bool { return s.denied }

@@ -21,8 +21,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 	tui "github.com/MichaelKinsy/pigpen/components/pitui"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // The original's layout and key constants (fleet.ts).

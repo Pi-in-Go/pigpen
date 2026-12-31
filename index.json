@@ -478,7 +478,7 @@
         "spec": "git:https://github.com/MichaelKinsy/pigpen.git",
         "url": "https://github.com/MichaelKinsy/pigpen/tree/main/piglets/pig-popular"
       },
-      "manifestSha256": "b16cb71e65a098dea45f67edf4cf7fdda337757f68e84a7fe7bde3f86046d25a",
+      "manifestSha256": "78ac762cf360a771a83c27e24241c888766c44ba42ce0e271ee776d8b2e421bf",
       "releases": [],
       "notes": [
         "Not released yet: no signed Piglet Binary is published and no remote install command is offered. The source composition is in this repository; see RELEASE-BLOCKERS.md.",

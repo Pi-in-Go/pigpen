@@ -126,6 +126,7 @@ type wgCore struct {
 
 func (c *wgCore) goalModalDepth() int                   { return c.modalDepth }
 func (c *wgCore) auditProgress() *auditorWidgetProgress { return c.audit }
+func (c *wgCore) cancelVerifyCommand() bool               { return false }
 func (c *wgCore) currentGoal() *jsObject                { return c.goal }
 func (c *wgCore) pauseActiveGoal(goalDialogContext)     { *c.consumed = append(*c.consumed, "pause") }
 func (c *wgCore) abortAudit(goalDialogContext)          { *c.consumed = append(*c.consumed, "abort-audit") }

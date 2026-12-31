@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import type { PlatformPath } from "node:path";
 import { posix as posixPath, win32 as winPath } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,7 +20,7 @@ import type { WildcardMatchOptions } from "#src/policy/wildcard-matcher";
  * captures that mapping once so the leaves consume the resolved capability
  * instead of re-interpreting a raw `NodeJS.Platform` string. It owns platform
  * **semantics** — syntax ({@link hasPathSeparator} /
- * {@link lastSeparatorIndex}), token shape
+ * {@link lastSeparatorIndex} / {@link resolveParentSegments}), token shape
  * ({@link bashTokenShape}), and the equivalence relation ({@link fold} /
  * {@link comparable} / {@link isWithin} / {@link matchOptions}); domain policy
  * (lexical cleanup, alias generation, safe-system-path exclusions, rule
@@ -62,6 +63,12 @@ export interface PathFlavor {
    */
   lastSeparatorIndex(value: string): number;
   /**
+   * `value` with its `..` segments resolved in the text, as far as they go
+   * without a base (`src/../x` is `x`, `../x` stays). A value with no `..`
+   * segment is returned unchanged, so a `./` prefix survives.
+   */
+  resolveParentSegments(value: string): string;
+  /**
    * The MSYS/Git-Bash interpretation of a bash-command token. On win32 this
    * carries device / drive-mount / posix-absolute / plain semantics; on POSIX
    * every token is an ordinary path, so the shape is always `{ kind: "plain" }`.
@@ -81,11 +88,25 @@ export interface PathFlavor {
    * cannot express (a POSIX URL naming a host).
    */
   fileUrlToPath(url: string): string;
+  /**
+   * Resolve symlinks in an existing absolute path. On POSIX this is the native
+   * `realpath(3)`, which on macOS also returns the spelling the filesystem
+   * stores (its case and Unicode normalization), so a case or NFC variant that
+   * APFS opens as the same file resolves to one spelling; on win32 it is Node's
+   * JS `realpathSync`, whose case the win32 {@link fold} already erases.
+   * Throws like `fs.realpathSync` (`ENOENT`, `ENOTDIR`, `EACCES`, `ELOOP`).
+   */
+  realpath(absolutePath: string): string;
 }
 
 class PlatformPathFlavor implements PathFlavor {
   readonly matchOptions: WildcardMatchOptions | undefined;
-  /** Every separator spelling this platform recognizes, the one alphabet both separator answers read. */
+  /**
+   * Every separator spelling this platform recognizes. Constraint: the one
+   * alphabet every separator answer reads, so {@link hasPathSeparator},
+   * {@link lastSeparatorIndex}, and {@link resolveParentSegments} cannot
+   * disagree.
+   */
   private readonly separators: readonly string[];
 
   constructor(
@@ -108,6 +129,12 @@ class PlatformPathFlavor implements PathFlavor {
 
   fileUrlToPath(url: string): string {
     return fileURLToPath(url, { windows: this.windows });
+  }
+
+  realpath(absolutePath: string): string {
+    return this.windows
+      ? realpathSync(absolutePath)
+      : realpathSync.native(absolutePath);
   }
 
   comparable(pathValue: string, base: string): string {
@@ -137,6 +164,20 @@ class PlatformPathFlavor implements PathFlavor {
     );
   }
 
+  resolveParentSegments(value: string): string {
+    return this.segmentsOf(value).includes("..")
+      ? this.impl.normalize(value)
+      : value;
+  }
+
+  private segmentsOf(value: string): string[] {
+    return this.separators.reduce(
+      (segments, separator) =>
+        segments.flatMap((segment) => segment.split(separator)),
+      [value],
+    );
+  }
+
   bashTokenShape(token: string): BashTokenShape {
     return this.windows ? classifyWin32BashToken(token) : { kind: "plain" };
   }
@@ -151,7 +192,11 @@ export const win32PathFlavor: PathFlavor = new PlatformPathFlavor(
   true,
 );
 
-/** The one win32-vs-POSIX platform decision in the package. */
+/**
+ * Constraint: the one win32-vs-POSIX platform decision in the package, and its
+ * only comparison against `"win32"`. A module that decides for itself can miss
+ * the case or separator fold, which is a silent bypass.
+ */
 export function pathFlavorForPlatform(platform: NodeJS.Platform): PathFlavor {
   return platform === "win32" ? win32PathFlavor : posixPathFlavor;
 }

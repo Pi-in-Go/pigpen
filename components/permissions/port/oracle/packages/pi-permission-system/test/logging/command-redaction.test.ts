@@ -381,13 +381,37 @@ describe("maskCommandFields", () => {
         toolName: "bash",
         command: 'KEY="sk-abc" curl https://x',
         executedUnit: "TOKEN=sk-def deploy",
+        matchedSpelling: 'KEY="sk-abc" curl /tmp/x',
         matchedPattern: "curl *",
       }),
     ).toEqual({
       toolName: "bash",
       command: `KEY=${MASK} curl https://x`,
       executedUnit: `TOKEN=${MASK} deploy`,
+      matchedSpelling: `KEY=${MASK} curl /tmp/x`,
       matchedPattern: "curl *",
+    });
+  });
+
+  it("masks every other asking unit of a bash chain", () => {
+    expect(
+      maskCommandFields({
+        otherAskingUnits: ["API_KEY=sk-abc curl https://x", "npm test"],
+      }),
+    ).toEqual({
+      otherAskingUnits: [`API_KEY=${MASK} curl https://x`, "npm test"],
+    });
+  });
+
+  it("masks the units a link allowed and the units it left asking", () => {
+    expect(
+      maskCommandFields({
+        allowedUnits: ["API_KEY=sk-abc"],
+        remainingUnits: ["TOKEN=sk-def deploy"],
+      }),
+    ).toEqual({
+      allowedUnits: [`API_KEY=${MASK}`],
+      remainingUnits: [`TOKEN=${MASK} deploy`],
     });
   });
 

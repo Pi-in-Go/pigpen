@@ -4,24 +4,24 @@ A Go extension for PiG: allow, ask and deny rules for tool calls. A rule names a
 your own) and a wildcard pattern; the last matching rule wins; a call that no rule names falls to the top-level `*` (default
 `ask`). A denied call is refused with the reason the rule gives, and a tool that is denied outright is not offered to the model.
 
-It is a port of `@gotgenes/pi-permission-system` 39.0.3 (see [CREDITS.md](CREDITS.md)), made with the
+It is a port of `@gotgenes/pi-permission-system` 58.1.3 (see [CREDITS.md](CREDITS.md)), made with the
 [extension porting Skill](../extension-port/README.md). It needs no Node runtime.
 
 ## Use
 
-Put the rules in `<agent dir>/extensions/pi-permission-system/config.json`, in the original's format. The agent
-directory is the one the session runs with: the port reads it from the host (`PIG_EXT_HOST_INFO`, the same fact the
-original read through the coding-agent's `getAgentDir()`, without which a default-mode PiG session resolves
-`~/.pi/agent`, finds no file and asks on every call), and falls back outside a host to PiG's own rule
-(`PIG_CODING_AGENT_DIR`, then `PIG_HOME`, `XDG_CONFIG_HOME`, else `~/.pig/agent`; with `PIG_USE_PI_DIRS=1` Pi's
-`PI_CODING_AGENT_DIR`, else `~/.pi/agent`):
+Put the rules in `<agent dir>/extensions/pi-permission-system/config.json`, in the original's format. A machine-local
+`config.local.json` beside it is read after it and overrides its keys. The agent directory is the one the session runs with:
+the port reads it from the host (`PIG_EXT_HOST_INFO`, the same fact the original read through the coding-agent's
+`getAgentDir()`), and falls back outside a host to PiG's own rule (`PIG_CODING_AGENT_DIR`, then `PIG_HOME`,
+`XDG_CONFIG_HOME`, else `~/.pig/agent`; with `PIG_USE_PI_DIRS=1` Pi's `PI_CODING_AGENT_DIR`, else `~/.pi/agent`):
 
 ```json
 {
-  "yoloMode": false,
+  "promptTimeoutMs": 60000,
   "permission": {
     "*": "ask",
     "path": "allow",
+    "path_write": { "*.env": "deny" },
     "external_directory": "allow",
     "bash": {
       "*": "ask",
@@ -37,70 +37,70 @@ original read through the coding-agent's `getAgentDir()`, without which a defaul
 pig install ./components/permissions
 ```
 
+The removed `yoloMode` key is still accepted so an existing config is not rejected, and a warning says it is no longer read.
+Legacy `pi-permissions.jsonc` files are not read; a notice names the file and where its settings belong.
+
 ## What is ported
 
 The wildcard matcher (`*`, `?`, a trailing ` *` that also matches the bare command, `~` and `$HOME`), rule evaluation and
-merging, the config's `permission` map and `yoloMode` (comments and a `$schema` key allowed; a file the original's schema
-rejects is not used at all, and a warning says why), the `tool_call` gate for `bash` (simple commands, alone or joined by
-`&&`, `||`, `;`, `|` or newlines, each matched on its own; a wrapper such as `sudo`, `env`, `xargs`, `nice`, `eval` or
-`sh -c` has its allow floored to **ask** unless its payload provably only reads (`sudo ls` is allowed by the inner
-command's rule, `sudo rm x` asks, and the `"bash_unchecked": "allow"` directive grants the floored ask — see Paths
-below), while a command that merely runs another one without a wrapper flag — `ssh`, `source`,
-`bash script.sh` — and a command the port reads by neither its patterns nor its parser are decided by the rules alone, as
-in the original) and for the other tools by name, reading a listed skill's files under the `skill` rules, the original's denial text,
-withholding fully denied tools, and the permissive-`*` warning.
+merging with **structured rule origins** (`{layer, scope, file}` for config and default rules, `{layer, grantedBy}` for
+session rules), the config's `permission` map and runtime settings across the global `config.json` and `config.local.json`
+(comments and a `$schema` key allowed; a file the schema rejects is not used, with the file named in the warning; config
+arrays are bounded to 1,000 entries; a pattern map under the universal `*` key is rejected), the `tool_call` gate for `bash`
+and the other tools, reading a listed skill's files under the `skill` rules, the original's denial text, withholding fully
+denied tools, and the permissive-`*` warning.
+
+**Bash.** Simple commands, alone or joined by `&&`, `||`, `;`, `|` or newlines, are matched unit by unit; the most
+restrictive wins. Wrapper units (`sudo`, `env`, `xargs`, `nohup`, `eval`, `sh -c`, ...) have their allow floored to **ask**
+unless the floor has no reason left to hold: an indirection around a proven pure reader (`sudo ls`), an **execution modifier**
+(`time`, `timeout`, `nice`, `stdbuf`, `setsid` with admitted options) whose unit resolves by the command it runs, or a bare
+`env`. A **deny on the command a wrapper runs denies the wrapper** (`sudo rm x` under `rm *: deny`), even past a session
+grant. Command units are matched in their home-expanded and absolute argument **spellings** (`~/bin/tool`, `$HOME/x`,
+`cd /tmp && rm builds/x`), and a literal `cd` folds the effective directory for later units. A command the port cannot read
+while bash has value patterns is refused; with no patterns the value and the wrapper floors decide, exactly as the original.
+
+**Path and skill gates.** Cross-cutting `path_read` / `path_write` and `external_directory_read` / `external_directory_write`
+rules (bare `path` / `external_directory` expand to both) judge a call's `path` and a bash unit's word tokens. Lookup values
+carry the absolute path, its cwd-relative alias, the `..`-resolved typed spelling and the symlink-resolved canonical alias:
+an allow on a directory no longer covers a `..` escape, and a symlink inside the working directory that leads out is gated as
+external. An **unquoted `$HOME`** (and `${HOME}`) is checked against the path rules. A skill rule resolves at the call over
+every skill that owns the file (symlinks, hidden/denied skills and single-file skills included, most restrictive owner
+wins): a **skill deny blocks reading the skill's files**, and a single-file skill owns only its file, not the folder around it.
 
 **The ask** is the approval dialog, in PiG's select dialog: *Approve*, *Approve for this session*, *Deny* and *Deny with a
-reason*. A dismissal, a missing UI or a dialog failure denies, fail-closed; an approval for the session records a rule that
-answers the next matching call — a wrapper's floor included, since the grant is matched against the command's own text and
-a session-layer allow is never re-floored, as in the original's session fast path — cleared with the session; `yoloMode`
-turns asks into allows, as in the original. The skill
-gates (a listed skill's files, a `/skill:<name>` input) ask without the session option, as in the original, and a denied
-`/skill:` input is handled with the original's notice.
+reason*. A dismissal, a missing UI or a dialog failure denies, fail-closed; an approval for the session records grants
+(one pattern per asking bash unit of a chain, deny-aware suggestions that name any config deny they cover), cleared with the
+session. A prompt nobody answers within the configured `promptTimeoutMs` is dismissed and denied as unanswered. The skill
+gates ask without a session option, as in the original, and a denied `/skill:` input is handled with the original's notice.
+
+**Auto-approve (session only).** `pi --auto-approve` or `/permission-system:auto-approve on|off [own|forwarded|agent <name>]`
+turns auto-approve on for this session only: asks are allowed without a dialog and the status shows `auto-approve`; a deny
+still denies. Nothing is written to a file. Auto-approve never answers a self-protected ask.
+
+**Self-protection.** An agent's write to a permission policy file (`config.json` / `config.local.json`, the global or
+project agents directory) and its bash launch of `pi` with `--auto-approve`, `--unrestricted`, `--no-extensions` or `-ne`
+require a human: they ask with no session option, are never auto-approved, and a policy deny still stands.
 
 **MCP.** A `mcp` proxy call and a built-in `mcp__<server>__<tool>` call are decided on the `mcp` surface by the
-candidates their input and name derive — `mcp-dap_start_session`, `mcp-dap:start_session`, `mcp-dap`,
-`mcp_dap_start_session`, `start_session`, the full Pi name and `mcp_call` for `mcp__mcp_dap__start_session` when `mcp-dap`
-is a server in `mcp.json` (the agent's, and the trusted project's) — and the last rule matching any candidate wins, so a rule
-can be written either way: `"mcp": {"mcp_dap*": "allow"}` and the top-level `"mcp__mcp_dap__*": "allow"` (relocated
-onto the `mcp` surface) allow the same call. An ask shows the candidate the deciding rule matched and offers the exact
-tool name for the session (the proxy offers the target's server pattern when that grants one server, and no session
-option when it would be wider — `*` or `mcp_*` matches every tool of every server); a deny names the `mcp` surface and withholds
-the tool from the model, as in the original.
+candidates their input and name derive; the last rule matching any candidate wins, the reported target is the first
+candidate the rule matches, and the ask offers a session grant only when it grants one server. A deny withholds the tool.
 
-**Paths.** A call's `path` input and the words of a simple `bash` command are judged against the working directory: a path
-inside it is decided by the tool's rules (and by explicit `path` rules, which the original's backward-compatibility rule
-makes fire only when the config writes them), and a path outside it consults `external_directory_read` /
-`external_directory_write` (or the bare `external_directory`, folded most-restrictive, when the tool proves no direction:
-`edit`, an unknown command). Reads and writes of your project work; an external write asks. A unit's command word is
-executed, not accessed as an operand, so it is not gated: `C:/tools/bash -lc …` does not gate C:/tools/bash, while
-`bash /c/x.sh` still gates its script operand. The permission map's `"bash_unchecked": "allow"` directive (a port
-key: the original reads it as an ordinary surface rule and leaves both the gate and the asks on) leaves the bash
-surface unchecked: it skips that word scan entirely — a `bash` command's external paths are then decided by the
-`bash` rules alone — and it grants every ask the surface raises, a rule's ask and a wrapper unit's floored allow
-alike, so the approval dialog never appears for a `bash` call. A deny on the `bash` surface still denies, and a
-command the port cannot read is still refused while `bash` has value patterns; the path and external-directory
-gates on the path-bearing tools keep applying. Any other state or an absent key leaves the gate and the asks in
-place. Set it when `bash` should run unchecked, e.g. for build commands that wrap other commands or write caches
-outside the working directory.
+**Refused, and never allowed** (`refusal.go`):
 
-**Refused, and never allowed** (`refusal.go`; each is machinery the original has and the port does not):
-
-- a `bash` command the port cannot read (quotes, `$`, redirection, `&`, ...) while the config has bash *patterns*: the raw
-text cannot be matched against rules the original matches against its parse. With no patterns the command asks instead;
-- a path-bearing tool (`read`, `write`, `edit`, `find`, `grep`, `ls`) whose own rules have path patterns;
-- a tool that `shellTools` routes through the bash surface, and the `skill` *surface* (a `skill` tool call: PiG registers
-no `skill` tool — a skill is read as a file, which the skill-read gate decides);
+- a `bash` command the port cannot read (quotes, arbitrary `$` expansion, redirection, `&`, ...) while the config has bash
+  *patterns*; home-prefix words (`~`, `$HOME`, `${HOME}`) and simple paths are readable;
+- a path-bearing tool (`read`, `write`, `edit`, `find`, `grep`, `ls`) whose own rules have path patterns (the cross-cutting
+  `path` / `external_directory` gates are ported);
+- a tool that `shellTools` routes through the bash surface, and the `skill` *surface* (a `skill` tool call);
 - the project scope (`<project>/.pi/extensions/pi-permission-system/config.json`, read by the original only for a trusted
-project) and the agent scope (`permission` in the frontmatter of an agent definition): while one applies, every call the
-port would allow is refused, and a warning at session start says which file;
+  project) and the agent scope (`permission` in an agent definition's frontmatter): while one applies, every call the port
+  would allow is refused, and a warning at session start says which file;
 - the config options that nothing reads yet (`debugLog`, `permissionReviewLog`, `doublePressToConfirm`,
-`permissionDialogKeys`, `promptNotifications`, `forwardingTimeoutMs`, the prompt and log width limits,
-`piInfrastructureReadPaths`, `authorizerChain`): a warning at session start names the ones that are set.
+  `projectSaveSummary`, `permissionDialogKeys`, `promptNotifications`, `forwardingTimeoutMs`, the prompt and log width
+  limits, `piInfrastructureReadPaths`, `authorizerChain`, `commandEffects`): a warning at session start names the ones set.
 
-**Not ported at all, and diverging rather than refused:** path *canonicalization* (a pattern that names only a symlink-
-resolved or differently spelled alias of a path is not matched; the port matches the path as resolved against the working
-directory), the original's inline keybind dialog (PiG's picker instead), the bash arity table (a session grant suggests
-`<first word> *` where the original can suggest a longer exact prefix), forwarding of approvals between sessions, the
-review and debug logs, the config modal and the cross-extension service. PiG's `powershell` tool is not a bash alias here:
-deny it, or name it in `shellTools` so that it is refused. See [port/PORT.md](port/PORT.md).
+**Not ported at all, and diverging rather than refused:** the original's inline keybind dialog (PiG's picker instead), the
+bash parser's full word grammar (the port parses simple commands and home-prefix words), forwarding of approvals between
+sessions, unrestricted mode (`/permission-system:unrestricted`), the review and debug logs, the config modal and the
+cross-extension service. PiG's `powershell` tool is not a bash alias here: deny it, or name it in `shellTools` so that it is
+refused. See [port/PORT.md](port/PORT.md).

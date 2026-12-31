@@ -9,6 +9,16 @@ const run = new (Object.getPrototypeOf(async function () {}).constructor)('fs', 
 const pkg = {name: 'pi-goal-x', version: '0.31.8', integrity: 'sha512-fixture', shasum: 'fixture'};
 const metadata = {version: pkg.version, dist: {integrity: pkg.integrity, shasum: pkg.shasum}};
 
+test('publication tests its final tarball after packing and before publishing', () => {
+ const packed = workflow.indexOf('      - name: Pack once and smoke-test recovery CLI');
+ const smoke = workflow.indexOf('      - name: Test the exact publication tarball');
+ const publish = workflow.indexOf('      - name: Publish exact tarball with OIDC and verify registry');
+ assert.ok(packed >= 0 && smoke > packed && publish > smoke);
+ const configuration = workflow.slice(smoke, workflow.indexOf('      - uses:', smoke));
+ assert.match(configuration, /PI_GOAL_PACKAGE_TARBALL: \$\{\{ env\.TARBALL \}\}/);
+ assert.match(configuration, /run: node scripts\/package-stabilization-check\.mjs/);
+});
+
 async function simulate({existing = false, mismatch = false, unavailable = false, latest = '0.31.7', delay = 0} = {}) {
  const result = {publishes: 0, sleeps: 0, receipts: 0};
  let versions = 0, tags = 0;
@@ -60,4 +70,12 @@ test('failed-job retries use the successful ranking artifact output', () => {
  assert.match(workflow, /artifact-ids: \$\{\{ needs\.ranking\.outputs\.artifact_id \}\}/);
  assert.match(workflow, /artifact_id: \$\{\{ steps\.ranking_artifact\.outputs\.artifact-id \}\}/);
  assert.match(workflow, /name: Save release ranking for package\n {8}id: ranking_artifact/);
+});
+
+test('a passing CI run on the tagged commit skips the repeated checks, but never the build', () => {
+ for (const command of ['npm run check', 'npm run lint', 'npm run test:all -- --selfcheck', 'npm run context:cache-gate']) {
+  assert.match(workflow, new RegExp(`- if: steps\\.ci\\.outputs\\.passed != 'true'\\n {8}run: ${command.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\n`));
+ }
+ assert.match(workflow, /\n {6}- run: npm run test:release\n/);
+ assert.match(workflow, /\n {6}- run: npm audit --omit=dev\n/);
 });

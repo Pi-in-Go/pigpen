@@ -16,7 +16,7 @@ const OfflineNote = "Offline checks run on this machine and send nothing: they r
 var Sent = []string{
 	"the tool name and the command or path of the call (credentials redacted, at most 2,000 characters)",
 	"for a write or edit, an excerpt of the content (redacted, at most 1,500 characters)",
-	"your latest request and the goal of the thread (redacted, at most 1,500 characters each) and up to 8 earlier messages (750 characters each)",
+	"your latest request and the goal of the thread (redacted, at most 1,500 characters each); earlier messages (750 characters each) ride only a diagnostic trace sample (action.traceSample, default 0, off)",
 	"the agent's own words before the call (redacted, at most 500 characters)",
 	"for the stuck check, the last few tool calls and the tail of their output (400 characters each)",
 	"for the done check, the agent's final message (redacted, at most 2,000 characters) and how many files changed and which checks ran",
@@ -43,7 +43,7 @@ func Disclosure(backend, target string) string {
 		b.WriteString("You chose offline only: nothing leaves this machine.")
 		return b.String()
 	}
-	b.WriteString("Judged checks (irreversible, off-task, stuck, done-claims) ask a model. Each request sends:\n")
+	b.WriteString("Judged checks (irreversible, stuck, done-claims, and sampled trace diagnostics) ask a model. Each request sends:\n")
 	for _, s := range Sent {
 		b.WriteString("  • " + s + "\n")
 	}

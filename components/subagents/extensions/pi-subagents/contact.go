@@ -61,8 +61,8 @@ func notifyQuestion(session, text string) {
 	if send == nil {
 		return
 	}
-	content := fmt.Sprintf("**%s needs direction**\n\n%s\n\nReply with: subagent({ action: \"reply\", id: \"%s\", message: \"your direction\" })",
-		label, text, label)
+	content := fmt.Sprintf("**%s needs direction**\n\n%s\n\nReply with: %s",
+		label, text, formatToolCall("subagent_reply", toolArg{"replyTo", label}, toolArg{"message", "your direction"}))
 	_ = send(content, true)
 }
 
@@ -241,17 +241,30 @@ func executeContactSupervisor(_ sdk.Context, params map[string]any) (any, error)
 	return sdk.ToolResult{Content: answer}, nil
 }
 
+// replyTargetID is the target a subagent_reply call names: replyTo (the notice's id), else id/runId/to.
+func replyTargetID(params map[string]any) string {
+	for _, key := range []string{"replyTo", "id", "runId", "to"} {
+		if s, ok := params[key].(string); ok && strings.TrimSpace(s) != "" {
+			return strings.TrimSpace(s)
+		}
+	}
+	return ""
+}
+
 func init() {
 	// reply delivers a supervisor's answer to a parked question (the notification's exact call). Its inputs are read
 	// in the control actions' order: the target, then the message.
-	registerAction("reply", []string{"id", "runId", "message"}, func(_ sdk.Context, params map[string]any) (any, error) {
-		run, msg := controlTarget(params, "reply")
+	registerAction("reply", []string{"id", "runId", "replyTo", "to", "message"}, func(_ sdk.Context, params map[string]any) (any, error) {
+		sid := replyTargetID(params)
+		var run *runRecord
+		msg := ""
+		if sid == "" {
+			msg = "Specify 'id' for reply."
+		} else if run = fleet.findLive(sid); run == nil {
+			msg = fmt.Sprintf("Async run '%s' was not found in the active session.", sid)
+		}
 		message, _ := params["message"].(string)
 		if msg != "" {
-			sid, _ := params["id"].(string)
-			if sid == "" {
-				sid, _ = params["runId"].(string)
-			}
 			if sid != "" {
 				run = runBySession(sid)
 			}

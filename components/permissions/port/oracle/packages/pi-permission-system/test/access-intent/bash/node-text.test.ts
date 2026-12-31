@@ -4,12 +4,33 @@ import {
   SKIP_SUBTREE_TYPES,
   WordReader,
 } from "#src/access-intent/bash/node-text";
-import { getParser } from "#src/access-intent/bash/parser";
+import { getParser, type TSNode } from "#src/access-intent/bash/parser";
 import { ShellVariables } from "#src/access-intent/bash/shell-variable-expansion";
 import { makeTSNode } from "#test/helpers/fake-ts-node";
 
 /** A reader for a program that rebinds neither `HOME` nor `PWD`. */
 const words = new WordReader(ShellVariables.UNREBOUND);
+
+/**
+ * Parse `program` and read the first argument of its last statement, with a
+ * reader for what that program rebinds. `read` runs before the tree is freed.
+ */
+async function readArgument<T>(
+  program: string,
+  read: (reader: WordReader, node: TSNode) => T,
+): Promise<T> {
+  const parser = await getParser();
+  const tree = parser.parse(program);
+  if (!tree) throw new Error("parse returned null");
+  try {
+    const root = tree.rootNode;
+    const node = root.child(root.childCount - 1)?.child(1);
+    if (!node) throw new Error(`no argument node in: ${program}`);
+    return read(new WordReader(ShellVariables.scan([root])), node);
+  } finally {
+    tree.delete();
+  }
+}
 
 describe("SKIP_SUBTREE_TYPES", () => {
   it("contains the three node types that must not be descended", () => {
@@ -180,18 +201,10 @@ describe("WordReader.text", () => {
 
 describe("WordReader.isComputed", () => {
   /** Parse `echo <argument>` and ask about the command's first argument. */
-  async function argumentIsComputed(argument: string): Promise<boolean> {
-    const parser = await getParser();
-    const tree = parser.parse(`echo ${argument}`);
-    if (!tree) throw new Error("parse returned null");
-    try {
-      const command = tree.rootNode.child(0);
-      const node = command?.child(1);
-      if (!node) throw new Error(`no argument node in: echo ${argument}`);
-      return words.isComputed(node);
-    } finally {
-      tree.delete();
-    }
+  function argumentIsComputed(argument: string): Promise<boolean> {
+    return readArgument(`echo ${argument}`, (reader, node) =>
+      reader.isComputed(node),
+    );
   }
 
   it.each([
@@ -214,19 +227,80 @@ describe("WordReader.isComputed", () => {
   });
 });
 
+describe("WordReader.isReadableArgument", () => {
+  function firstArgumentIsReadable(program: string): Promise<boolean> {
+    return readArgument(program, (reader, node) =>
+      reader.isReadableArgument(node),
+    );
+  }
+
+  it.each([
+    ["a bare word", "echo out.txt"],
+    ["a quoted home reference", 'echo "$HOME"'],
+    ["an unquoted home reference", "echo $HOME"],
+    ["an unquoted braced working directory", "echo ${PWD}"],
+  ])("answers true for %s (%s)", async (_label, program) => {
+    expect(await firstArgumentIsReadable(program)).toBe(true);
+  });
+
+  it.each([
+    ["a variable the source does not settle", "echo $DIR"],
+    ["an operator on $HOME", "echo ${HOME:-/tmp}"],
+    ["a command substitution", "echo $(cmd)"],
+    ["a number", "echo 3"],
+    ["a home reference once HOME is rebound", "HOME=/tmp; echo $HOME"],
+  ])("answers false for %s (%s)", async (_label, program) => {
+    expect(await firstArgumentIsReadable(program)).toBe(false);
+  });
+});
+
+describe("WordReader.exactValue", () => {
+  beforeEach(() => {
+    vi.stubEnv("HOME", "/home/me");
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  function exactValueIn(program: string): Promise<string | undefined> {
+    return readArgument(program, (reader, node) => reader.exactValue(node));
+  }
+
+  it.each([
+    ["a plain word", "work", "work"],
+    ["a quoted tilde, which bash leaves alone", '"~/x"', "~/x"],
+    ["a tilde after an empty string", '""~/x', "~/x"],
+    ["a lone tilde", "~", "/home/me"],
+    ["a tilde path", "~/a/../b", "/home/me/a/../b"],
+    ["a tilde path quoted in part", '~/"my dir"', "/home/me/my dir"],
+    ["a home variable", "$HOME", "/home/me"],
+    ["a home variable inside quotes", '"${HOME}/x"', "/home/me/x"],
+  ])(
+    "answers %s as the program receives it (%s)",
+    async (_label, argument, value) => {
+      expect(await exactValueIn(`echo ${argument}`)).toBe(value);
+    },
+  );
+
+  it.each([
+    ["a word the shell rewrites", "echo ~/a*"],
+    ["a variable the source does not settle", "echo $DIR/x"],
+    ["$PWD, whose resolved form is a marker", 'echo "$PWD-old"'],
+    ["another user's home", "echo ~root/x"],
+    ["a tilde running into a quoted part", 'echo ~"/x"'],
+    ["a tilde once HOME is rebound", "HOME=/tmp; echo ~/x"],
+    ["a home variable once HOME is rebound", 'HOME=/tmp; echo "$HOME/x"'],
+  ])("answers nothing for %s (%s)", async (_label, program) => {
+    expect(await exactValueIn(program)).toBeUndefined();
+  });
+});
+
 describe("WordReader.argWord", () => {
   /** Parse `echo <argument>` and read the command's first argument. */
-  async function argWordOf(argument: string) {
-    const parser = await getParser();
-    const tree = parser.parse(`echo ${argument}`);
-    if (!tree) throw new Error("parse returned null");
-    try {
-      const node = tree.rootNode.child(0)?.child(1);
-      if (!node) throw new Error(`no argument node in: echo ${argument}`);
-      return words.argWord(node);
-    } finally {
-      tree.delete();
-    }
+  function argWordOf(argument: string) {
+    return readArgument(`echo ${argument}`, (reader, node) =>
+      reader.argWord(node),
+    );
   }
 
   describe("a value the source spells exactly", () => {
@@ -276,18 +350,10 @@ describe("WordReader.argWord", () => {
 
   describe("a leading tilde, read in a program that may reassign HOME", () => {
     /** Parse `<program>; echo <argument>` and read that last argument. */
-    async function argWordAfter(program: string, argument: string) {
-      const parser = await getParser();
-      const tree = parser.parse(`${program}; echo ${argument}`);
-      if (!tree) throw new Error("parse returned null");
-      try {
-        const root = tree.rootNode;
-        const node = root.child(root.childCount - 1)?.child(1);
-        if (!node) throw new Error(`no argument node in: echo ${argument}`);
-        return new WordReader(ShellVariables.scan([root])).argWord(node);
-      } finally {
-        tree.delete();
-      }
+    function argWordAfter(program: string, argument: string) {
+      return readArgument(`${program}; echo ${argument}`, (reader, node) =>
+        reader.argWord(node),
+      );
     }
 
     it.each([

@@ -3,9 +3,16 @@
  */
 import { vi } from "vitest";
 import type { AccessIntent } from "#src/access-intent/access-intent";
+import { type BashCommand, BashProgram } from "#src/access-intent/bash/program";
 import type { AskEscalator } from "#src/authority/authorizer-selection";
+import type { UnrestrictedGrants } from "#src/authority/unrestricted-mode";
+import {
+  type DeclaredCommandEffects,
+  NO_DECLARED_COMMAND_EFFECTS,
+} from "#src/config/command-effects-config";
 import type { ShellToolsConfig } from "#src/config/config-schema";
-import type { SkillPromptEntry } from "#src/exposure/skill-prompt-sanitizer";
+import type { ProtectedRoot } from "#src/config/extension-paths";
+import { resolveBashCommandCheck } from "#src/handlers/gates/bash-command";
 import type { GateDescriptor } from "#src/handlers/gates/descriptor";
 import { GateRunner } from "#src/handlers/gates/runner";
 import type { SkillInputGateInputs } from "#src/handlers/gates/skill-input-gate-pipeline";
@@ -15,12 +22,19 @@ import type { DecisionReporter } from "#src/logging/decision-reporter";
 import { pathFlavorForPlatform } from "#src/path/path-flavor";
 import { PathNormalizer } from "#src/path/path-normalizer";
 import type { InfrastructureReadScope } from "#src/path/pi-infrastructure-read";
-import type { ScopedPermissionResolver } from "#src/policy/permission-resolver";
+import type { SkillLocation } from "#src/path/skill-files";
+import {
+  type DenyCoverage,
+  PermissionResolver,
+  type ScopedPermissionResolver,
+} from "#src/policy/permission-resolver";
+import type { Ruleset } from "#src/policy/rule";
 import type { SessionApprovalRecorder } from "#src/session/session-approval-recorder";
 import type { ToolPreviewFormatterOptions } from "#src/tool-input/tool-preview-formatter";
-import type { PermissionCheckResult } from "#src/types";
-import { DECIDED_BY_HUMAN } from "./decision-fixtures";
+import type { PermissionCheckResult, PermissionState } from "#src/types";
+import { DECIDED_BY_HUMAN, NO_UNRESTRICTED_GRANT } from "./decision-fixtures";
 import { makeCheckResult } from "./handler-fixtures";
+import { createInMemoryGlobalManager } from "./manager-harness";
 import {
   makeGatePromptDetails,
   makePromptPayload,
@@ -94,6 +108,37 @@ export function makeSurfaceDenyingResolver(
 }
 
 /**
+ * A `DenyCoverage` double answering from a table: per surface, the config
+ * denies each spelling would cover. A query reports the union over its
+ * spellings, each deny once, in spelling order; a surface or spelling the
+ * table does not name covers nothing.
+ *
+ * Return type is intentionally unannotated so callers retain full `vi.fn()`
+ * mock access.
+ */
+export function makeDenyCoverage(
+  table: Readonly<
+    Partial<
+      Record<string, Readonly<Partial<Record<string, readonly string[]>>>>
+    >
+  >,
+) {
+  return {
+    denyPatternsCoveredBy: vi.fn(
+      (
+        surface: string,
+        spellings: readonly string[],
+        _agentName?: string,
+      ): readonly string[] => [
+        ...new Set(
+          spellings.flatMap((spelling) => table[surface]?.[spelling] ?? []),
+        ),
+      ],
+    ),
+  } satisfies DenyCoverage;
+}
+
+/**
  * Gate descriptor factory with runner-test defaults.
  *
  * Carries the payload every render over this descriptor reads, so a test that
@@ -155,10 +200,7 @@ export function makeGateRunner(
     recordSessionApproval?: SessionApprovalRecorder["recordSessionApproval"];
     escalate?: AskEscalator["escalate"];
     reporter?: Partial<DecisionReporter>;
-    /** Standing yolo setting for the runner's residual-ask grant. */
-    yolo?: boolean;
-    /** Live yolo reader, for tests that toggle the setting between runs. */
-    isYoloEnabled?: () => boolean;
+    unrestricted?: UnrestrictedGrants;
   } = {},
 ) {
   const reporter = makeReporter(overrides.reporter);
@@ -179,14 +221,13 @@ export function makeGateRunner(
       state: "approved",
       decidedBy: DECIDED_BY_HUMAN,
     });
-  const isYoloEnabled =
-    overrides.isYoloEnabled ?? ((): boolean => overrides.yolo ?? false);
+  const unrestricted = overrides.unrestricted ?? NO_UNRESTRICTED_GRANT;
   const runner = new GateRunner(
     { resolve },
     { recordSessionApproval },
     { escalate },
     reporter,
-    isYoloEnabled,
+    unrestricted,
   );
   return {
     runner,
@@ -271,7 +312,7 @@ export function makeGateCheckResult(
     toolName: "path",
     state: "allow",
     source: "special",
-    origin: "global",
+    origin: { layer: "config", scope: "global", file: "/global.json" },
     ...overrides,
   };
 }
@@ -286,17 +327,19 @@ export function makeGateCheckResult(
  */
 export function makeGateInputs(
   overrides: {
-    getActiveSkillEntries?: () => SkillPromptEntry[];
+    getActiveSkillEntries?: () => readonly SkillLocation[];
     getInfrastructureReadScope?: () => InfrastructureReadScope;
     getToolPreviewLimits?: () => ToolPreviewFormatterOptions;
     getPathNormalizer?: () => PathNormalizer;
     getShellToolAliases?: () => ShellToolsConfig | undefined;
+    getCommandEffects?: () => DeclaredCommandEffects;
+    getSelfProtectedRoots?: () => readonly ProtectedRoot[];
   } = {},
 ): ToolCallGateInputs {
   return {
     getActiveSkillEntries:
       overrides.getActiveSkillEntries ??
-      vi.fn<() => SkillPromptEntry[]>(() => []),
+      vi.fn<() => readonly SkillLocation[]>(() => []),
     getInfrastructureReadScope:
       overrides.getInfrastructureReadScope ??
       vi.fn<() => InfrastructureReadScope>(() => ({
@@ -321,6 +364,12 @@ export function makeGateInputs(
     getShellToolAliases:
       overrides.getShellToolAliases ??
       vi.fn<() => ShellToolsConfig | undefined>(() => undefined),
+    getCommandEffects:
+      overrides.getCommandEffects ??
+      vi.fn<() => DeclaredCommandEffects>(() => NO_DECLARED_COMMAND_EFFECTS),
+    getSelfProtectedRoots:
+      overrides.getSelfProtectedRoots ??
+      vi.fn<() => readonly ProtectedRoot[]>(() => []),
   };
 }
 
@@ -353,4 +402,48 @@ export function makeNotifier() {
   return {
     warn: vi.fn<(message: string) => void>(),
   };
+}
+
+/**
+ * A real resolver over a global `bash` policy, with `sessionGrants` as the
+ * session layer.
+ */
+export function bashResolverOver(
+  bash: Record<string, PermissionState>,
+  sessionGrants: Ruleset = [],
+): PermissionResolver {
+  return new PermissionResolver(
+    createInMemoryGlobalManager({ permission: { bash } }),
+    { getRuleset: () => sessionGrants },
+  );
+}
+
+/**
+ * The bash gate's decision on `command` under a global `bash` policy, through
+ * the real parse. Throws while the parser is cold: call `warmBashParser` in a
+ * `beforeAll` first.
+ */
+export function decideBashChain(
+  bash: Record<string, PermissionState>,
+  command: string,
+  sessionGrants: Ruleset = [],
+): PermissionCheckResult {
+  const units = bashCommandsOf(command);
+  if (units === null) throw new Error("parser not warm");
+  return resolveBashCommandCheck(
+    command,
+    units,
+    undefined,
+    bashResolverOver(bash, sessionGrants),
+  );
+}
+
+const bashNormalizer = new PathNormalizer(
+  pathFlavorForPlatform(process.platform),
+  process.cwd(),
+);
+
+/** The units the synchronous parse enumerates, or `null` while cold. */
+export function bashCommandsOf(command: string): BashCommand[] | null {
+  return BashProgram.parseSync(command, bashNormalizer)?.commands() ?? null;
 }

@@ -2,19 +2,20 @@ import { execFileSync } from "node:child_process";
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { createGoalCore } from "../extensions/goal-state.ts";
 import { createGoal, goalFocusDetails } from "../extensions/goal-record.ts";
-import { invalidateGoalSettingsCache, loadGoalSettings } from "../extensions/goal-settings.ts";
+import { invalidateGoalSettingsCache } from "../extensions/settings/files.ts";
+import { loadGoalSettings } from "../extensions/settings/resolve.ts";
 import { goalStorageRoot, goalStoragePath, goalStorageContext, goalPoolSnapshotPath } from "../extensions/storage/goal-root.ts";
 import { writeActiveGoalFile, archiveGoalFile, readActiveGoalPool, invalidateGoalPoolCache } from "../extensions/storage/goal-files.ts";
 import { appendGoalEvent, readGoalLedger } from "../extensions/goal-ledger.ts";
 import { acquireGoalLock } from "../extensions/storage/goal-lock.ts";
 import { runRecoveryReport } from "../extensions/goal-recovery.ts";
+import { tempDir } from "./support/fs.ts";
 
 function fixture(t: test.TestContext) {
-	const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "goal-root-")));
+	const dir = fs.realpathSync(tempDir("goal-root-"));
 	t.after(() => { fs.rmSync(dir, { recursive: true, force: true }); invalidateGoalSettingsCache(); invalidateGoalPoolCache(); });
 	const root = path.join(dir, "pool");
 	const context = (name: string, configured: unknown = root) => {
@@ -91,29 +92,29 @@ test("default paths stay compatible; root configuration honors environment prece
 
 
 test("shared worktrees reject stale revisions and refresh the winning write", async t => {
- const f = fixture(t), a = f.context("writer-a"), b = f.context("writer-b");
- const goal = writeActiveGoalFile(a, createGoal({objective: "Shared initial", autoContinue: true, sisyphus: false}));
- const coreFor = async (storage: typeof a) => {
-  const core = createGoalCore({getActiveTools: () => [], setActiveTools() {}, appendEntry() {}} as any);
-  const ctx = {...storage, hasUI: false, ui: {setStatus() {}, setWidget() {}, notify() {}}, sessionManager: {...storage.sessionManager, getBranch: () => [{type: "custom", customType: "pi-goal-focus", data: {...goalFocusDetails(goal.id, "created"), storageRoot: f.root}}]}} as any;
-  await core.loadState(ctx);
-  return {core, ctx};
- };
- const first = await coreFor(a), second = await coreFor(b);
- assert.equal(first.core.state.goal?.id, goal.id);
- assert.equal(second.core.state.goal?.id, goal.id);
- const mutate = (objective: string) => ({reconcile: false, mutate: (g: typeof goal) => ({...g, objective})});
- assert.equal(first.core.goalService.apply(first.ctx, mutate("Winning edit")).ok, true);
- const stale = second.core.goalService.apply(second.ctx, mutate("Stale overwrite"));
- assert.equal(stale.ok, false);
- if (!stale.ok) assert.match(stale.message, /revision/i);
- invalidateGoalPoolCache();
- await second.core.loadState(second.ctx);
- assert.equal(second.core.state.goal?.objective, "Winning edit");
- assert.equal(second.core.goalService.apply(second.ctx, mutate("Fresh edit")).ok, true);
- assert.equal(readActiveGoalPool(a).get(goal.id)?.objective, "Fresh edit");
- fs.rmSync(f.root, {recursive: true});
- invalidateGoalPoolCache();
- assert.throws(() => readActiveGoalPool(a), /ENOENT/);
- assert.equal(fs.existsSync(f.root), false, "refresh does not recreate a missing pinned pool");
+	const f = fixture(t), a = f.context("writer-a"), b = f.context("writer-b");
+	const goal = writeActiveGoalFile(a, createGoal({objective: "Shared initial", autoContinue: true, sisyphus: false}));
+	const coreFor = async (storage: typeof a) => {
+		const core = createGoalCore({getActiveTools: () => [], setActiveTools() {}, appendEntry() {}} as any);
+		const ctx = {...storage, hasUI: false, ui: {setStatus() {}, setWidget() {}, notify() {}}, sessionManager: {...storage.sessionManager, getBranch: () => [{type: "custom", customType: "pi-goal-focus", data: {...goalFocusDetails(goal.id, "created"), storageRoot: f.root}}]}} as any;
+		await core.focus.load(ctx);
+		return {core, ctx};
+	};
+	const first = await coreFor(a), second = await coreFor(b);
+	assert.equal(first.core.state.goal?.id, goal.id);
+	assert.equal(second.core.state.goal?.id, goal.id);
+	const mutate = (objective: string) => ({reconcile: false, mutate: (g: typeof goal) => ({...g, objective})});
+	assert.equal(first.core.goalService.apply(first.ctx, mutate("Winning edit")).ok, true);
+	const stale = second.core.goalService.apply(second.ctx, mutate("Stale overwrite"));
+	assert.equal(stale.ok, false);
+	if (!stale.ok) assert.match(stale.message, /revision/i);
+	invalidateGoalPoolCache();
+	await second.core.focus.load(second.ctx);
+	assert.equal(second.core.state.goal?.objective, "Winning edit");
+	assert.equal(second.core.goalService.apply(second.ctx, mutate("Fresh edit")).ok, true);
+	assert.equal(readActiveGoalPool(a).get(goal.id)?.objective, "Fresh edit");
+	fs.rmSync(f.root, {recursive: true});
+	invalidateGoalPoolCache();
+	assert.throws(() => readActiveGoalPool(a), /ENOENT/);
+	assert.equal(fs.existsSync(f.root), false, "refresh does not recreate a missing pinned pool");
 });

@@ -1,7 +1,7 @@
-// Package warden is a Go port of DevMortimer's pi-warden (MIT, pinned a12b2703): guardrails that steer
-// instead of interrupt. It reads each tool call before it runs and holds the irreversible ones, tells the
-// agent when a call is off-task or off-plan, notices stuck loops and repeated calls, and asks the agent to
-// verify when it claims a change is done and nothing checked it.
+// Package warden is a Go port of DevMortimer's pi-warden (MIT, synced to v2.23.1, 79f863a8): guardrails
+// that steer instead of interrupt. It reads each tool call before it runs and holds the irreversible ones,
+// notices a call that is off-task or off-plan on the status line and in the trace, breaks stuck loops and
+// repeated calls, and flags a done claim that nothing checked.
 //
 // It is opt-in (`/warden enable`), discloses what leaves the machine before anything does, and judges with
 // either TypeSafe's Jev or the session's own model; with neither it still runs its offline pattern checks.
@@ -50,23 +50,26 @@ type warden struct {
 	mu     sync.Mutex
 	loaded bool
 	cfg    Config
-	// fileCfg is the configuration file's content, without the environment's overrides: what a command saves.
-	fileCfg  Config
-	cfgPath  string
-	loadErr  string
-	guard    *ActionGuard
-	window   *AttemptWindow
-	evidence *RunEvidence
-	budget   *Budget
-	repeats  *SteerRepeatWindow
+	// userRaw and projectRaw are the config snapshots read once at session start.
+	userRaw    []byte
+	projectRaw []byte
+	cfgPath    string
+	configHome string
+	loadErr    string
+	guard      *ActionGuard
+	window     *AttemptWindow
+	evidence   *RunEvidence
+	budget     *Budget
+	repeats    *SteerRepeatWindow
 
-	steersThisRun int
-	doneNudged    bool
-	continuation  bool
-	lastPrompt    string
-	noted         map[string]bool
-	stats         stats
-	trace         []traceEntry
+	// standing is text the agent must follow, appended to the next run's system prompt.
+	standing     []string
+	doneNudged   bool
+	continuation bool
+	lastPrompt   string
+	noted        map[string]bool
+	stats        stats
+	trace        []traceEntry
 }
 
 // Extension returns the guard.
@@ -91,6 +94,12 @@ func New(o Options) *sdk.Extension {
 	e.OnEvent(sdk.EventToolResult, w.onToolResult)
 	e.OnEvent(sdk.EventAgentEnd, w.onAgentEnd)
 	e.OnEvent(sdk.EventSessionShutdown, func(sdk.Context, map[string]any) (any, error) { w.guard.Wait(); return nil, nil })
+	e.EntryRenderer(DoneNoteType, func(_ sdk.Context, entry map[string]any, _ sdk.EntryRenderOptions, _ int) ([]string, error) {
+		if note, ok := DoneNoteFromEntry(entry); ok {
+			return []string{DoneNoteLine(note)}, nil
+		}
+		return nil, nil
+	})
 	return e
 }
 
@@ -105,36 +114,55 @@ func truthy(s string) bool {
 	return false
 }
 
-// load reads the file and applies the environment: PIGPEN_WARDEN_ENABLED turns warden on for a headless run,
-// PIGPEN_WARDEN_BACKEND names its backend (setting it is the consent), PIGPEN_WARDEN_MODE picks the mode, PIGPEN_WARDEN_STEER_VISIBLE=0|1 hides or shows steers in the transcript (default shown).
+// applyEnv applies the run's environment overrides: PIGPEN_WARDEN_ENABLED turns warden on for a headless
+// run, PIGPEN_WARDEN_BACKEND names its backend (setting it is the consent), PIGPEN_WARDEN_MODE picks the
+// mode. They apply to that run only and are never written to the config file.
+func applyEnv(cfg *Config, getenv func(string) string) {
+	if truthy(getenv("PIGPEN_WARDEN_ENABLED")) {
+		cfg.Enabled = true
+		if b := strings.ToLower(strings.TrimSpace(getenv("PIGPEN_WARDEN_BACKEND"))); b == BackendTypeSafe || b == BackendOwnModel {
+			cfg.Backend, cfg.Consent = b, b
+		}
+	}
+	if m := strings.ToLower(strings.TrimSpace(getenv("PIGPEN_WARDEN_MODE"))); m == "steer" || m == "confirm" || m == "advise" {
+		cfg.Mode = m
+	}
+}
+
+// load reads both config files once for the session (the user file, and the project file when the project is
+// trusted) and builds the session snapshot; every guarded call reuses it. A mid-session edit applies from the
+// next session, and a /warden command updates the snapshot in the same step.
 func (w *warden) load(ctx sdk.Context) {
 	home, homeErr := ctx.ConfigHome()
 	path := ""
-	cfg := DefaultConfig()
+	var userRaw []byte
 	var err error
 	if homeErr == nil {
 		path = ConfigPath(home)
-		cfg, err = LoadConfig(path)
+		userRaw, err = ReadConfigRaw(path)
 	}
-	w.cfgPath, w.loadErr = path, ""
+	var projectRaw []byte
+	if trusted, terr := ctx.IsProjectTrusted(); terr == nil && trusted && ctx.Cwd() != "" {
+		projectRaw, _ = ReadConfigRaw(ProjectConfigPath(ctx.Cwd()))
+	}
+	w.cfgPath = path
+	w.configHome = ""
+	if homeErr == nil {
+		w.configHome = home
+	}
+	w.userRaw, w.projectRaw = userRaw, projectRaw
+	w.loadErr = ""
+	cfg := DefaultConfig()
 	if homeErr != nil {
 		w.loadErr = "warden: could not find the PiG config directory: " + homeErr.Error() + ". Defaults are in use."
 	} else if err != nil {
 		w.loadErr = "warden: could not read " + path + ": " + err.Error() + ". Defaults are in use."
+	} else if built, berr := BuildConfig(userRaw, projectRaw); berr != nil {
+		w.loadErr = "warden: could not read " + path + ": " + berr.Error() + ". Defaults are in use."
+	} else {
+		cfg = built
 	}
-	w.fileCfg = cfg
-	if truthy(w.opts.Getenv("PIGPEN_WARDEN_ENABLED")) {
-		cfg.Enabled = true
-		if b := strings.ToLower(strings.TrimSpace(w.opts.Getenv("PIGPEN_WARDEN_BACKEND"))); b == BackendTypeSafe || b == BackendOwnModel {
-			cfg.Backend, cfg.Consent = b, b
-		}
-	}
-	if m := strings.ToLower(strings.TrimSpace(w.opts.Getenv("PIGPEN_WARDEN_MODE"))); m == "steer" || m == "confirm" || m == "advise" {
-		cfg.Mode = m
-	}
-	if v := strings.ToLower(strings.TrimSpace(w.opts.Getenv("PIGPEN_WARDEN_STEER_VISIBLE"))); v != "" {
-		cfg.SteerVisible = truthy(v)
-	}
+	applyEnv(&cfg, w.opts.Getenv)
 	w.cfg, w.loaded = cfg, true
 	w.budget.Max = cfg.MaxRequests
 }
@@ -148,23 +176,33 @@ func (w *warden) config(ctx sdk.Context) Config {
 	return w.cfg
 }
 
-// update applies a command's change to the running configuration and to the file, and saves the file. The
-// environment's overrides (PIGPEN_WARDEN_*) stay in the running configuration only: they are that run's choice
-// and consent, never written to disk.
+// update applies a command's change to the user file and to the running configuration, and saves the file. The
+// project snapshot is unchanged; the environment's overrides stay in the running configuration only.
 func (w *warden) update(ctx sdk.Context, change func(*Config)) (Config, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if !w.loaded {
 		w.load(ctx)
 	}
-	file := w.fileCfg
-	change(&file)
-	if err := SaveConfig(w.cfgPath, file); err != nil {
+	userCfg, err := BuildConfig(w.userRaw, nil)
+	if err != nil {
+		userCfg = DefaultConfig()
+	}
+	change(&userCfg)
+	if err := SaveConfig(w.cfgPath, userCfg); err != nil {
 		return w.cfg, err
 	}
-	w.fileCfg = file
-	change(&w.cfg)
-	w.budget.Max = w.cfg.MaxRequests
+	if raw, merr := json.Marshal(userCfg); merr == nil {
+		w.userRaw = raw
+	}
+	next, berr := BuildConfig(w.userRaw, w.projectRaw)
+	if berr != nil {
+		next = DefaultConfig()
+	}
+	applyEnv(&next, w.opts.Getenv)
+	change(&next)
+	w.cfg = next
+	w.budget.Max = next.MaxRequests
 	return w.cfg, nil
 }
 
@@ -259,14 +297,19 @@ func (w *warden) onSessionStart(ctx sdk.Context, _ map[string]any) (any, error) 
 	w.stats = stats{}
 	w.trace = nil
 	w.noted = map[string]bool{}
-	w.steersThisRun, w.doneNudged, w.continuation, w.lastPrompt = 0, false, false, ""
+	w.standing = nil
+	w.doneNudged, w.continuation, w.lastPrompt = false, false, ""
 	w.repeats.Reset()
 	w.budget.Reset()
 	loadErr, enabled := w.loadErr, w.cfg.Enabled
+	warnings := append([]string{}, w.cfg.Warnings...)
 	w.mu.Unlock()
 	w.guard.Reset()
 	if loadErr != "" {
 		w.say(ctx, loadErr, "warning")
+	}
+	if len(warnings) > 0 {
+		w.say(ctx, "warden: config warnings: "+strings.Join(warnings, "; "), "warning")
 	}
 	if enabled && !ctx.HasUI() {
 		w.disclose(ctx)
@@ -288,27 +331,37 @@ func (w *warden) onBeforeAgentStart(ctx sdk.Context, data map[string]any) (any, 
 	if p, ok := data["prompt"].(string); ok && strings.TrimSpace(p) != "" {
 		w.lastPrompt = p
 	}
+	// Standing text the agent must follow rides this run's system prompt once (v2.0 notice channel).
+	if sp, ok := data["systemPromptOptions"].(map[string]any); ok {
+		if text := w.takeStandingLocked(); text != "" {
+			existing, _ := sp["appendSystemPrompt"].(string)
+			switch {
+			case existing == "":
+				sp["appendSystemPrompt"] = text
+			case !strings.Contains(existing, text):
+				sp["appendSystemPrompt"] = existing + "\n\n" + text
+			}
+		}
+	}
 	if w.continuation {
 		return nil, nil
 	}
-	// A new user prompt: the loop window, the steer repeats and the done nudge start over.
+	// A new user prompt: the loop window, the notice repeats and the done nudge start over.
 	if w.window != nil {
 		w.window.Reset()
 	}
 	w.repeats.Reset()
 	w.doneNudged = false
-	w.steersThisRun = 0
 	return nil, nil
 }
 
 func (w *warden) onAgentStart(ctx sdk.Context, _ map[string]any) (any, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if !w.continuation {
-		w.evidence = EmptyEvidence()
-		w.steersThisRun = 0
-	}
+	// The change-and-check ledger lives for the session: a passing check in an earlier turn still covers a
+	// change no later one touched. session_start resets it.
 	w.continuation = false
+	w.doneNudged = false
 	return nil, nil
 }
 

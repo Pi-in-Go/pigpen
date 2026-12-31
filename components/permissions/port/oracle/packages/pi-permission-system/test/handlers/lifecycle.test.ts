@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { AskDialogRelease } from "#src/authority/ask-dialog-queue";
+import type { AutoApproveLifecycle } from "#src/authority/auto-approval";
+import type { UnrestrictedLifecycle } from "#src/authority/unrestricted-mode";
 import {
   SESSION_ENDED_REASON,
   SessionLifecycleHandler,
@@ -11,31 +13,14 @@ import type { ServiceLifecycle } from "#src/service/service-lifecycle";
 import {
   makeConfigIssueReporter,
   makeCtx,
+  makePolicyIssueReporter,
 } from "#test/helpers/handler-fixtures";
-import {
-  makeLogger,
-  makeRealResolver,
-  makeRealSession,
-} from "#test/helpers/session-fixtures";
-
-// ── status stub ────────────────────────────────────────────────────────────
-vi.mock("#src/config/status", () => ({
-  PERMISSION_SYSTEM_STATUS_KEY: "permission-system",
-  syncPermissionSystemStatus: vi.fn(),
-  getPermissionSystemStatus: vi.fn(),
-}));
+import { makeLogger, makeRealSession } from "#test/helpers/session-fixtures";
 
 // ── helpers ────────────────────────────────────────────────────────────────
 
-function makeSetup(opts?: { configIssues?: string[] }) {
-  const { session, permissionManager, sessionRules, forwarding, configStore } =
-    makeRealSession();
-  const { resolver } = makeRealResolver(permissionManager, sessionRules);
-  if (opts?.configIssues) {
-    vi.mocked(permissionManager.getConfigIssues).mockReturnValue(
-      opts.configIssues,
-    );
-  }
+function makeSetup() {
+  const { session, forwarding, configStore } = makeRealSession();
   const serviceLifecycle: ServiceLifecycle = {
     activate: vi.fn<ServiceLifecycle["activate"]>(),
     teardown: vi.fn<ServiceLifecycle["teardown"]>(),
@@ -45,21 +30,31 @@ function makeSetup(opts?: { configIssues?: string[] }) {
   const logger = makeLogger();
   const audit = { writeSummary: vi.fn<(logger: unknown) => void>() };
   const configIssues = makeConfigIssueReporter();
+  const policyIssues = makePolicyIssueReporter();
   const dialogs = { releaseAll: vi.fn<AskDialogRelease["releaseAll"]>() };
+  const autoApprove = {
+    applyLaunchFlag: vi.fn<AutoApproveLifecycle["applyLaunchFlag"]>(),
+    clearStatus: vi.fn<AutoApproveLifecycle["clearStatus"]>(),
+  };
+  const unrestricted = {
+    start: vi.fn<UnrestrictedLifecycle["start"]>(),
+    end: vi.fn<UnrestrictedLifecycle["end"]>(),
+  };
   const handler = new SessionLifecycleHandler(
     session,
-    resolver,
+    policyIssues,
     serviceLifecycle,
     logger,
     audit,
     configIssues,
     dialogs,
+    autoApprove,
+    unrestricted,
   );
   return {
     handler,
     session,
-    resolver,
-    permissionManager,
+    policyIssues,
     logger,
     forwarding,
     configStore,
@@ -67,6 +62,8 @@ function makeSetup(opts?: { configIssues?: string[] }) {
     audit,
     configIssues,
     dialogs,
+    autoApprove,
+    unrestricted,
   };
 }
 
@@ -136,16 +133,31 @@ describe("handleSessionStart", () => {
     expect(spy).toHaveBeenCalledWith(ctx);
   });
 
-  it("notifies each policy issue", async () => {
-    const { handler, logger } = makeSetup({
-      configIssues: ["issue A", "issue B"],
+  it("drives the policy-issue report for the agent the session names", async () => {
+    const ctx = makeCtx({
+      sessionManager: {
+        ...makeCtx().sessionManager,
+        getEntries: vi.fn().mockReturnValue([
+          {
+            type: "custom",
+            customType: "active_agent",
+            data: { name: "reviewer" },
+          },
+        ]),
+      } as unknown as ReturnType<typeof makeCtx>["sessionManager"],
     });
-    await handler.handleSessionStart({ reason: "startup" }, makeCtx());
-    expect(logger.warn).toHaveBeenCalledWith("issue A");
-    expect(logger.warn).toHaveBeenCalledWith("issue B");
+    const { handler, policyIssues } = makeSetup();
+    await handler.handleSessionStart({ reason: "startup" }, ctx);
+    expect(policyIssues.report).toHaveBeenCalledExactlyOnceWith("reviewer");
   });
 
-  it("does not warn when there are no policy issues", async () => {
+  it("drives the policy-issue report for no agent when none is named", async () => {
+    const { handler, policyIssues } = makeSetup();
+    await handler.handleSessionStart({ reason: "startup" }, makeCtx());
+    expect(policyIssues.report).toHaveBeenCalledExactlyOnceWith(undefined);
+  });
+
+  it("does not warn on its own when there is nothing to report", async () => {
     const { handler, logger } = makeSetup();
     await handler.handleSessionStart({ reason: "startup" }, makeCtx());
     expect(logger.warn).not.toHaveBeenCalled();
@@ -190,6 +202,34 @@ describe("handleSessionStart", () => {
     });
     await handler.handleSessionStart({ reason: "startup" }, makeCtx());
     expect(callOrder).toEqual(["resetForNewSession", "refreshConfig"]);
+  });
+
+  // Activation starts forwarding, which serves a headless node only when its
+  // auto-approve answers forwarded asks, so the launch flag is read first.
+  it("applies the auto-approve launch flag before resetForNewSession", async () => {
+    const callOrder: string[] = [];
+    const { handler, session, autoApprove } = makeSetup();
+    autoApprove.applyLaunchFlag.mockImplementation(() => {
+      callOrder.push("applyLaunchFlag");
+    });
+    vi.spyOn(session, "resetForNewSession").mockImplementation(() => {
+      callOrder.push("resetForNewSession");
+    });
+    const ctx = makeCtx();
+
+    await handler.handleSessionStart({ reason: "startup" }, ctx);
+
+    expect(callOrder).toEqual(["applyLaunchFlag", "resetForNewSession"]);
+    expect(autoApprove.applyLaunchFlag).toHaveBeenCalledWith(ctx);
+  });
+
+  it("starts unrestricted mode with the session's context", async () => {
+    const { handler, unrestricted } = makeSetup();
+    const ctx = makeCtx();
+
+    await handler.handleSessionStart({ reason: "startup" }, ctx);
+
+    expect(unrestricted.start).toHaveBeenCalledExactlyOnceWith(ctx);
   });
 
   describe("config issues", () => {
@@ -273,15 +313,26 @@ describe("handleResourcesDiscover", () => {
 // ── handleSessionShutdown ──────────────────────────────────────────────────
 
 describe("handleSessionShutdown", () => {
-  it("clears UI status when runtime context is present", async () => {
+  it("takes the auto-approve indicator down when runtime context is present", async () => {
     const ctx = makeCtx();
-    const { handler, session } = makeSetup();
+    const { handler, session, autoApprove } = makeSetup();
     session.activate(ctx);
     await handler.handleSessionShutdown();
-    expect(ctx.ui.setStatus).toHaveBeenCalledWith(
-      "permission-system",
-      undefined,
-    );
+    expect(autoApprove.clearStatus).toHaveBeenCalledWith(ctx);
+  });
+
+  it("ends unrestricted mode with the runtime context when one is present", async () => {
+    const ctx = makeCtx();
+    const { handler, session, unrestricted } = makeSetup();
+    session.activate(ctx);
+    await handler.handleSessionShutdown();
+    expect(unrestricted.end).toHaveBeenCalledExactlyOnceWith(ctx);
+  });
+
+  it("still ends unrestricted mode when there is no runtime context", async () => {
+    const { handler, unrestricted } = makeSetup();
+    await handler.handleSessionShutdown();
+    expect(unrestricted.end).toHaveBeenCalledExactlyOnceWith(null);
   });
 
   it("does not throw when runtime context is null", async () => {

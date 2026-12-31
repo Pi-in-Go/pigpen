@@ -78,7 +78,7 @@ func (w *warden) onToolResult(ctx sdk.Context, data map[string]any) (any, error)
 	if w.window == nil {
 		w.window = NewAttemptWindow(cfg.Stuck.Window)
 	}
-	w.window.Push(MakeAttempt(tool, input, content, failed))
+	w.window.Push(MakeAttemptAt(tool, input, content, failed, ctx.Cwd()))
 	var quick *QuickRepeat
 	if cfg.Stuck.Nudge && cfg.Stuck.RepeatSteer {
 		quick = w.window.QuickRepeat()
@@ -95,21 +95,23 @@ func (w *warden) onToolResult(ctx sdk.Context, data map[string]any) (any, error)
 		v := EvaluateStuck(newContext(), win, w.latestTask(ctx), StuckOptions{Config: cfg.Stuck, Judge: judge, Timeout: w.timeout(cfg)})
 		verdict = &v
 	}
-	// A stuck verdict on the same call carries its own steer; the quick one would say the same thing twice.
+	// A stuck verdict on the same call carries its own nudge; the quick one would say the same thing twice.
 	if quick != nil && (verdict == nil || !verdict.Stuck) {
 		nudge := QuickRepeatNudge(*quick)
-		sent := w.steer(ctx, cfg, false, nudge, "steer", false)
+		sent := w.notice(ctx, false, nudge)
+		if sent {
+			w.queueStanding(nudge)
+		}
 		what := "same output"
 		if quick.Attempt.Failed {
 			what = "same failure"
 		}
 		note := "recorded only"
 		if sent {
-			note = "agent nudged"
+			note = "notice recorded"
 		}
-		w.addTrace(ctx, "warden · repeat · "+tool+" · "+what+" · "+note)
-		if sent && cfg.Notices && ctx.HasUI() {
-			ctx.Notify("warden · repeat: "+what+" (agent nudged)", "warning")
+		if cfg.Notices && ctx.HasUI() {
+			ctx.Notify("warden · repeat: "+what+" ("+note+")", "warning")
 		}
 	}
 	if verdict == nil {
@@ -130,15 +132,19 @@ func (w *warden) onToolResult(ctx sdk.Context, data map[string]any) (any, error)
 		return nil, nil
 	}
 	w.bump(func(s *stats) { s.Stuck++ })
+	noticed := false
+	if nudge != "" {
+		noticed = w.notice(ctx, true, nudge)
+		if noticed {
+			w.queueStanding(nudge)
+		}
+	}
 	if cfg.Notices && ctx.HasUI() {
 		suffix := ""
-		if nudge != "" {
-			suffix = " (agent nudged)"
+		if noticed {
+			suffix = " (notice recorded)"
 		}
 		ctx.Notify("warden · stuck: "+strings.Join(verdict.Reasons, "; ")+suffix, "warning")
-	}
-	if nudge != "" {
-		w.steer(ctx, cfg, true, nudge, "steer", false)
 	}
 	return nil, nil
 }
@@ -188,9 +194,9 @@ func (w *warden) onAgentEnd(ctx sdk.Context, data map[string]any) (any, error) {
 		w.noteOnce(ctx, "err:"+verdict.Error, "warden: "+verdict.Error)
 	}
 	w.mu.Lock()
-	nudge := ""
-	if verdict.Unverified && cfg.Done.Nudge && !w.doneNudged {
-		nudge = DoneNudge(verdict)
+	noteIt := verdict.Unverified && cfg.Done.Nudge && !w.doneNudged
+	if noteIt {
+		w.doneNudged = true
 	}
 	w.mu.Unlock()
 	w.addTrace(ctx, FormatDone(verdict))
@@ -200,16 +206,17 @@ func (w *warden) onAgentEnd(ctx sdk.Context, data map[string]any) (any, error) {
 	w.bump(func(s *stats) { s.Unverified++ })
 	if cfg.Notices && ctx.HasUI() {
 		suffix := ""
-		if nudge != "" {
-			suffix = " (agent asked to verify)"
+		if noteIt {
+			suffix = " (completion note recorded)"
 		}
 		ctx.Notify("warden · done-check: "+strings.Join(verdict.Reasons, "; ")+suffix, "warning")
 	}
-	if nudge != "" {
-		w.mu.Lock()
-		w.doneNudged = true
-		w.mu.Unlock()
-		w.steer(ctx, cfg, true, nudge, "followUp", true)
+	if noteIt {
+		// The notice reaches the owner only: the dim entry rides the transcript under the reply, and nothing is
+		// sent to the model, so no follow-up turn starts.
+		note := DoneNote{Reasons: verdict.Reasons, At: w.opts.Now().UnixMilli()}
+		_ = ctx.AppendEntry(DoneNoteType, note)
+		w.notice(ctx, true, DoneNoteLine(note))
 	}
 	return nil, nil
 }

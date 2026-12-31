@@ -4,6 +4,7 @@ package pi_goal_x
 
 import (
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -24,14 +25,21 @@ var goalSettingRows = []goalSettingRow{
 	{"strictExecutionContract", "explicit execution contracts (opt-in)", "Goal behavior", "boolean", nil},
 	{"maxAutonomousRuns", "autonomous run allowance", "Goal behavior", "positiveInteger", nil},
 	{"showAutonomousRuns", "show autonomous runs line", "Goal behavior", "boolean", nil},
+	{"showContextUsage", "show context usage line", "Goal behavior", "boolean", nil},
 	{"stallTimeoutMinutes", "stall timeout (minutes)", "Goal behavior", "positiveInteger", nil},
+	{"maxIdleTurns", "pause after idle turns (0 = never)", "Goal behavior", "positiveInteger", nil},
+	{"maxGoalMinutes", "goal time limit (minutes, 0 = none)", "Goal behavior", "positiveInteger", nil},
+	{"draftStyle", "draft style", "Goal behavior", "choice", nil},
 	{"objectiveMaxChars", "max objective length (0 = none)", "Goal behavior", "positiveInteger", nil},
+	{"idleContinuationBackoff", "slow repeated idle replies (opt-in)", "Advanced execution", "boolean", nil},
 	{"disableTasks", "disableTasks", "Task tracking", "boolean", nil},
 	{"subtaskDepth", "subtaskDepth", "Task tracking", "positiveInteger", nil},
 	{"disabled", "auditor disabled", "Completion auditor", "boolean", nil},
 	{"provider", "provider", "Completion auditor", "modelSelector", nil},
 	{"model", "model", "Completion auditor", "modelSelector", nil},
 	{"thinkingLevel", "thinking_level", "Completion auditor", "thinking", nil},
+	{"auditorTimeoutMinutes", "audit time limit (minutes, 0 = none)", "Completion auditor", "positiveInteger", nil},
+	{"auditorMaxToolCalls", "audit tool call limit (0 = none)", "Completion auditor", "positiveInteger", nil},
 	// Issue #26: opt-in blocker Oracle. Disabled by default; provider/model must BOTH be set explicitly.
 	{"oracleEnabled", "oracle enabled", "Blocker Oracle", "boolean", []string{"oracle", "enabled"}},
 	{"oracleProviderModel", "oracle provider/model", "Blocker Oracle", "modelSelector", []string{"oracle"}},
@@ -68,6 +76,23 @@ func settingsValue(config goalSettings, key string) string {
 		return strconv.FormatBool(config.hideUnfocusedPrompt)
 	case "showAutonomousRuns":
 		return strconv.FormatBool(config.showAutonomousRuns)
+	case "showContextUsage":
+		return strconv.FormatBool(config.showContextUsage)
+	case "idleContinuationBackoff":
+		return strconv.FormatBool(config.idleContinuationBackoff)
+	case "maxIdleTurns":
+		return jsNumber(config.maxIdleTurns)
+	case "maxGoalMinutes":
+		return jsNumber(config.maxGoalMinutes)
+	case "auditorTimeoutMinutes":
+		return jsNumber(config.auditorTimeoutMinutes)
+	case "auditorMaxToolCalls":
+		return jsNumber(config.auditorMaxToolCalls)
+	case "draftStyle":
+		if config.draftStyle == "" {
+			return "ask"
+		}
+		return config.draftStyle
 	case "subtaskDepth":
 		return jsNumber(config.subtaskDepth)
 	case "maxAutonomousRuns":
@@ -332,7 +357,8 @@ func (c *core) handleSettingsMenu() {
 			}
 		case "positiveInteger":
 			min := 1
-			if row.path == nil && (row.key == "stallTimeoutMinutes" || row.key == "objectiveMaxChars" || row.key == "maxAutonomousRuns") {
+			if row.path == nil && (row.key == "stallTimeoutMinutes" || row.key == "objectiveMaxChars" || row.key == "maxAutonomousRuns" ||
+				row.key == "maxIdleTurns" || row.key == "maxGoalMinutes" || row.key == "auditorTimeoutMinutes" || row.key == "auditorMaxToolCalls") {
 				min = 0
 			}
 			actions := []string{"Set " + string(scope) + " override..."}
@@ -400,6 +426,25 @@ func (c *core) handleSettingsMenu() {
 				continue
 			}
 			applyMutation(scope, settingsMutation{op: "set", path: rowPath, value: choice})
+		case "choice":
+			actions := []string{"Set " + string(scope) + " override..."}
+			if hasLocalOverride {
+				actions = append(actions, inheritLabel)
+			}
+			actions = append(actions, "Cancel")
+			action, ok := selectOne(row.label+" ("+string(scope)+")", actions)
+			if !ok || action == "Cancel" {
+				continue
+			}
+			if action == inheritLabel {
+				applyMutation(scope, settingsMutation{op: "unset", path: rowPath})
+				continue
+			}
+			value, ok := selectOne("Set "+row.label, []string{"ask", "propose"})
+			if !ok {
+				continue
+			}
+			applyMutation(scope, settingsMutation{op: "set", path: rowPath, value: value})
 		default:
 			c.settingsModelSelector(row, scope, snapshot, localLayer, applyMutation, selectOne, inputOne)
 		}
@@ -408,6 +453,61 @@ func (c *core) handleSettingsMenu() {
 
 // settingsModelSelector handles the modelSelector rows (provider, model): a searchable model picker with explicit inherit/default
 // handling. Auditor rows apply provider+model at the flat paths; the Oracle row writes oracle.provider/oracle.model.
+// handleGoalSettings is the /goal-settings command: "profile <name>" switches profiles; otherwise the menu opens.
+func (c *core) handleGoalSettings(arg string) {
+	trimmed := jsTrim(arg)
+	if strings.HasPrefix(trimmed, "profile ") {
+		c.switchProfile(jsTrim(strings.TrimPrefix(trimmed, "profile ")))
+		return
+	}
+	c.handleSettingsMenu()
+}
+
+// switchProfile switches to a profile, in the file that defines it.
+func (c *core) switchProfile(name string) {
+	cwd := c.h.Cwd()
+	snapshot := loadSettingsSnapshot(cwd)
+	scope := settingsScope("")
+	if _, ok := snapshot.project.layer.vals["profiles"].(*jsObject); ok {
+		if ps, ok := snapshot.project.layer.vals["profiles"].(*jsObject); ok && ps.has(name) {
+			scope = settingsScopeProject
+		}
+	}
+	if scope == "" {
+		if ps, ok := snapshot.global.layer.vals["profiles"].(*jsObject); ok && ps.has(name) {
+			scope = settingsScopeGlobal
+		}
+	}
+	if scope == "" {
+		names := make([]string, 0, len(snapshot.value.profiles))
+		for n := range snapshot.value.profiles {
+			names = append(names, n)
+		}
+		sort.Strings(names)
+		list := strings.Join(names, ", ")
+		if list == "" {
+			list = "none"
+		}
+		c.h.Notify("No profile named "+name+". Profiles: "+list, "warning")
+		return
+	}
+	if scope == settingsScopeGlobal {
+		if _, ok := snapshot.project.layer.vals["profile"]; ok {
+			if _, err := mutateSettingsLayer(settingsMutateInput{scope: settingsScopeProject, cwd: cwd, mutation: settingsMutation{op: "unset", path: []string{"profile"}}}); err != nil {
+				c.h.Notify("Settings change failed: "+err.Error(), "warning")
+				return
+			}
+		}
+	}
+	if _, err := mutateSettingsLayer(settingsMutateInput{scope: scope, cwd: cwd, mutation: settingsMutation{op: "set", path: []string{"profile"}, value: name}}); err != nil {
+		c.h.Notify("Settings change failed: "+err.Error(), "warning")
+		return
+	}
+	c.scheduler.refreshSettings()
+	c.updateUI()
+	c.h.Notify("Profile: "+name, "info")
+}
+
 func (c *core) settingsModelSelector(row *goalSettingRow, scope settingsScope, snapshot *settingsSnapshot, localLayer *jsObject,
 	applyMutation func(settingsScope, settingsMutation) bool, selectOne func(string, []string) (string, bool), inputOne func(string, string) (string, bool)) {
 	oraclePair := len(row.path) > 0 && row.path[0] == "oracle"

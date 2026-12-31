@@ -1,9 +1,9 @@
-import type { DecisionSource } from "#src/authority/decision-source";
+import type { Decider } from "#src/authority/decider";
 import type { PromptPermissionDetails } from "#src/authority/permission-prompter";
 import type { PromptPayload } from "#src/presentation/prompt-payload";
 import type { PermissionDecisionEvent } from "#src/service/permission-events";
 import type { SessionApproval } from "#src/session/session-approval";
-import type { PermissionCheckResult, PermissionState } from "#src/types";
+import type { PermissionCheckResult } from "#src/types";
 
 // ── Descriptor types ───────────────────────────────────────────────────────
 
@@ -22,9 +22,9 @@ export interface GateDescriptor {
   /**
    * The complete structured description of this ask (ADR 0011 §2).
    *
-   * The descriptor's one presentation fact: every render over it — the dialog,
-   * the agent-facing denial text, the review log — reads this and nothing
-   * else, so a gate states its facts once.
+   * Constraint: the descriptor's one presentation fact. Every render over it —
+   * the dialog, the agent-facing denial text, the review log — reads this and
+   * nothing else, so a gate states its facts once.
    */
   payload: PromptPayload;
   /**
@@ -36,8 +36,9 @@ export interface GateDescriptor {
   /**
    * Details passed to the interactive permission prompt.
    *
-   * The runner stamps both `requestId` (which it mints) and `payload` (which
-   * the descriptor owns), so neither is a gate's to supply twice.
+   * Constraint: the runner stamps both `requestId` (which it mints) and
+   * `payload` (which the descriptor owns), so this type omits them and neither
+   * is a gate's to supply twice.
    */
   promptDetails: Omit<PromptPermissionDetails, "requestId" | "payload">;
   /** Extra context fields written to the review log alongside gate outcomes. */
@@ -48,17 +49,9 @@ export interface GateDescriptor {
     value: string;
   };
   /**
-   * When set, the gate has already resolved the permission state
-   * (e.g. from a skill entry match). The runner uses this directly
-   * instead of calling checkPermission.
-   */
-  preResolved?: {
-    state: PermissionState;
-  };
-  /**
-   * When set, the runner uses this pre-computed check result directly
-   * instead of calling checkPermission. Used when the orchestrator has
-   * already performed the check (e.g. to build messages from the result).
+   * The check the gate already resolved, which the runner decides on. When
+   * absent, the runner resolves `surface` and `input` itself, so absence is
+   * not an allow.
    */
   preCheck?: PermissionCheckResult;
 }
@@ -67,8 +60,9 @@ export interface GateDescriptor {
  * A decision event's facts, before the runner stamps the request id it minted.
  *
  * A gate knows what was decided but not which request it was deciding — the id
- * is minted in `GateRunner.run`. Producing this type rather than the full event
- * is what routes every emit through the runner's single stamping site.
+ * is minted in `GateRunner.run`. Constraint: a gate produces this type rather
+ * than the full event, which is what routes every emit through the runner's
+ * single stamping site.
  */
 export type DecisionEventFacts = Omit<PermissionDecisionEvent, "requestId">;
 
@@ -85,9 +79,10 @@ export interface GateBypass {
    *
    * The gate that bypasses *is* the decider, so it states its own provenance
    * and the runner relays it onto the log entry rather than inferring one from
-   * the event name (#726). Required, so a bypass added later cannot omit it.
+   * the event name (#726). Constraint: required, so a bypass added later cannot
+   * omit its decider.
    */
-  decidedBy: DecisionSource;
+  decidedBy: Decider;
   /** Optional review log entry to emit. */
   log?: { event: string; details: Record<string, unknown> };
   /** Optional decision event to emit. */
@@ -97,72 +92,39 @@ export interface GateBypass {
 /** Union of possible gate function return values. */
 export type GateResult = GateDescriptor | GateBypass | null;
 
-// ── Resolved-state readers ─────────────────────────────────────────────────
-
-/**
- * The permission check a descriptor already carries, or `null` when it
- * resolves nothing of its own.
- *
- * Every tool-call gate resolves its own state before the runner sees it —
- * five of the six stamp a full `preCheck`, and the skill-read gate stamps the
- * `preResolved` state it read off the matched skill entry. This is the one
- * place that precedence is expressed, so the runner and the pre-emption
- * predicate cannot answer it differently.
- *
- * A `null` answer is not "allow": it means the caller must resolve the
- * descriptor itself.
- */
-export function preResolvedCheckOf(
-  descriptor: GateDescriptor,
-): PermissionCheckResult | null {
-  if (descriptor.preCheck) {
-    return descriptor.preCheck;
-  }
-  if (descriptor.preResolved) {
-    return {
-      state: descriptor.preResolved.state,
-      toolName: descriptor.surface,
-      source: "tool",
-      origin: "builtin",
-    };
-  }
-  return null;
-}
+// ── Run order ──────────────────────────────────────────────────────────────
 
 /**
  * Whether this gate blocks without escalating, whatever the other gates say.
  *
  * A `deny` is absorbing: wherever it sits in the pipeline's order, the call is
- * refused, so no other gate's answer — and no human's — can change the
- * outcome. That is what makes running it first an ordering change rather than
- * a semantic one, and it is why the same treatment is *not* extended to `ask`
- * (#915): two asking gates ask two different questions.
+ * refused, so no other gate's answer — and no human's — can change the outcome.
+ * That is what makes running it first an ordering change rather than a semantic
+ * one.
  *
- * Subordinate to {@link GateRunner.runDescriptor}'s own precedence, which
- * tests `source === "session"` before the deny/ask/allow gate is reached — a
- * session-sourced check is allowed there, so it is not pre-emptive here.
- * `SessionRules` records only allows, so that combination is unreachable
- * today; the clause is kept so the predicate is correct on its own terms
- * rather than by way of a distant invariant, and it errs toward today's
- * behavior by declining to pre-empt.
+ * That holds while unrestricted mode is off. When it covers the node, the
+ * runner allows this gate too and every other gate still runs, so running it
+ * first changes nothing either way.
  *
- * Yolo needs no clause: `resolveYoloGrant` matches an `allow` of origin
- * `yolo` and an `ask`, never a `deny`.
+ * Constraint: the same treatment is *not* extended to `ask` (#915), because two
+ * asking gates ask two different questions.
+ *
+ * Constraint: a session-sourced `deny` counts too.
+ * {@link GateRunner.runDescriptor}'s session fast path takes only a session
+ * `allow`, so any other session-sourced check reaches the deny/ask/allow gate
+ * and a `deny` blocks there. A session rule edited to `deny` in the rules view
+ * produces one.
  */
 export function isUnconditionalDeny(gate: GateResult): boolean {
-  if (!isGateDescriptor(gate)) {
-    return false;
-  }
-  const check = preResolvedCheckOf(gate);
-  return check !== null && check.state === "deny" && check.source !== "session";
+  return isGateDescriptor(gate) && gate.preCheck?.state === "deny";
 }
 
 /**
  * The gates in run order, with any unconditional deny moved to the front.
  *
- * A stable partition, so two denying gates keep their relative order (the
- * earlier one still decides, exactly as before) and the remainder keeps its
- * own. With no deny present the array is returned unchanged.
+ * Constraint: a stable partition, so two denying gates keep their relative
+ * order (the earlier one still decides, exactly as before) and the remainder
+ * keeps its own. With no deny present the array is returned unchanged.
  */
 export function orderDenyFirst(gates: GateResult[]): GateResult[] {
   const denying = gates.filter((gate) => isUnconditionalDeny(gate));

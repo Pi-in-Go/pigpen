@@ -2,12 +2,51 @@
 
 | Input | Identity |
 |---|---|
-| Original | `@gotgenes/pi-permission-system` 39.0.3 by MasuRii and Christopher D. Lasher, https://github.com/gotgenes/pi-packages (`packages/pi-permission-system`), commit `c5bc74712cd2fe808d70246d93d26a092f736676`, MIT (its LICENSE file) |
-| Oracle | Pi 1.0.0, Node 24.19.0; the original package and the repository files it builds with, unmodified, at `port/oracle` (installed with pnpm from its own lockfile, see `port/oracle/UPSTREAM.md`); its own suite passes there: 177 files, 5418 tests |
-| Target | PiG 0.4.0+1.0.0, go1.27.1 |
+| Original | `@gotgenes/pi-permission-system` 58.1.3 by MasuRii and Christopher D. Lasher, https://github.com/gotgenes/pi-packages (`packages/pi-permission-system`), commit `a119b1472401b5b247de34d7421a8834f80a62d7` (`pi-permission-system-v58.1.3`), MIT (its LICENSE file) |
+| Oracle | The original package and the repository files it builds with, unmodified, at `port/oracle` (see `port/oracle/UPSTREAM.md`); `port/oracle/packages/pi-permission-system` is the byte-for-byte v58.1.3 tree |
+| Target | PiG 0.9.6 SDK, go1.26 |
 | Original's tests | 3949 titles in 177 files. Slice: 274 exact twins in 11 files (all of `detect-permissive-bash-fallback`, part of `wrapper-analysis` and `skill-prompt-sanitizer`, and all of `access-intent/mcp-targets`); the other 166 files, and the rest of those two, are deferred by name in `port/slices.json` |
-| Original's decisions | `port/record-probe.sh` runs the original's own functions on `port/probe/cases.json` inside an installed copy of the oracle and writes `extensions/pi-permission-system/testdata/oracle.json`: the bash surface's verdict for 646 commands under 11 configs, the schema's verdict and output for 91 config files, the wrapper classification for 48 units |
+| Original's decisions | `port/record-probe.sh` runs the original's own functions on `port/probe/cases.json` inside an installed copy of the oracle and writes `extensions/pi-permission-system/testdata/oracle.json`: the bash surface's verdict for 646 commands under 11 configs, the schema's verdict and output for 91 config files, the wrapper classification for 48 units. The recorded 39.0.3 table is retained; `oracle_test.go` overlays the v58 changes (execution-modifier resolution, wrapper-deny propagation, the universal `*` pattern-map rejection) |
 | Kind | 1: an extension, no CLI built-in, no provider |
+
+## v58.1.3 sync (39.0.3 → 58.1.3)
+
+The package was synced to release `pi-permission-system-v58.1.3` at commit `a119b1472401b5b247de34d7421a8834f80a62d7`:
+`port/oracle` was replaced byte for byte with the v58.1.3 package and its build files, `provenance.json` pins the new
+revision, and the refusal text names `npm:@gotgenes/pi-permission-system@58.1.3`.
+
+In-scope deltas ported:
+
+- **Config & auto-approve**: `yoloMode` is retired — still accepted by the schema, ignored, and a warning says so;
+  auto-approve is session-only (`--auto-approve` launch flag and `/permission-system:auto-approve on|off [own|forwarded|agent
+  <name>]|status|help`), shows the `auto-approve` status, never writes a file, still lets a deny deny and never answers a
+  self-protected ask; the global `config.local.json` is read after `config.json` (runtime settings override, permission
+  maps merge with a string base kept as catch-all, `shellTools` shallow-merged); every config array is bounded to 1,000
+  entries before element validation; legacy `pi-permissions.jsonc` files are never read and raise the original's notice;
+  rules carry a structured `RuleOrigin{Layer, Scope, File, GrantedBy}`; `config.local.json` scopes compose per file with
+  later `(surface, pattern)` rules replacing earlier ones; a pattern map under the universal `*` is rejected.
+- **Path & skill gates**: directional `path_read`/`path_write` and `external_directory_read`/`external_directory_write`
+  (bare families fold most-restrictive); lookup values include the `..`-resolved typed spelling and the symlink-resolved
+  canonical alias, so a directory allow no longer covers a `..` escape and a link inside the working directory leading out
+  is external; unquoted `$HOME`/`${HOME}` words (and bare `$HOME`) are checked against the path rules; the skill-read gate
+  resolves the `skill` surface at the call over every skill that owns the path via `SkillFiles` (`src/path/skill-files.ts`):
+  symlinked skill folders and files, hidden/denied skills, single-file skills (which own only their file), nested skills,
+  and the most restrictive owner; a skill deny blocks reading the skill's files; `withoutDeniedSkills` filters prompt
+  entries while the gate reads all listed skills.
+- **Bash & wrapper floors**: execution modifiers (`time`, `timeout`, `nice`, `stdbuf`, `setsid`) with admitted options
+  resolve by the command they run instead of flooring; refused wrapper options stop the peel and keep the floor; a deny on
+  a command a wrapper runs denies the wrapper (past its own allow/ask and past a session grant); units match in their
+  home-expanded and absolute argument spellings (including `cd`-folded bases and `$HOME`/`~`); a literal `cd` folds the
+  working directory for later units and the path gates; the bash arity table (`bash-arity.ts`) and wrapper-aware session
+  suggestions are ported; a chain's session grant carries one deny-aware pattern per asking unit.
+- **Self-protection & prompt timeout**: `promptTimeoutMs` arms the approval dialog's answer window and denies an
+  unanswered prompt with the original's "Nobody answered…" text; writing a permission policy file (global/project config
+  files, agent directories) or launching `pi` with `--auto-approve`, `--unrestricted`, `--no-extensions` or `-ne` from bash
+  is a human-only ask (no session option, never auto-approved, deny stands).
+
+Still refused or not ported: see the list below (the bash parser's full grammar, path-tool value patterns, project/agent
+scopes, `shellTools` aliases, the skill tool, unported runtime options); not ported at all: forwarding, unrestricted
+mode, review/debug logs, the config modal, the cross-extension service and the inline keybind dialog.
 
 ## Scope: what is and is not ported
 
@@ -21,21 +60,25 @@ against the original without a person: the rules and the tool gate for what they
 
 - the wildcard matcher: `*`, `?` (one UTF-16 unit), the trailing ` *` that also matches the bare prefix, `~`/`$HOME`/`${HOME}`
   expansion on the pattern, Windows case and separator folding;
-- rule evaluation (last match wins), `evaluateAnyValue`, `evaluateMostRestrictive`, the yolo and fail-closed rewrites,
-  `isSurfaceFullyDenied`, restrictiveness, flat-permission and scope merging with origins, directional sugar for `path` and
-  `external_directory`, config normalization (deny with reason), MCP tool-key relocation;
-- the global config (`<agent dir>/extensions/pi-permission-system/config.json`: `permission`, `yoloMode`), read as the original
-  reads it: `//` and `/* */` comments stripped, the whole file refused (with the original's messages) when the schema rejects
-  any part of it, and the permission map composed in the schema's output order (the surfaces the schema names first, which
-  decides the last rule to match when a wildcard surface key also names `bash`); the composed ruleset (the top-level `*` is the
-  default rule, the rest are config rules);
+- rule evaluation (last match wins), `evaluateAnyValue`, `evaluateMostRestrictive`, `evaluateWithSessionLayer` (a composed
+  deny is final), the fail-closed floor, structured `RuleOrigin{Layer, Scope, File, GrantedBy}`,
+  `isSurfaceFullyDenied`, restrictiveness, permission merging and scope composition with origins, directional sugar for
+  `path` and `external_directory`, config normalization (deny with reason), MCP tool-key relocation;
+- the global config (`<agent dir>/extensions/pi-permission-system/config.json` and `config.local.json`: `permission`,
+  runtime settings, `shellTools`, `commandEffects` accepted), read as the original reads it: `//` and `/* */` comments
+  stripped, the whole file refused (with the original's messages, prefixed with the file) when the schema rejects any part of
+  it, config arrays bounded to 1,000 entries, the universal `*` limited to one action, each valid scope composed in its own
+  file order with a redefined `(surface, pattern)` kept only at its later position, and the permission map's surfaces in the
+  schema's output order;
 - the `tool_call` gate: `bash`, for a simple command or simple commands joined by `&&`, `||`, `;`, `|` or newlines (the units the
   original's parse gives such a command): each unit is matched against the bash patterns, the most restrictive unit wins (the
   first of equals is named), and a wrapper unit (`classifyWrapperWords`: `eval`, a shell with a `-c` flag cluster, `sudo`, `env`,
-  `xargs`, `nice`, `timeout`, `flock`, ... and `find`/`fd` with an exec flag, by basename) has its allow floored to ask, which
-  `yoloMode` grants — unless the floor has no reason left to hold (`isTransparentWrapper`): an indirection whose unwrapped
-  payload provably only reads (`sudo ls`, `xargs grep foo`, by the pure-reader core and its retraction guards) is decided by the
-  inner command's rule instead. A command that merely runs another one without a wrapper flag (`ssh`, `source`, `bash script.sh`)
+  `xargs`, `nice`, `timeout`, `flock`, ... and `find`/`fd` with an exec flag, by basename) has its allow floored to ask —
+  unless the floor has no reason left to hold: an indirection whose unwrapped payload provably only reads (`sudo ls`,
+  `xargs grep foo`, by the pure-reader core and its retraction guards), an execution modifier (`time`, `timeout`, `nice`,
+  `stdbuf`, `setsid` with admitted options) resolved by the command it runs, or a bare `env`; a deny on the command a wrapper
+  runs denies the wrapper. Units match in their home-expanded and absolute argument spellings, and a literal `cd` folds the
+  working directory. A command that merely runs another one without a wrapper flag (`ssh`, `source`, `bash script.sh`)
   and a command the port reads by neither its patterns nor its parser are decided by the rules alone, exactly as the original
   decides them; the bash external-directory gate scans each unit's words, a redirect operator's target judged by the operator
   (`> out` writes, `< in` reads). With no bash patterns at all the value decides every command — the parse only ever adds floors;
@@ -45,9 +88,10 @@ against the original without a person: the rules and the tool gate for what they
   rendered with PiG's `ui.select`/`ui.input` instead of the original's inline keybind component) — Approve, Approve for this
   session, Deny, Deny with a reason — with the user-denial and no-UI renders of `presentation/agent-renderer.ts` in the port's
   compact clause style; the session grants (`session/session-rules.ts`: allow rules appended after the config's at check time,
-  a bare path family expanded to both members, cleared with the session; `presentation/pattern-suggest.ts`'s labels, with
-  `<first token> *` where the original's arity table can suggest a longer exact prefix); a dismissal, a missing UI or a dialog
-  failure denies fail-closed; `yoloMode` grants every ask, floors included;
+  a bare path family expanded to both members, cleared with the session; the bash arity table and wrapper-aware suggestions,
+  and one deny-aware pattern per asking unit of a bash chain); a dismissal, a missing UI or a dialog failure denies
+  fail-closed; `promptTimeoutMs` denies an unanswered prompt; session-only auto-approve (`--auto-approve` or
+  `/permission-system:auto-approve`) grants every ask except a human-only self-protected one;
 - the **path and external-directory gates** for what the port can read (`handlers/gates/path.ts`,
   `external-directory.ts`, `access-intent/tool-input-path.ts`, `path-surfaces.ts`): a call's `path` input and the words of a
   simple bash command resolve against the working directory; inside it, explicit `path` rules decide (the original's
@@ -70,14 +114,16 @@ against the original without a person: the rules and the tool gate for what they
   (`pattern-suggest.ts`, diverged for that case), the denial is the original's on the `mcp` surface, a fully denied Pi MCP tool is withheld from the
   model (`resolvePiMcpTool`), and no path or external-directory gate touches an MCP call's arguments;
 - withholding tools the policy denies outright from the model at `before_agent_start`, and restoring them (the tool-surface
-  baseline), the `yolo` status, and the permissive-`*` warning at session start.
+  baseline), the `auto-approve` status, and the permissive-`*` warning at session start;
+- self-protection: a write to a permission policy file or a bash launch of `pi` with a relaxing/extension-disabling flag is a
+  human-only ask, which auto-approve never answers and a session grant never covers.
 
-**Refused, never allowed** (each is machinery the original has and the port does not; blocked with the Package's one refusal text, `@pi-in-go/pigpen-permissions (Go port) does not support <feature> yet. Install the original extension, npm:@gotgenes/pi-permission-system@39.0.3, which runs unchanged in PiG.` — `refusal.go`; `refusal_test.go` has one exact-text test per refused option and checks the Package name and the pinned original):
+**Refused, never allowed** (each is machinery the original has and the port does not; blocked with the Package's one refusal text, `@pi-in-go/pigpen-permissions (Go port) does not support <feature> yet. Install the original extension, npm:@gotgenes/pi-permission-system@58.1.3, which runs unchanged in PiG.` — `refusal.go`; `refusal_test.go` has one exact-text test per refused option and checks the Package name and the pinned original):
 
-- a bash command that is not simple commands joined by `&&`, `||`, `;`, `|` or newlines (quoting, expansion, substitution,
-  redirection, `&`, an assignment prefix, non-ASCII) **while bash has value patterns**: the raw text cannot be matched against
-  rules the original matches against its parse. With no patterns the value decides every command — the units are still split
-  (quote-aware) so a wrapper's floor and its reader exemption apply wherever the first words show one;
+- a bash command that is not simple commands joined by `&&`, `||`, `;`, `|` or newlines or home-prefix words (quoting, arbitrary
+  expansion, substitution, redirection, `&`, an assignment prefix, non-ASCII) **while bash has value patterns**: the raw text
+  cannot be matched against rules the original matches against its parse. With no patterns the value decides every command — the
+  units are still split (quote-aware) so a wrapper's floor and its exemptions apply wherever the first words show one;
 - a path-bearing tool (`read`, `write`, `edit`, `find`, `grep`, `ls`) whose own rules have path patterns: the tool-surface path
   matching (lexical plus canonical aliases) is not ported. The cross-cutting `path` and `external_directory` gates are (above);
 - a tool that `shellTools` routes through the bash surface (the aliases are not ported);
@@ -100,14 +146,11 @@ flags), and the non-wrapper commands the original leaves to the rules (`ssh`, `s
 the original's decisions on all 646 recorded commands. They are listed, with every other difference, in
 `testdata/port-differences.json`.
 
-**Not ported at all, and diverging rather than refused:** path canonicalization (a pattern that names only a symlink-resolved or
-otherwise spelled alias of a path is not matched; the port matches the path resolved against the working directory), the
-original's inline keybind dialog and its `permissionDialogKeys`/`doublePressToConfirm` (PiG's picker instead), the bash arity
-behind the exact-prefix session suggestion, forwarding of approvals between sessions and the authorizer chain, the review and
-debug logs, the config modal, the cross-extension service, removing denied skills from the system prompt
-(`withoutDeniedSkills`: a denied skill stays listed, and its files are not gated by the skill-read gate, as in the original).
-A file that does not parse warns with the original's lead text but Go's parse error, not JavaScript's; a schema violation warns
-once with the original's messages, where the original warns twice. PiG's `powershell` tool is a shell the original does not know:
+**Not ported at all, and diverging rather than refused:** the original's inline keybind dialog and its
+`permissionDialogKeys`/`doublePressToConfirm` (PiG's picker instead), forwarding of approvals between sessions and the
+authorizer chain, unrestricted mode (`--unrestricted` / `/permission-system:unrestricted`), the review and debug logs, the
+config modal, the cross-extension service. A file that does not parse warns with the original's lead text but Go's parse error,
+not JavaScript's. PiG's `powershell` tool is a shell the original does not know:
 it is decided by its own name (or the `*` fallback), not by the bash rules; deny it, or name it in `shellTools`, which makes the
 port refuse it.
 

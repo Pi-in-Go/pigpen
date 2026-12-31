@@ -130,9 +130,9 @@ func TestRelocateMcpToolKeyRules(t *testing.T) {
 	r := func(surface, pattern, action string) Rule { return rule(surface, pattern, action, "config", "global") }
 	tw(t, f, "copies a Pi MCP tool key onto the mcp surface, after every other rule", func(t *testing.T) {
 		legacy := r("mcp__danger_srv__wipe", "*", "deny")
-		legacy.Origin, legacy.Reason = "project", sp("no wiping")
+		legacy.Origin, legacy.Reason = RuleOrigin{Layer: "config", Scope: "project"}, sp("no wiping")
 		moved := r("mcp", "mcp__danger_srv__wipe", "deny")
-		moved.Origin, moved.Reason = "project", sp("no wiping")
+		moved.Origin, moved.Reason = RuleOrigin{Layer: "config", Scope: "project"}, sp("no wiping")
 		got := RelocateMcpToolKeyRules(Ruleset{legacy, r("mcp", "*", "allow"), r("bash", "*", "ask")})
 		eq(t, got, McpRelocation{Rules: Ruleset{legacy, r("mcp", "*", "allow"), r("bash", "*", "ask"), moved}, RelocatedKeys: []string{"mcp__danger_srv__wipe"}}, "result")
 	})

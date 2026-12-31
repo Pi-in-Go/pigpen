@@ -2,6 +2,7 @@ package warden
 
 import (
 	"context"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -24,100 +25,617 @@ const (
 	OutcomeUnknown   ToolOutcome = "unknown"
 )
 
-// reCheckCommand: commands whose success is evidence that the work was verified.
-var reCheckCommand = lazyRE(`\b(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|check|lint|typecheck|build|verify|ci)\b|(?:npx|pnpm|bunx)\s+(?:tsc|jest|vitest|mocha|eslint|biome|prettier\s+--check)\b|pytest|jest|vitest|mocha|tsc|eslint|biome\s+check|ruff|mypy|flake8|pylint|black\s+--check|cargo\s+(?:test|check|build|clippy)|go\s+(?:test|vet|build)|make\s+(?:test|check|lint|build)|mvn\s+(?:test|verify)|gradle\w*\s+(?:test|check|build)|dotnet\s+(?:test|build)|node\s+--test|deno\s+(?:test|check|lint)|rspec|rake\s+test|mix\s+test|phpunit|swift\s+(?:test|build)|xcodebuild\s+test|ctest|zig\s+(?:test|build))\b`)
+// The check-runner classification (src/done.ts). A shell command counts as a check only when a check runner
+// starts one of its shell segments; a runner name in an argument does not. Pipes and separators that hide the
+// exit code, and summaries that report zero tests, do not count either.
 
-var (
-	reNodeTestAny  = lazyRE("\u2139 (?:tests|pass|fail) \\d+")
-	reNodeTestFail = lazyRE("\u2139 fail (\\d+)")
-	reJest         = lazyRE(`(?m)^Tests:\s+(?:(\d+) failed, )?.*?\d+ total`)
-	rePytestA      = lazyRE(`(?m)^=+ .*?(?:(\d+) failed|(\d+) error).*?in [\d.]+s`)
-	rePytestB      = lazyRE(`(?m)^=+ (\d+) passed.*? in [\d.]+s =+$`)
-	rePytestFail   = lazyRE(`\d+ (?:failed|error)`)
-	reCargo        = lazyRE(`(?m)^test result: (ok|FAILED)\.`)
-	reGoTest       = lazyRE(`(?m)^(ok|FAIL)\s+\S+\s+[\d.]+s$`)
-	reTsc          = lazyRE(`\berror TS\d{4}:`)
+const (
+	pmScriptSource    = `(?:npm|pnpm|yarn|bun)(?:\s+-{1,2}[^\s]+(?:\s+[^\s]+)?)*\s+(?:run\s+(?:test|check|lint|typecheck|build|verify|ci)|(?:test|check|lint|typecheck|build|verify))\b`
+	yarnWorkspaceSrc  = `yarn\s+workspace\s+\S+\s+(?:run\s+)?(?:test|check|lint|typecheck|build|verify|ci)\b`
+	makeTargetSrc     = `make(?:\s+-[^\s]+(?:\s+[^\s]+)?)*\s+(?:test|check|lint|build)\b`
+	runnerSource      = pmScriptSource + `|` + yarnWorkspaceSrc + `|(?:npx|pnpm|bunx)\s+(?:tsc|jest|vitest|mocha|eslint|biome|prettier\s+--check)\b|pytest|jest|vitest|mocha|tsc|eslint|biome\s+check|ruff|mypy|flake8|pylint|black\s+--check|cargo\s+(?:test|check|build|clippy)|go\s+(?:test|vet|build)|` + makeTargetSrc + `|mvn\s+(?:test|verify)|gradle\w*\s+(?:test|check|build)|dotnet\s+(?:test|build)|node\s+--test|deno\s+(?:test|check|lint)|rspec|rake\s+test|mix\s+test|phpunit|swift\s+(?:test|build)|xcodebuild\s+test|ctest|zig\s+(?:test|build)|unittest`
+	wrapperHeadSrc    = `^(?:timeout(?:\s+(?:-s|--signal|-k|--kill-after)(?:=|\s+)\S+)*(?:\s+-{1,2}\S+)*\s+\S+|time(?:\s+-p)?|env(?:\s+-{1,2}\S+)*|npx(?:\s+-{1,2}[^\s]+)*|bunx(?:\s+-{1,2}[^\s]+)*|pnpm\s+exec|yarn|uv\s+run(?:\s+--with\s+\S+|\s+-{1,2}[^\s]+)*|poetry\s+run|(?:[^\s;&|()]*\/)?python[\d.]*\s+-m)\s+`
+	zeroTestsSrc      = `Tests:\s+0 total\b|No tests found|\[no tests to run\]|running 0 tests\b|ℹ tests 0\b|no tests ran|\bDid 0 checks\.`
+	silentRunnerSrc   = `\b(?:tsc|eslint|flake8)\b|\bgo\s+(?:vet|build)\b`
+	genericFailureSrc = `(?m)^\s*(?:make(?:\[\d+\])?:\s+\*\*\*.*Error \d+|npm error (?:Lifecycle script .* failed|code ELIFECYCLE)|npm ERR! code ELIFECYCLE|ELIFECYCLE\s+Command failed with exit code \d+|error Command failed with exit code \d+)`
 )
 
-// CheckSummary recognises a test or type-check runner's own summary in tool output (node:test, jest/vitest,
-// pytest, cargo, go test, tsc): "pass", "fail", or "" when no runner summary is present.
-func CheckSummary(output string) string {
-	tail := output
-	if n := utf16Len(output); n > 6000 {
-		tail = utf16Slice(output, n-6000, -1)
-	}
-	if reNodeTestAny.MatchString(tail) {
-		if m := reNodeTestFail.FindStringSubmatch(tail); m != nil {
-			if n, _ := strconv.Atoi(m[1]); n > 0 {
-				return "fail"
+var (
+	reCheckCommand   = lazyRE(`\b(?:` + runnerSource + `)\b`)
+	reRunnerStart    = lazyRE(`^(?:[^\s;&|()]*\/)?(?:` + runnerSource + `)\b`)
+	reWrapperHead    = lazyRE(wrapperHeadSrc)
+	reEnvAssign      = lazyRE(`^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)+`)
+	reDoneShellC     = lazyRE(`^(?:bash|sh|zsh|dash|ksh|fish)\s+-[a-zA-Z]*c\s+(?:'([\s\S]*)'|"([\s\S]*)")$`)
+	reZeroTests      = lazyRE(zeroTestsSrc)
+	reSilentRunner   = lazyRE(silentRunnerSrc)
+	rePassThrough    = setOf("tail", "head", "tee", "cat")
+	reGenericFailure = lazyRE(genericFailureSrc)
+	reExitVariable   = lazyRE(`\$\?|\$\{PIPESTATUS\[0\]\}`)
+	reCargoBuild     = lazyRE(`^(?:[^\s;&|()]*\/)?cargo\s+(?:build|check|clippy)\b`)
+	reLocalURL       = lazyRE(`https?://(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:/[^\s)\]"']*)?`)
+
+	// Summary markers (done.ts summaryFailure/summaryPass).
+	reNodeTestFailAny = lazyRE(`ℹ fail (\d+)`)
+	reSummaryJestFail = lazyRE(`(?m)^Tests:\s+[^\n]*?\b[1-9]\d* failed\b`)
+	reSummaryPytestF  = lazyRE(`\b[1-9]\d* (?:failed|errors?)\b[^\n]*\bin [\d.]+s\b`)
+	reSummaryCargoF   = lazyRE(`(?m)^test result: FAILED\.|^FAIL\b|^--- FAIL:`)
+	reSummaryTsc      = lazyRE(`\berror TS\d{4}:`)
+	reSummaryVitestF  = lazyRE(`(?m)^\s*(?:\S+:\s*)?(?:Tests|Test Files)\s+[^\n]*?\b[1-9]\d* failed\b`)
+	reSummaryFoundF   = lazyRE(`(?m)^Found [1-9]\d* errors?\b`)
+	reSummaryFormatF  = lazyRE(`\bWould reformat\b|\bwould reformat\b|\b\d+ files? would be reformatted\b|Code style issues found`)
+	reSummaryEslint   = lazyRE(`✖ (\d+) problems? \((\d+) errors?, (\d+) warnings?\)`)
+	reSummaryFailing  = lazyRE(`(?m)^\s*[1-9]\d* (?:failing|failed|fail)\s*$`)
+	reSummarySomeFail = lazyRE(`Some tests failed\.`)
+	reSummaryDeno     = lazyRE(`\b(?:ok|FAILED)\s*\|[^\n]*?(\d+) passed\s*\|\s*(\d+) failed`)
+	reSummaryCompile  = lazyRE(`error: could not compile`)
+	reSummaryFiveAMF  = lazyRE(`\bDid \d+ checks\.[\s\S]{0,400}\bFail:\s*[1-9]\d*\b`)
+	reSummaryRoveF    = lazyRE(`×\s+[1-9]\d*\s+of\s+\d+\s+tests?\s+failed\b`)
+	reSummaryTAPF     = lazyRE(`\bFailed\s+[1-9]\d*/\d+\s+test programs?\.|^\s*Bail out!`)
+
+	rePassNodeTest   = lazyRE(`ℹ (?:tests|pass|fail) \d+`)
+	rePassJest       = lazyRE(`(?m)^Tests:\s+[^\n]*?\d+ total`)
+	rePassPytest     = lazyRE(`(?m)^=+ \d+ passed.*? in [\d.]+s =+$`)
+	rePassPytestQ    = lazyRE(`(?m)^\d+ passed\b.* in [\d.]+s`)
+	rePassCargo      = lazyRE(`(?m)^test result: ok\.`)
+	rePassGoTest     = lazyRE(`(?m)^ok\s+\S+\s+[\d.]+s$`)
+	rePassVitest     = lazyRE(`(?m)^\s*(?:\S+:\s*)?(?:Tests|Test Files)\s+[^\n]*?\b\d+ passed\b`)
+	rePassMypy       = lazyRE(`(?m)^Success: no issues found\b`)
+	rePassFound      = lazyRE(`(?m)^Found \d+ errors? \(\d+ fixed, 0 remaining\)`)
+	rePassAllChecks  = lazyRE(`(?m)^All checks passed!`)
+	rePassPrettier   = lazyRE(`\b\d+ files? already formatted\b|\b\d+ files? would be left unchanged\.|All matched files use Prettier code style!`)
+	rePassBiome      = lazyRE(`(?m)^Checked \d+ files?\b.*No fixes applied\.`)
+	rePassRspec      = lazyRE(`(?m)^\s*\d+ passing \(|\s*\d+ passed \(|All tests passed!`)
+	rePassPassLine   = lazyRE(`(?m)^\s*\d+ pass\s*$|^Ran \d+ tests? across \d+ files?\.`)
+	rePassFinished   = lazyRE(`(?m)^\s*Finished\b.*\btargets?\b.*\bin \d+(?:\.\d+)?s\b`)
+	rePassFiveAM     = lazyRE(`\bDid [1-9]\d* checks\.[\s\S]{0,400}\bPass:\s*[1-9]\d*\s*\(\s*100%\s*\)[\s\S]{0,200}\bFail:\s*0\b`)
+	rePassRove       = lazyRE(`✓\s+[1-9]\d*\s+tests?\s+completed\b`)
+	rePassTAP        = lazyRE(`\bAll tests successful\.[\s\S]{0,300}\bFiles=\d+,\s*Tests=[1-9]\d*\b`)
+	reWouldReformat  = lazyRE(`\bwould reformat\b`)
+	reFixedRemaining = lazyRE(`\(\d+ fixed, 0 remaining\)`)
+)
+
+// CommandPieces are shell segments with the separator that follows each; the `&` of a `2>&1` redirect is
+// not a separator.
+type CommandPiece struct {
+	Text string
+	Sep  string
+	Next string
+}
+
+func commandPieces(command string) []CommandPiece {
+	var pieces []CommandPiece
+	start := 0
+	for i := 0; i < len(command); i++ {
+		c := command[i]
+		sep := ""
+		width := 1
+		switch {
+		case c == '\n', c == ';':
+			sep = string(c)
+		case c == '&':
+			if i+1 < len(command) && command[i+1] == '&' {
+				sep = "&&"
+				width = 2
+			} else if i == 0 || command[i-1] != '>' {
+				sep = "&"
 			}
-			return "pass"
+		case c == '|':
+			if i+1 < len(command) && command[i+1] == '|' {
+				sep = "||"
+				width = 2
+			} else {
+				sep = "|"
+			}
+		}
+		if sep == "" {
+			continue
+		}
+		pieces = append(pieces, CommandPiece{Text: command[start:i], Sep: sep})
+		i += width - 1
+		start = i + 1
+	}
+	pieces = append(pieces, CommandPiece{Text: command[start:]})
+	for i := range pieces {
+		if i+1 < len(pieces) {
+			pieces[i].Next = pieces[i+1].Text
 		}
 	}
-	if m := reJest.FindStringSubmatch(tail); m != nil {
-		if n, _ := strconv.Atoi(m[1]); m[1] != "" && n > 0 {
-			return "fail"
+	return pieces
+}
+
+func startsRunner(segment string, depth int) bool {
+	rest := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(segment, "("), ")"))
+	if strings.HasPrefix(segment, "(") {
+		rest = strings.TrimSpace(strings.TrimLeft(segment, "("))
+		rest = strings.TrimSpace(strings.TrimRight(rest, ")"))
+	}
+	for {
+		rest = strings.TrimSpace(reEnvAssign.ReplaceAllString(rest, ""))
+		if reRunnerStart.MatchString(rest) {
+			return true
 		}
-		return "pass"
-	}
-	m := rePytestA.FindString(tail)
-	if m == "" {
-		m = rePytestB.FindString(tail)
-	}
-	if m != "" {
-		if rePytestFail.MatchString(m) {
-			return "fail"
+		if depth < 4 {
+			if m := reDoneShellC.FindStringSubmatch(rest); m != nil {
+				inner := m[1]
+				if inner == "" {
+					inner = m[2]
+				}
+				if inner != "" {
+					for _, piece := range commandPieces(inner) {
+						if startsRunner(piece.Text, depth+1) {
+							return true
+						}
+					}
+				}
+			}
 		}
-		return "pass"
-	}
-	sm := reCargo.FindStringSubmatch(tail)
-	if sm == nil {
-		sm = reGoTest.FindStringSubmatch(tail)
-	}
-	if sm != nil {
-		if sm[1] == "ok" {
-			return "pass"
+		loc := reWrapperHead.FindStringIndex(rest)
+		if loc == nil {
+			return false
 		}
+		rest = rest[loc[1]:]
+	}
+}
+
+func startsCargoBuild(segment string) bool {
+	rest := strings.TrimSpace(strings.TrimLeft(segment, "("))
+	rest = strings.TrimSpace(strings.TrimRight(rest, ")"))
+	for {
+		rest = strings.TrimSpace(reEnvAssign.ReplaceAllString(rest, ""))
+		if reCargoBuild.MatchString(rest) {
+			return true
+		}
+		loc := reWrapperHead.FindStringIndex(rest)
+		if loc == nil {
+			return false
+		}
+		rest = rest[loc[1]:]
+	}
+}
+
+type hiddenCause struct {
+	sep   string
+	after string
+}
+
+func hiddenCauseOf(pieces []CommandPiece, index int, command string) *hiddenCause {
+	own := pieces[index]
+	if own.Sep == "&" {
+		return &hiddenCause{sep: "&", after: own.Next}
+	}
+	if own.Sep == "|" && !strings.Contains(command, "pipefail") {
+		return &hiddenCause{sep: "|", after: own.Next}
+	}
+	for at := index; at < len(pieces); at++ {
+		sep := pieces[at].Sep
+		if sep == "||" {
+			return &hiddenCause{sep: "||", after: pieces[at].Next}
+		}
+		if (sep == ";" || sep == "\n") && at+1 < len(pieces) {
+			more := false
+			for _, p := range pieces[at+1:] {
+				if strings.TrimSpace(p.Text) != "" {
+					more = true
+				}
+			}
+			if more {
+				return &hiddenCause{sep: ";", after: pieces[at].Next}
+			}
+		}
+	}
+	return nil
+}
+
+func hiddenReason(c *hiddenCause) string {
+	word := ""
+	if fields := strings.Fields(strings.TrimSpace(c.after)); len(fields) > 0 {
+		word = fields[0]
+	}
+	name := ""
+	if reMatch(`^[A-Za-z][\w.-]*$`, word) {
+		name = " " + word
+	}
+	return "exit code hidden by " + c.sep + name + "; no runner summary"
+}
+
+func codeEchoPattern(text string) *regexp.Regexp {
+	m := lazyRE(`^(?:echo|printf)\b([\s\S]*)$`).FindStringSubmatch(strings.TrimSpace(text))
+	if m == nil {
+		return nil
+	}
+	rest := m[1]
+	if !reExitVariable.MatchString(rest) {
+		return nil
+	}
+	literal := ""
+	if idx := strings.IndexAny(rest, `"'`); idx >= 0 {
+		quote := rest[idx]
+		if closeAt := strings.IndexByte(rest[idx+1:], quote); closeAt >= 0 {
+			quoted := rest[idx : idx+1+closeAt+1]
+			inner := rest[idx+1 : idx+1+closeAt]
+			if reExitVariable.MatchString(inner) {
+				literal = inner
+			} else if reMatch(`%[sd]`, inner) && reExitVariable.MatchString(strings.Replace(rest, quoted, "", 1)) {
+				literal = lazyRE(`%[sd]`).ReplaceAllString(inner, "\x00")
+			}
+		}
+	}
+	if literal == "" {
+		literal = strings.TrimSpace(rest)
+	}
+	literal = strings.ReplaceAll(literal, "\x00", "$?")
+	literal = strings.ReplaceAll(literal, `\n`, "")
+	parts := reExitVariable.Split(literal, -1)
+	if len(parts) < 2 {
+		return nil
+	}
+	escaped := make([]string, len(parts))
+	for i, p := range parts {
+		escaped[i] = regexp.QuoteMeta(p)
+	}
+	re, err := regexp.Compile(`(?m)^\s*` + strings.Join(escaped, `(\d+)`) + `\s*$`)
+	if err != nil {
+		return nil
+	}
+	return re
+}
+
+func printedCodePattern(pieces []CommandPiece, index int) *regexp.Regexp {
+	own := pieces[index]
+	if own.Sep == ";" || own.Sep == "\n" {
+		if index+1 < len(pieces) && !strings.Contains(pieces[index+1].Text, "PIPESTATUS") {
+			return codeEchoPattern(pieces[index+1].Text)
+		}
+	}
+	if own.Sep == "|" && !(index > 0 && pieces[index-1].Sep == "|") {
+		at := index
+		for at < len(pieces) && pieces[at].Sep == "|" {
+			at++
+		}
+		if at < len(pieces) && (pieces[at].Sep == ";" || pieces[at].Sep == "\n") && at+1 < len(pieces) && strings.Contains(pieces[at+1].Text, "PIPESTATUS") {
+			return codeEchoPattern(pieces[at+1].Text)
+		}
+	}
+	return nil
+}
+
+func printedCode(pattern *regexp.Regexp, output string) *int {
+	if pattern == nil {
+		return nil
+	}
+	tail := lastChars(output, 6000)
+	matches := pattern.FindAllStringSubmatch(tail, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	n, err := strconv.Atoi(matches[len(matches)-1][1])
+	if err != nil {
+		return nil
+	}
+	return &n
+}
+
+type runnerSegment struct {
+	text    string
+	hides   *hiddenCause
+	printed *regexp.Regexp
+}
+
+func runnerSegments(command string) []runnerSegment {
+	pieces := commandPieces(command)
+	var out []runnerSegment
+	for i, piece := range pieces {
+		if !startsRunner(piece.Text, 0) {
+			continue
+		}
+		out = append(out, runnerSegment{text: piece.Text, hides: hiddenCauseOf(pieces, i, command), printed: printedCodePattern(pieces, i)})
+	}
+	return out
+}
+
+func lastChars(s string, n int) string {
+	if utf16Len(s) > n {
+		return utf16Slice(s, utf16Len(s)-n, -1)
+	}
+	return s
+}
+
+func silentOutput(output string) bool {
+	for _, line := range strings.Split(output, "\n") {
+		t := strings.TrimSpace(line)
+		if t == "" || strings.HasPrefix(t, "> ") || strings.EqualFold(t, "(no output)") {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func silentRunnerPass(runner runnerSegment, output string) bool {
+	if !reSilentRunner.MatchString(runner.text) || !silentOutput(output) {
+		return false
+	}
+	if runner.hides == nil {
+		return false
+	}
+	if runner.hides.sep != "|" {
+		return false
+	}
+	head := ""
+	if fields := strings.Fields(strings.TrimSpace(runner.hides.after)); len(fields) > 0 {
+		head = strings.TrimLeft(fields[0], "-")
+	}
+	return rePassThrough[head]
+}
+
+func ranNoTests(output string) bool {
+	tail := lastChars(output, 6000)
+	if !reZeroTests.MatchString(tail) {
+		return false
+	}
+	for _, line := range strings.Split(output, "\n") {
+		if reMatch(`^\s*running [1-9]\d* tests?\b`, line) || reMatch(`\bDid [1-9]\d* checks\.`, line) ||
+			(reMatch(`^\s*ok\s`, line) && !strings.Contains(line, "[no tests to run]")) {
+			return false
+		}
+	}
+	return true
+}
+
+func genericCheckFailure(output string) bool {
+	return reGenericFailure.MatchString(lastChars(output, 6000))
+}
+
+func joinContinuations(command string) string {
+	return lazyRE(`\\\r?\n`).ReplaceAllString(command, "")
+}
+
+func unquoteExitEcho(command string) string {
+	head := lazyRE(`\b(echo|printf)\s+`)
+	for {
+		loc := head.FindStringIndex(command)
+		if loc == nil {
+			return command
+		}
+		idx := loc[1]
+		if idx >= len(command) || (command[idx] != '\'' && command[idx] != '"') {
+			// Advance past this occurrence to avoid matching the same one forever.
+			next := head.FindStringIndex(command[loc[0]+1:])
+			if next == nil {
+				return command
+			}
+			// Recursively process the remainder after the matched keyword.
+			rest := unquoteExitEcho(command[loc[0]+1:])
+			return command[:loc[0]+1] + rest
+		}
+		quote := command[idx]
+		closeAt := -1
+		for i := idx + 1; i < len(command); i++ {
+			if command[i] == quote && (quote == '\'' || i == 0 || command[i-1] != '\\') {
+				closeAt = i
+				break
+			}
+		}
+		if closeAt < 0 {
+			return command
+		}
+		inner := command[idx+1 : closeAt]
+		if reExitVariable.MatchString(inner) {
+			replacement := command[loc[0]:loc[1]] + inner
+			command = command[:loc[0]] + replacement + command[closeAt+1:]
+		} else {
+			return command
+		}
+	}
+}
+
+func isOutsideProject(input map[string]any, cwd string) bool {
+	path, _ := input["path"].(string)
+	if path == "" {
+		path, _ = input["file_path"].(string)
+	}
+	if path == "" || cwd == "" {
+		return false
+	}
+	abs := path
+	if !filepath.IsAbs(abs) {
+		abs = filepath.Join(cwd, abs)
+	}
+	abs = filepath.Clean(abs)
+	root := filepath.Clean(cwd)
+	return !isInside(abs, root)
+}
+
+func summaryFailure(tail, command string) bool {
+	for _, m := range reNodeTestFailAny.FindAllStringSubmatch(tail, -1) {
+		if n, _ := strconv.Atoi(m[1]); n > 0 {
+			return true
+		}
+	}
+	if reSummaryJestFail.MatchString(tail) || reSummaryPytestF.MatchString(tail) || reSummaryCargoF.MatchString(tail) ||
+		reSummaryTsc.MatchString(tail) || reSummaryVitestF.MatchString(tail) {
+		return true
+	}
+	for _, line := range strings.Split(tail, "\n") {
+		if reSummaryFoundF.MatchString(line) && !reFixedRemaining.MatchString(line) {
+			return true
+		}
+	}
+	if reSummaryFormatF.MatchString(tail) {
+		return true
+	}
+	for _, m := range reSummaryEslint.FindAllStringSubmatch(tail, -1) {
+		if !strings.Contains(command, "--max-warnings") {
+			if n, _ := strconv.Atoi(m[2]); n > 0 {
+				return true
+			}
+		}
+	}
+	if reSummaryFailing.MatchString(tail) || reSummarySomeFail.MatchString(tail) {
+		return true
+	}
+	for _, m := range reSummaryDeno.FindAllStringSubmatch(tail, -1) {
+		if n, _ := strconv.Atoi(m[2]); n > 0 {
+			return true
+		}
+	}
+	if reSummaryCompile.MatchString(tail) || reSummaryFiveAMF.MatchString(tail) || reSummaryRoveF.MatchString(tail) || reSummaryTAPF.MatchString(tail) {
+		return true
+	}
+	return false
+}
+
+func summaryPass(tail, command string) bool {
+	if rePassNodeTest.MatchString(tail) || rePassJest.MatchString(tail) || rePassPytest.MatchString(tail) || rePassPytestQ.MatchString(tail) ||
+		rePassCargo.MatchString(tail) || rePassGoTest.MatchString(tail) || rePassVitest.MatchString(tail) || rePassMypy.MatchString(tail) ||
+		rePassFound.MatchString(tail) || rePassAllChecks.MatchString(tail) || rePassPrettier.MatchString(tail) || rePassBiome.MatchString(tail) ||
+		rePassRspec.MatchString(tail) || rePassPassLine.MatchString(tail) || rePassFiveAM.MatchString(tail) || rePassRove.MatchString(tail) ||
+		rePassTAP.MatchString(tail) {
+		return true
+	}
+	for _, m := range reSummaryEslint.FindAllStringSubmatch(tail, -1) {
+		if !strings.Contains(command, "--max-warnings") {
+			if n, _ := strconv.Atoi(m[2]); n == 0 {
+				return true
+			}
+		}
+	}
+	for _, m := range reSummaryDeno.FindAllStringSubmatch(tail, -1) {
+		if n, _ := strconv.Atoi(m[2]); n == 0 {
+			return true
+		}
+	}
+	if rePassFinished.MatchString(tail) {
+		for _, piece := range commandPieces(command) {
+			if startsCargoBuild(piece.Text) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// CheckSummary recognises a test or type-check runner's own summary in tool output: "pass", "fail", or "" when
+// no runner summary is present. A failure marker anywhere in the tail wins over a passing one.
+func CheckSummary(output string) string { return checkSummary(output, "") }
+
+func checkSummary(output, command string) string {
+	tail := lastChars(output, 6000)
+	if summaryFailure(tail, command) {
 		return "fail"
 	}
-	if reTsc.MatchString(tail) {
-		return "fail"
+	if summaryPass(tail, command) {
+		return "pass"
 	}
 	return ""
 }
 
-// ClassifyToolResult: what a finished tool call contributes to the run's evidence. Only write and edit count as
-// code changes: shell side effects (deleting a temp dir, installing a package) are too varied to demand a test
-// run for. Custom tools are unknown.
-func ClassifyToolResult(tool string, input map[string]any, failed bool, output string) ToolOutcome {
-	switch tool {
-	case "write", "edit":
-		return OutcomeMutation
-	case "read", "grep", "find", "ls":
-		return OutcomeRead
+type classification struct {
+	outcome ToolOutcome
+	reason  string
+}
+
+func classifyToolResult(tool string, input map[string]any, failed bool, output, cwd string) classification {
+	if tool == "write" || tool == "edit" {
+		if cwd != "" && isOutsideProject(input, cwd) {
+			return classification{outcome: OutcomeUnknown}
+		}
+		return classification{outcome: OutcomeMutation}
+	}
+	if tool == "read" || tool == "grep" || tool == "find" || tool == "ls" {
+		return classification{outcome: OutcomeRead}
 	}
 	view, ok := CommandOf(tool, input)
 	if !ok {
-		return OutcomeUnknown
+		return classification{outcome: OutcomeUnknown}
 	}
-	if reCheckCommand.MatchString(view.Command) {
-		if failed {
-			return OutcomeCheckFail
-		}
-		return OutcomeCheckPass
+	command := view.Command
+	if view.Shell {
+		command = StripDataText(unquoteExitEcho(joinContinuations(view.Command))).Text
 	}
-	// A test runner launched from inside a script leaves no runner name in the command text, but its output still
-	// carries the runner's summary.
-	if s := CheckSummary(output); s != "" {
-		if s == "fail" || failed {
-			return OutcomeCheckFail
+	namesRunner := reCheckCommand.MatchString(command)
+	summary := checkSummary(output, command)
+	var runners []runnerSegment
+	if view.Shell {
+		runners = runnerSegments(command)
+	}
+	if len(runners) > 0 || summary != "" {
+		if ranNoTests(output) {
+			return classification{outcome: OutcomeUnknown, reason: "runner summary reports zero tests"}
 		}
-		return OutcomeCheckPass
+		generic := len(runners) > 0 && output != "" && genericCheckFailure(output)
+		verdict := summary
+		if generic {
+			verdict = "fail"
+		}
+		type ev struct {
+			code   *int
+			silent bool
+		}
+		evidence := make([]ev, len(runners))
+		anyPrintedFail := false
+		allVisible := true
+		for i, runner := range runners {
+			code := printedCode(runner.printed, output)
+			evidence[i] = ev{code: code, silent: silentRunnerPass(runner, output)}
+			if code != nil && *code != 0 {
+				anyPrintedFail = true
+			}
+			visible := runner.hides == nil || code != nil || evidence[i].silent
+			if !visible {
+				allVisible = false
+			}
+		}
+		allCovered := verdict != "" || allVisible
+		var hidden *hiddenCause
+		for _, runner := range runners {
+			if runner.hides != nil {
+				hidden = runner.hides
+				break
+			}
+		}
+		if hidden != nil && !anyPrintedFail && !allCovered {
+			someVisible := false
+			for i, runner := range runners {
+				if runner.hides == nil || evidence[i].code != nil || evidence[i].silent {
+					someVisible = true
+				}
+			}
+			if failed && someVisible {
+				return classification{outcome: OutcomeCheckFail}
+			}
+			return classification{outcome: OutcomeUnknown, reason: hiddenReason(hidden)}
+		}
+		if verdict == "fail" || failed || anyPrintedFail {
+			return classification{outcome: OutcomeCheckFail}
+		}
+		return classification{outcome: OutcomeCheckPass}
 	}
 	if view.Shell && IsReadOnlyCommand(view.Command) {
-		return OutcomeRead
+		return classification{outcome: OutcomeRead}
 	}
-	return OutcomeUnknown
+	if namesRunner {
+		return classification{outcome: OutcomeUnknown, reason: "runner name in an argument does not make a check"}
+	}
+	return classification{outcome: OutcomeUnknown}
+}
+
+// ClassifyToolResult: what a finished tool call contributes to the run's evidence. Only write and edit inside
+// the project count as code changes: shell side effects are too varied to demand a test run for.
+func ClassifyToolResult(tool string, input map[string]any, failed bool, output string) ToolOutcome {
+	return classifyToolResult(tool, input, failed, output, "").outcome
+}
+
+// ClassifyToolResultAt is ClassifyToolResult with the project cwd, so a write outside the project is not counted
+// as a project mutation and a runner's exit code is judged with the command's real shape.
+func ClassifyToolResultAt(tool string, input map[string]any, failed bool, output, cwd string) ToolOutcome {
+	return classifyToolResult(tool, input, failed, output, cwd).outcome
+}
+
+// CheckSkipReason says why a run that names a check runner is not counted as a check; "" when it counts or
+// names no runner.
+func CheckSkipReason(tool string, input map[string]any, failed bool, output, cwd string) string {
+	return classifyToolResult(tool, input, failed, output, cwd).reason
 }
 
 // Check is one check command that ran.
@@ -602,4 +1120,56 @@ func DoneNudge(v DoneVerdict) string {
 		ui = " You changed `" + Redact(v.UnseenUI) + "` but did not look at the result. Open it in a browser or take a screenshot before calling it done, or say it is unverified."
 	}
 	return "pi-warden: " + strings.Join(v.Reasons, "; ") + "." + code + ui
+}
+
+// ---------------------------------------------------------------------------
+// The completion note: an unverified claim gets one dim line under its reply, where the owner reads it.
+// The custom session entry never enters the model's context.
+
+// DoneNoteType is the custom session entry type of an unverified done claim.
+const DoneNoteType = "pi-warden-done"
+
+// DoneNote is the durable copy of a done notice.
+type DoneNote struct {
+	Reasons []string `json:"reasons"`
+	At      int64    `json:"at"`
+}
+
+// DoneNoteLine is the one dim line the entry renderer draws: the guard, then why the claim stands unverified.
+func DoneNoteLine(note DoneNote) string {
+	return "pi-warden · done-check · " + strings.Join(note.Reasons, "; ")
+}
+
+// DoneNoteFromEntry reads a DoneNote out of a session entry's data map.
+func DoneNoteFromEntry(entry map[string]any) (DoneNote, bool) {
+	data, _ := entry["data"].(map[string]any)
+	if data == nil {
+		return DoneNote{}, false
+	}
+	var note DoneNote
+	if raw, ok := data["reasons"].([]any); ok {
+		for _, r := range raw {
+			if s, ok := r.(string); ok {
+				note.Reasons = append(note.Reasons, s)
+			}
+		}
+	} else if raw, ok := data["reasons"].([]string); ok {
+		note.Reasons = append(note.Reasons, raw...)
+	}
+	if f, ok := data["at"].(float64); ok {
+		note.At = int64(f)
+	}
+	if len(note.Reasons) == 0 {
+		return DoneNote{}, false
+	}
+	return note, true
+}
+
+// LocalURL returns the last local URL a tool result printed: the page the agent was told to open.
+func LocalURL(text string) string {
+	matches := reLocalURL.FindAllString(text, -1)
+	if len(matches) == 0 {
+		return ""
+	}
+	return matches[len(matches)-1]
 }

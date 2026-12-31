@@ -1,22 +1,38 @@
 import type { SystemOneRequest } from "@typesafe-ai/sdk";
 import { Type } from "typebox";
 import { Check, Errors } from "typebox/value";
-import { TypeSafeIntegrationError } from "./errors.js";
+import { TypeSafeIntegrationError, markContextLimitError } from "./errors.js";
 
 /** Default UTF-8 JSON byte budget for one evaluation request; the tool and the client share it. */
 export const DEFAULT_MAX_INPUT_BYTES = 65_536;
 
+/** Default UTF-8 JSON byte budget for local 128K-context evaluations (2 MiB). */
+export const LOCAL_MAX_INPUT_BYTES = 2_097_152;
+
 /** Questions one request may ask. More than this needs `chunkEvaluationRequest`, which splits and fans out. */
 export const DEFAULT_MAX_QUESTIONS = 32;
 
+/** What one request may ask on a backend. A backend can only narrow the schema's own bounds, never widen them. */
+export interface BackendLimits {
+  /** Questions in one request. */
+  readonly maxQuestions: number;
+  /** Options in one Choice question, at least. */
+  readonly minChoiceOptions: number;
+  /** Options in one Choice question, at most. */
+  readonly maxChoiceOptions: number;
+  /** Levels in one Score rubric, at most. */
+  readonly maxScoreLevels: number;
+}
+
+/** The schema's own bounds: the limits of a backend that declares none. */
+export const DEFAULT_BACKEND_LIMITS: BackendLimits = Object.freeze({ maxQuestions: DEFAULT_MAX_QUESTIONS, minChoiceOptions: 1, maxChoiceOptions: 64, maxScoreLevels: 32 });
+
 // The API accepts structured descriptions, not only strings. The schema is the only shape guidance the model gets
 // before its first call, so every field the agent authors says what it means.
-const entry = (description?: string) => Type.Union([
-  Type.String(),
-  Type.Null(),
-  Type.Array(Type.Unknown()),
-  Type.Record(Type.String(), Type.Unknown()),
-], description === undefined ? {} : { description });
+const content = () => [Type.String(), Type.Array(Type.Unknown()), Type.Record(Type.String(), Type.Unknown())];
+const entry = (description?: string) => Type.Union([...content(), Type.Null()], description === undefined ? {} : { description });
+/** `state` alone is non-null: @typesafe-ai/sdk 0.7.0 types it as `NonNullable<EntryType>`. */
+const state = Type.Union(content(), { description: "What to judge: text, or an object whose fields the questions name. Not null." });
 const instructions = Type.Optional(entry("One judgment about the whole state, phrased as a question or a statement."));
 const question = Type.Union([
   Type.Object({
@@ -45,7 +61,7 @@ const question = Type.Union([
 
 /** The JSON schema used by both the Pi tool and the programmatic interface. */
 export const evaluationSchema = Type.Object({
-  state: entry("What to judge: text, or an object whose fields the questions name."),
+  state,
   questions: Type.Record(Type.String({ minLength: 1, maxLength: 100 }), question, {
     minProperties: 1,
     maxProperties: DEFAULT_MAX_QUESTIONS,
@@ -55,6 +71,29 @@ export const evaluationSchema = Type.Object({
 }, { additionalProperties: false });
 
 const usage = `Expected { state, questions: { <id>: { type: "choice", instructions, criteria: { label: description|null } } | { type: "score", instructions, criteria: [level0, level1, ...] } | { type: "noul", instructions } } }; 1–${DEFAULT_MAX_QUESTIONS} questions, Choice 1–64 options, Score 2–32 levels.`;
+
+/** Question types this package sends. The SDK also offers `box`, which locates a subject in the request's image. */
+const SUPPORTED_QUESTION_TYPES = new Set(["noul", "choice", "score"]);
+
+/**
+ * Name the two refusals the schema can otherwise only report as a union mismatch: a `box` question, and a `null`
+ * state. Both are shapes @typesafe-ai/sdk 0.7.0 added or tightened; neither is something this package can send.
+ */
+function refuseUnsupported(value: unknown): void {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return;
+  const request = value as Record<string, unknown>;
+  if (request.state === null) {
+    throw new TypeSafeIntegrationError("validation", `state must not be null: send what to judge as text, an object, or an array. ${usage}`);
+  }
+  const questions = request.questions;
+  if (!questions || typeof questions !== "object" || Array.isArray(questions)) return;
+  for (const [id, question] of Object.entries(questions as Record<string, unknown>)) {
+    const type = question && typeof question === "object" && !Array.isArray(question) ? (question as Record<string, unknown>).type : undefined;
+    if (typeof type === "string" && !SUPPORTED_QUESTION_TYPES.has(type)) {
+      throw new TypeSafeIntegrationError("validation", `Invalid evaluation request at questions.${id.slice(0, 100)}.type: ${JSON.stringify(type.slice(0, 40))} is not a question type this package sends. ${usage}`);
+    }
+  }
+}
 
 /** Paths and messages only; never the submitted values. */
 function describeSchemaErrors(value: unknown): string {
@@ -67,15 +106,59 @@ function describeSchemaErrors(value: unknown): string {
   return details.join("; ");
 }
 
+/** Canonical request admission stages, in strict precedence order. */
+export const ADMISSION_STAGES = [
+  "normalize",
+  "json_safe",
+  "supported_shape",
+  "schema",
+  "backend_limits",
+  "byte_budget",
+] as const;
+
+export type AdmissionStage = (typeof ADMISSION_STAGES)[number];
+
+const PARSE_STAGE_SET: ReadonlySet<AdmissionStage> = new Set(["json_safe", "supported_shape", "schema"]);
+// Derive parse stages from ADMISSION_STAGES so stage ordering is declared once.
+const PARSE_STAGES: readonly AdmissionStage[] = ADMISSION_STAGES.filter(stage => PARSE_STAGE_SET.has(stage));
+
+function runAdmissionStage(stage: AdmissionStage, value: unknown, options: PrepareEvaluationOptions): unknown {
+  switch (stage) {
+    case "normalize":
+      return normalizeEvaluationRequest(value);
+    case "json_safe":
+      if (value !== null && typeof value === "object" && !Array.isArray(value) && !isJsonSafe(value)) {
+        throw new TypeSafeIntegrationError("validation", `Invalid evaluation request: state and questions must be plain JSON. ${usage}`);
+      }
+      return value;
+    case "supported_shape":
+      refuseUnsupported(value);
+      return value;
+    case "schema":
+      if (!Check(evaluationSchema, value)) {
+        throw new TypeSafeIntegrationError("validation", `Invalid evaluation request at ${describeSchemaErrors(value)}. ${usage}`);
+      }
+      return value;
+    case "backend_limits":
+      if (options.limits !== undefined) assertWithinBackendLimits(value as SystemOneRequest, options.limits);
+      return value;
+    case "byte_budget":
+      assertWithinByteLimit(JSON.stringify(value), options.maxInputBytes ?? DEFAULT_MAX_INPUT_BYTES);
+      return value;
+  }
+}
+
+function admitEvaluationRequest(value: unknown, stages: readonly AdmissionStage[], options: PrepareEvaluationOptions = {}): SystemOneRequest {
+  let current = value;
+  for (const stage of stages) {
+    current = runAdmissionStage(stage, current, options);
+  }
+  return current as SystemOneRequest;
+}
+
 /** Validate without including submitted content in validation errors. Prefer prepareEvaluationRequest(), which also accepts near-misses and enforces the byte budget. */
 export function parseEvaluationRequest(value: unknown): SystemOneRequest {
-  if (value !== null && typeof value === "object" && !Array.isArray(value) && !isJsonSafe(value)) {
-    throw new TypeSafeIntegrationError("validation", `Invalid evaluation request: state and questions must be plain JSON. ${usage}`);
-  }
-  if (!Check(evaluationSchema, value)) {
-    throw new TypeSafeIntegrationError("validation", `Invalid evaluation request at ${describeSchemaErrors(value)}. ${usage}`);
-  }
-  return value as SystemOneRequest;
+  return admitEvaluationRequest(value, PARSE_STAGES);
 }
 
 function isJsonSafe(value: unknown): boolean {
@@ -137,22 +220,44 @@ export function normalizeEvaluationRequest(value: unknown): unknown {
 export interface PrepareEvaluationOptions {
   /** UTF-8 JSON bytes of the serialized request. Default: DEFAULT_MAX_INPUT_BYTES. */
   maxInputBytes?: number;
+  /** The backend's limits, checked after the schema. Default: DEFAULT_BACKEND_LIMITS, which the schema already enforces. */
+  limits?: BackendLimits;
+}
+
+/** Counts only, never the submitted values: a request the schema accepts but the backend would refuse. */
+function assertWithinBackendLimits(request: SystemOneRequest, limits: BackendLimits): void {
+  const refuse = (detail: string): never => {
+    throw new TypeSafeIntegrationError("validation", `Evaluation exceeds the backend's limits: ${detail}`);
+  };
+  const questions = Object.entries(request.questions);
+  if (questions.length > limits.maxQuestions) {
+    refuse(`${questions.length} questions, at most ${limits.maxQuestions} per request. evaluateAll splits a request to this limit.`);
+  }
+  for (const [id, question] of questions) {
+    const where = `questions.${id.slice(0, 100)}`;
+    if (question.type === "choice") {
+      const options = Object.keys(question.criteria).length;
+      if (options < limits.minChoiceOptions || options > limits.maxChoiceOptions) {
+        refuse(`${where} has ${options} choice options; ${limits.minChoiceOptions}–${limits.maxChoiceOptions} allowed.`);
+      }
+    } else if (question.type === "score" && question.criteria.length > limits.maxScoreLevels) {
+      refuse(`${where} has ${question.criteria.length} score levels; 2–${limits.maxScoreLevels} allowed.`);
+    }
+  }
 }
 
 /** One byte rule for every limit check: measure the serialized request and name the configured limit. */
 export function assertWithinByteLimit(text: string, maxInputBytes: number): void {
   if (Buffer.byteLength(text, "utf8") > maxInputBytes) {
-    throw new TypeSafeIntegrationError("validation", `Evaluation exceeds the ${maxInputBytes}-byte input limit.`);
+    throw markContextLimitError(new TypeSafeIntegrationError("validation", `Evaluation exceeds the ${maxInputBytes}-byte input limit.`));
   }
 }
 
 /**
- * The one admission rule: normalize known near-miss aliases, validate the schema and JSON-safety, then enforce the byte
- * budget — always in that order. The Pi tool, the playground, and client.evaluate() all pass through here, so what one
- * accepts the others accept.
+ * The one admission rule: normalize known near-miss aliases, validate the schema and JSON-safety, check the backend's
+ * limits, then enforce the byte budget — always in that order. The Pi tool, the playground, and client.evaluate() all
+ * pass through here, so what one accepts the others accept.
  */
 export function prepareEvaluationRequest(value: unknown, options: PrepareEvaluationOptions = {}): SystemOneRequest {
-  const validated = parseEvaluationRequest(normalizeEvaluationRequest(value));
-  assertWithinByteLimit(JSON.stringify(validated), options.maxInputBytes ?? DEFAULT_MAX_INPUT_BYTES);
-  return validated;
+  return admitEvaluationRequest(value, ADMISSION_STAGES, options);
 }

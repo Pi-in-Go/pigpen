@@ -159,7 +159,7 @@ func TestHarnessConfigBashFloors(t *testing.T) {
 	eq(t, blocked, true, "a wrapper around a writer asks")
 	calls := selects(r)
 	eq(t, calls[0]["title"], "pi-permission-system: bash: sudo rm x", "the human sees the command")
-	eq(t, calls[0]["options"].([]any)[1], `Yes, allow bash "sudo *" for this session`, "the session grant names the wrapper's prefix")
+	eq(t, calls[0]["options"].([]any)[1], `Yes, allow bash "sudo rm *" for this session`, "the session grant names the wrapper and its inner command")
 
 	// An indirection around a pure reader is exempt and allowed; a non-wrapper command is decided by the rules
 	// alone; and a command the port cannot read is allowed by the plain allow, as the original allows it.
@@ -193,14 +193,14 @@ func TestHarnessConfigBashSessionGrantSticks(t *testing.T) {
 	calls := selects(r)
 	eq(t, calls[0]["title"], "pi-permission-system: bash: "+cmd, "the human sees the command")
 	label := calls[0]["options"].([]any)[1].(string)
-	eq(t, label, `Yes, allow bash "`+shell+` *" for this session`, "the session grant names the wrapper's prefix")
+	eq(t, label, `Yes, allow bash "`+cmd+`" for this session`, "an opaque wrapper keeps the whole command, so a grant names no command the human did not see")
 	r.selectAnswer = label
 	blocked, _ = r.toolCall("bash", map[string]any{"command": cmd})
 	eq(t, blocked, false, "approved for the session")
-	// Another payload under the same shell passes with no dialog.
+	// A different payload under the same shell is not covered by the exact grant, and asks again.
 	blocked, _ = r.toolCall("bash", map[string]any{"command": shell + ` -lc "git diff --stat"`})
-	eq(t, blocked, false, "another command under the granted prefix")
-	eq(t, len(selects(r)), 2, "the two asks, and nothing after")
+	eq(t, blocked, true, "another command under the shell asks")
+	eq(t, len(selects(r)), 3, "three asks: the floor, the granted command, and the other payload")
 }
 
 // Without a UI no dialog can answer, and the refusal says so.

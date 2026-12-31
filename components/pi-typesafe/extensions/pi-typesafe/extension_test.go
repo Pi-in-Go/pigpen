@@ -188,7 +188,7 @@ func TestExtension(t *testing.T) {
 		}
 		r.customResult = "ts_live_key_0123456789abcdef"
 		r.command("login")
-		if r.modelList.Load() != 1 || !strings.Contains(r.lastNotice(), "Key verified (1 model available)") {
+		if r.modelList.Load() != 1 || !strings.Contains(r.lastNotice(), "TypeSafe key verified (1 model available) and saved to") {
 			t.Fatalf("login: %s", r.lastNotice())
 		}
 		for _, n := range r.noticesSince(0) {
@@ -241,13 +241,13 @@ func TestExtension(t *testing.T) {
 			t.Fatalf("status: %s", r.lastNotice())
 		}
 	})
-	tw(t, "extension", "an enabled session with no key announces that judgments are skipped", func(t *testing.T) {
+	tw(t, "extension", "an enabled session with no key announces that judgments will fail", func(t *testing.T) {
 		t.Setenv("TYPESAFE_API_KEY", "")
 		t.Setenv("PI_TYPESAFE_ENABLED", "1")
 		before := r.noticeCount()
 		r.startSession("startup")
 		said := strings.Join(r.noticesSince(before), "\n")
-		if !strings.Contains(said, "judgments are skipped") || !strings.Contains(said, "TypeSafe key: missing") {
+		if !strings.Contains(said, "judgments will fail") || !strings.Contains(said, "TypeSafe key: missing") {
 			t.Fatalf("said = %q", said)
 		}
 		// A key that appears later silences the next startup notice.
@@ -255,7 +255,7 @@ func TestExtension(t *testing.T) {
 		again := r.noticeCount()
 		r.startSession("reload")
 		for _, n := range r.noticesSince(again) {
-			if strings.Contains(n, "judgments are skipped") {
+			if strings.Contains(n, "judgments will fail") {
 				t.Fatalf("stale callout: %s", n)
 			}
 		}
@@ -276,7 +276,7 @@ func TestExtension(t *testing.T) {
 		// Two failed calls, one callout: the reason is loud once, not once per call.
 		count := 0
 		for _, n := range r.noticesSince(before) {
-			if strings.Contains(n, "not authenticated") {
+			if strings.Contains(n, "was rejected") {
 				count++
 			}
 		}

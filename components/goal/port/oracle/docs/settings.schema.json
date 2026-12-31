@@ -1,0 +1,685 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "pi-goal-x settings",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "dashboard": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "How the dashboard looks (display only).",
+      "properties": {
+        "mode": {
+          "enum": [
+            "full",
+            "line"
+          ],
+          "description": "full is the boxed dashboard; line is a single row."
+        },
+        "borders": {
+          "type": "boolean",
+          "description": "false draws the dashboard as plain text (same as style \"plain\")."
+        },
+        "maxTaskRows": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Rows in the compact task list; 0 keeps only the counts row.",
+          "maximum": 100
+        },
+        "hideCompleted": {
+          "type": "boolean",
+          "description": "Finished tasks leave the compact list (the done count keeps them)."
+        },
+        "rows": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "false hides that row.",
+          "properties": {
+            "status": {
+              "type": "boolean"
+            },
+            "budget": {
+              "type": "boolean"
+            },
+            "scheduling": {
+              "type": "boolean"
+            },
+            "tasks": {
+              "type": "boolean"
+            },
+            "current": {
+              "type": "boolean"
+            },
+            "verify": {
+              "type": "boolean"
+            },
+            "stop": {
+              "type": "boolean"
+            },
+            "file": {
+              "type": "boolean"
+            },
+            "footer": {
+              "type": "boolean"
+            }
+          }
+        },
+        "style": {
+          "enum": [
+            "panel",
+            "box",
+            "plain"
+          ],
+          "description": "panel: shaded rows with a coloured left edge (default). box: box lines. plain: no panel."
+        },
+        "pill": {
+          "enum": [
+            "filled",
+            "text",
+            "brackets"
+          ],
+          "description": "How the status label looks."
+        },
+        "bar": {
+          "enum": [
+            "slim",
+            "blocks",
+            "ascii"
+          ],
+          "description": "Progress bar characters."
+        },
+        "times": {
+          "type": "boolean",
+          "description": "false hides the time column."
+        },
+        "spacing": {
+          "type": "boolean",
+          "description": "false drops the blank rows between sections."
+        },
+        "colors": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Colours by role: a theme colour name or #rrggbb (panel and band also take none).",
+          "properties": {
+            "accent": {
+              "type": "string",
+              "pattern": "^(#[0-9a-fA-F]{6}|none|[A-Za-z][A-Za-z0-9]{0,23})$"
+            },
+            "success": {
+              "type": "string",
+              "pattern": "^(#[0-9a-fA-F]{6}|none|[A-Za-z][A-Za-z0-9]{0,23})$"
+            },
+            "error": {
+              "type": "string",
+              "pattern": "^(#[0-9a-fA-F]{6}|none|[A-Za-z][A-Za-z0-9]{0,23})$"
+            },
+            "warning": {
+              "type": "string",
+              "pattern": "^(#[0-9a-fA-F]{6}|none|[A-Za-z][A-Za-z0-9]{0,23})$"
+            },
+            "dim": {
+              "type": "string",
+              "pattern": "^(#[0-9a-fA-F]{6}|none|[A-Za-z][A-Za-z0-9]{0,23})$"
+            },
+            "muted": {
+              "type": "string",
+              "pattern": "^(#[0-9a-fA-F]{6}|none|[A-Za-z][A-Za-z0-9]{0,23})$"
+            },
+            "text": {
+              "type": "string",
+              "pattern": "^(#[0-9a-fA-F]{6}|none|[A-Za-z][A-Za-z0-9]{0,23})$"
+            },
+            "mdHeading": {
+              "type": "string",
+              "pattern": "^(#[0-9a-fA-F]{6}|none|[A-Za-z][A-Za-z0-9]{0,23})$"
+            },
+            "panel": {
+              "type": "string",
+              "pattern": "^(#[0-9a-fA-F]{6}|none|[A-Za-z][A-Za-z0-9]{0,23})$"
+            },
+            "band": {
+              "type": "string",
+              "pattern": "^(#[0-9a-fA-F]{6}|none|[A-Za-z][A-Za-z0-9]{0,23})$"
+            },
+            "edge": {
+              "type": "string",
+              "pattern": "^(#[0-9a-fA-F]{6}|none|[A-Za-z][A-Za-z0-9]{0,23})$"
+            }
+          }
+        },
+        "markers": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Task markers, one or two characters.",
+          "properties": {
+            "current": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2
+            },
+            "done": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2
+            },
+            "skipped": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2
+            },
+            "pending": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2
+            }
+          }
+        }
+      }
+    },
+    "texts": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "maxLength": 500,
+        "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+      },
+      "description": "Your wording: exact English text -> your text.",
+      "maxProperties": 500
+    },
+    "instructions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "goal": {
+          "type": "string",
+          "maxLength": 4000,
+          "description": "Added to the goal state on every request."
+        },
+        "auditor": {
+          "type": "string",
+          "maxLength": 4000,
+          "description": "Added to the completion auditor's prompt."
+        },
+        "draft": {
+          "type": "string",
+          "maxLength": 4000,
+          "description": "Added to the guided draft prompt."
+        }
+      }
+    },
+    "module": {
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": {
+            "type": "string"
+          }
+        }
+      ],
+      "description": "Path to your own JavaScript module, or a list of up to 8. Global settings file only."
+    },
+    "hooks": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "goal_created": {
+          "type": "string",
+          "minLength": 1
+        },
+        "goal_focused": {
+          "type": "string",
+          "minLength": 1
+        },
+        "goal_unfocused": {
+          "type": "string",
+          "minLength": 1
+        },
+        "goal_paused": {
+          "type": "string",
+          "minLength": 1
+        },
+        "goal_resumed": {
+          "type": "string",
+          "minLength": 1
+        },
+        "goal_tweaked": {
+          "type": "string",
+          "minLength": 1
+        },
+        "auditor_toggled": {
+          "type": "string",
+          "minLength": 1
+        },
+        "completion_requested": {
+          "type": "string",
+          "minLength": 1
+        },
+        "audit_started": {
+          "type": "string",
+          "minLength": 1
+        },
+        "audit_result": {
+          "type": "string",
+          "minLength": 1
+        },
+        "audit_skipped": {
+          "type": "string",
+          "minLength": 1
+        },
+        "goal_completed": {
+          "type": "string",
+          "minLength": 1
+        },
+        "goal_archived": {
+          "type": "string",
+          "minLength": 1
+        },
+        "goal_archive_failed": {
+          "type": "string",
+          "minLength": 1
+        },
+        "goal_aborted": {
+          "type": "string",
+          "minLength": 1
+        },
+        "task_list_set": {
+          "type": "string",
+          "minLength": 1
+        },
+        "task_complete": {
+          "type": "string",
+          "minLength": 1
+        },
+        "task_skipped": {
+          "type": "string",
+          "minLength": 1
+        },
+        "task_reopened": {
+          "type": "string",
+          "minLength": 1
+        },
+        "task_started": {
+          "type": "string",
+          "minLength": 1
+        },
+        "goal_budget_changed": {
+          "type": "string",
+          "minLength": 1
+        },
+        "goal_budget_limited": {
+          "type": "string",
+          "minLength": 1
+        },
+        "goal_budget_warning": {
+          "type": "string",
+          "minLength": 1
+        },
+        "goal_cache_warning": {
+          "type": "string",
+          "minLength": 1
+        },
+        "goal_stalled": {
+          "type": "string",
+          "minLength": 1
+        },
+        "goal_blocked": {
+          "type": "string",
+          "minLength": 1
+        },
+        "oracle_started": {
+          "type": "string",
+          "minLength": 1
+        },
+        "oracle_result": {
+          "type": "string",
+          "minLength": 1
+        },
+        "oracle_failed": {
+          "type": "string",
+          "minLength": 1
+        },
+        "oracle_followup_attempted": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "description": "A shell command per goal event name. It gets the event as JSON on standard input. Global settings file only."
+    },
+    "verify": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 10,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 500,
+        "pattern": "^[^\\r\\n]+$"
+      },
+      "description": "Commands that must pass before a completion is audited, run in order. A project list runs only after you trust it."
+    },
+    "profiles": {
+      "type": "object",
+      "maxProperties": 20,
+      "propertyNames": {
+        "pattern": "^[a-z0-9-]{1,32}$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "provider": {
+            "$ref": "#/properties/provider"
+          },
+          "model": {
+            "$ref": "#/properties/model"
+          },
+          "thinkingLevel": {
+            "$ref": "#/properties/thinkingLevel"
+          },
+          "disabled": {
+            "$ref": "#/properties/disabled"
+          },
+          "auditorTimeoutMinutes": {
+            "$ref": "#/properties/auditorTimeoutMinutes"
+          },
+          "auditorMaxToolCalls": {
+            "$ref": "#/properties/auditorMaxToolCalls"
+          },
+          "auditorProjectResources": {
+            "$ref": "#/properties/auditorProjectResources"
+          },
+          "oracle": {
+            "$ref": "#/properties/oracle"
+          },
+          "maxIdleTurns": {
+            "$ref": "#/properties/maxIdleTurns"
+          },
+          "maxGoalMinutes": {
+            "$ref": "#/properties/maxGoalMinutes"
+          },
+          "maxAutonomousRuns": {
+            "$ref": "#/properties/maxAutonomousRuns"
+          },
+          "stallTimeoutMinutes": {
+            "$ref": "#/properties/stallTimeoutMinutes"
+          },
+          "schedule": {
+            "$ref": "#/properties/schedule"
+          },
+          "instructions": {
+            "$ref": "#/properties/instructions"
+          },
+          "verify": {
+            "$ref": "#/properties/verify"
+          },
+          "dashboard": {
+            "$ref": "#/properties/dashboard"
+          },
+          "draftStyle": {
+            "$ref": "#/properties/draftStyle"
+          },
+          "idleContinuationBackoff": {
+            "$ref": "#/properties/idleContinuationBackoff"
+          },
+          "strictExecutionContract": {
+            "$ref": "#/properties/strictExecutionContract"
+          },
+          "objectiveMaxChars": {
+            "$ref": "#/properties/objectiveMaxChars"
+          }
+        },
+        "description": "Settings that sit above the project and global settings while this profile is active."
+      },
+      "description": "Named groups of settings. Switch with /goal-settings profile <name>."
+    },
+    "profile": {
+      "type": "string",
+      "description": "The profile in use."
+    },
+    "schedule": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "quietHours": {
+          "type": "string",
+          "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]-([01][0-9]|2[0-3]):[0-5][0-9]$",
+          "description": "No automatic continuation between these local times, such as 22:00-07:00. The goal is held, not paused."
+        },
+        "pauseAtBudgetPercent": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 99,
+          "description": "Pause a goal with a token budget when this share of it is used."
+        }
+      }
+    },
+    "sinks": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "jsonl": {
+          "type": "string",
+          "description": "One log file for every project."
+        },
+        "webhook": {
+          "type": "string",
+          "pattern": "^https?://\\S+$",
+          "description": "Each batch of events is POSTed here."
+        },
+        "markdown": {
+          "type": "string",
+          "description": "A folder that gets a note for every finished goal."
+        }
+      },
+      "description": "Where to send every goal event. Global settings file only."
+    },
+    "disableTasks": {
+      "type": "boolean",
+      "description": "Turn task lists off."
+    },
+    "disableContracts": {
+      "type": "boolean",
+      "description": "Turn completion requirements off."
+    },
+    "subtaskDepth": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "How many levels of subtasks the agent can create."
+    },
+    "provider": {
+      "type": "string"
+    },
+    "model": {
+      "type": "string"
+    },
+    "thinkingLevel": {
+      "enum": [
+        "off",
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ]
+    },
+    "thinking_level": {
+      "enum": [
+        "off",
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ]
+    },
+    "locale": {
+      "type": "string",
+      "description": "Language for text shown in the UI, such as zh-CN."
+    },
+    "disabled": {
+      "type": "boolean",
+      "description": "Turn the completion auditor off."
+    },
+    "autoSelectSingleGoal": {
+      "type": "boolean",
+      "description": "Focus the only open goal automatically."
+    },
+    "auditorProjectResources": {
+      "type": "boolean",
+      "description": "Load the project's skills and extensions into auditor sessions."
+    },
+    "stallTimeoutMinutes": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Stall detector timeout; 0 is off."
+    },
+    "maxIdleTurns": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Pause after this many automatic turns with no tool call (default 4; 0 = never)."
+    },
+    "maxGoalMinutes": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Pause a goal after this many active minutes; 0 = no limit."
+    },
+    "auditorTimeoutMinutes": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Stop an audit after this many minutes; 0 = no limit."
+    },
+    "auditorMaxToolCalls": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Stop an audit after this many tool calls; 0 = no limit."
+    },
+    "draftStyle": {
+      "enum": [
+        "ask",
+        "propose"
+      ]
+    },
+    "maxAutonomousRuns": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Extension-started runs per creation or resume; 0 disables continuation, unset is unlimited."
+    },
+    "showAutonomousRuns": {
+      "type": "boolean",
+      "description": "Show the Autonomous runs line for a finite allowance."
+    },
+    "showContextUsage": {
+      "type": "boolean",
+      "description": "Include context-window occupancy in goal snapshots."
+    },
+    "strictExecutionContract": {
+      "type": "boolean",
+      "description": "Require explicit ready/wait decisions."
+    },
+    "idleContinuationBackoff": {
+      "type": "boolean",
+      "description": "Slow repeated idle replies."
+    },
+    "objectiveMaxChars": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Maximum objective length; 0 = no limit."
+    },
+    "keybindings": {
+      "type": "object",
+      "description": "Pi key names; [] disables. See docs/controls.md."
+    },
+    "commands": {
+      "type": "object",
+      "description": "Command id -> list of names. See docs/controls.md."
+    },
+    "pauseOrder": {
+      "enum": [
+        "together",
+        "goal-first",
+        "turn-first"
+      ]
+    },
+    "hideUnfocusedBanner": {
+      "type": "boolean",
+      "description": "Hide the unfocused widget and status hint."
+    },
+    "hideUnfocusedPrompt": {
+      "type": "boolean",
+      "description": "Stop the [PI GOAL UNFOCUSED] reminder."
+    },
+    "goalsRoot": {
+      "type": "string",
+      "description": "Where goal files live (default .pi/goals)."
+    },
+    "oracle": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "thinkingLevel": {
+          "enum": [
+            "off",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ]
+        },
+        "thinking_level": {
+          "enum": [
+            "off",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ]
+        },
+        "projectResources": {
+          "type": "boolean"
+        },
+        "maxFailedAttemptsPerBlocker": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3
+        }
+      }
+    },
+    "networkRecovery": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "maxAttempts": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "maxDelayMs": {
+          "type": "integer",
+          "minimum": 1000
+        }
+      }
+    }
+  }
+}

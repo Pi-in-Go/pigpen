@@ -11,12 +11,12 @@
  * one-time `budget_limited` transition.
  */
 
-export interface AccountingCharge {
+interface AccountingCharge {
 	tokens: number;
 	seconds: number;
 }
 
-export interface BudgetLike {
+interface BudgetLike {
 	tokenBudget?: number;
 	usage: { tokensUsed: number };
 }
@@ -24,16 +24,34 @@ export interface BudgetLike {
 export class GoalAccounting {
 	private activeGoalId: string | null = null;
 	private lastAccountedAt: number | null = null;
+	/** The goal that was being timed when accounting stopped, so its last turn can still be billed. */
+	private stoppedGoalId: string | null = null;
 
 	/** Start accounting for a goal id (or clear when null). */
 	begin(goalId: string | null): void {
 		this.activeGoalId = goalId;
 		this.lastAccountedAt = goalId ? Date.now() : null;
+		this.stoppedGoalId = null;
 	}
 
+	/** Stop timing. The goal stays remembered until `takeStopped` or the next `begin`. */
 	clear(): void {
+		if (this.activeGoalId) this.stoppedGoalId = this.activeGoalId;
 		this.activeGoalId = null;
 		this.lastAccountedAt = null;
+	}
+
+	/** Stop timing and forget everything: no goal is owed anything. */
+	reset(): void {
+		this.clear();
+		this.stoppedGoalId = null;
+	}
+
+	/** True once if accounting stopped for this goal during the current turn. */
+	takeStopped(goalId: string): boolean {
+		const hit = this.stoppedGoalId === goalId;
+		this.stoppedGoalId = null;
+		return hit;
 	}
 
 	get goalId(): string | null {

@@ -1,9 +1,11 @@
 package pitypesafe
 
 import (
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/url"
+	"os"
 	"regexp"
 	"sort"
 	"strings"
@@ -14,6 +16,10 @@ const (
 	BackendTypeSafe    = "typesafe"
 	BackendOpenRouter  = "openrouter"
 	BackendCommandCode = "commandcode"
+	BackendLiquid      = "liquid"
+	BackendSubQ        = "subq"
+	BackendNace        = "nace"
+	BackendWardenS1    = "warden-s1"
 	// BackendOwnModel answers with the model PiG is configured with instead of sending the
 	// content to a TypeSafe host: the second backend of the shared client (ownmodel).
 	BackendOwnModel = "ownmodel"
@@ -22,14 +28,20 @@ const (
 // DefaultBackend is the backend every key and auth function assumes when none is named.
 const DefaultBackend = BackendTypeSafe
 
+// BackendEnv names the variable selecting the judgment backend a session uses; unset means typesafe.
+const BackendEnv = "PI_TYPESAFE_BACKEND"
+
+// ModelEnv names the variable overriding the backend's default model; unset sends the backend's own default.
+const ModelEnv = "PI_TYPESAFE_MODEL"
+
 const typesafeKeyEnv = "TYPESAFE_API_KEY"
 
 // BackendConfig describes one judgment backend.
 type BackendConfig struct {
-	// Label is the human name for status lines: "TypeSafe", "OpenRouter", "Command Code".
+	// Label is the human name for status lines: "TypeSafe", "OpenRouter", "Command Code", "Liquid AI", "SubQ", "Nace.AI", "Warden-S1".
 	Label string
 	Host  string
-	// KeyEnv is the environment variable that carries this backend's key. Empty means the TypeSafe key resolution applies.
+	// KeyEnv is the environment variable that carries this backend's key. Empty on a local backend.
 	KeyEnv string
 	// Path is the request path, when the backend does not serve the SDK's own /v1/systemone.
 	Path string
@@ -41,8 +53,14 @@ type BackendConfig struct {
 	ModelsIDField string
 	// ModelsVerifyKey says whether the model list checks the key. A public list accepts any key, so it proves nothing. Nil means it does.
 	ModelsVerifyKey *bool
-	// Local marks a backend that sends nothing to a TypeSafe host (the own-model backend).
+	// Local marks a loopback local backend that needs no API key and sends nothing off-machine.
 	Local bool
+	// Prices is USD per million input tokens, by the model id as it is sent. Nil means no registry price.
+	Prices map[string]float64
+	// ReportsCost is true when a response's usage.cost is what the request was billed, in USD; the client records it instead of an estimate.
+	ReportsCost bool
+	// Limits is what one request may ask where the backend accepts less than the schema. Nil fields keep the schema's bound.
+	Limits *BackendLimits
 }
 
 // BackendEndpoint is a caller-supplied endpoint that serves the Jev decisions protocol. It is passed per
@@ -62,38 +80,74 @@ type ResolvedBackend struct {
 	DefaultModel string
 	// ModelsVerifyKey is always explicit after resolution.
 	ModelsVerifyKey bool
+	// Limits is always explicit after resolution: the backend's own, else the schema's bound.
+	Limits BackendLimits
 }
 
-func boolPtr(b bool) *bool { return &b }
+const openRouterDecisionsPath = "/api/alpha/decisions"
 
 // DecisionsBackends is the registry of known judgment backends.
 var DecisionsBackends = map[string]BackendConfig{
 	BackendTypeSafe: {Label: "TypeSafe", Host: "https://api.typesafe.ai", KeyEnv: typesafeKeyEnv},
 	BackendOpenRouter: {
 		Label: "OpenRouter", Host: "https://openrouter.ai", KeyEnv: "OPENROUTER_API_KEY",
-		Path: "/api/alpha/decisions", ModelsPath: "/api/v1/models", ModelsField: "data", ModelsIDField: "id",
-		ModelsVerifyKey: boolPtr(false),
+		Path:            openRouterDecisionsPath,
+		ModelsPath:      "/api/v1/models?endpoints=%2Fapi%2Falpha%2Fdecisions&model_authors=typesafe",
+		ModelsField:     "data",
+		ModelsIDField:   "id",
+		ModelsVerifyKey: new(false),
+		ReportsCost:     true,
 	},
 	BackendCommandCode: {
 		Label: "Command Code", Host: "https://api.commandcode.ai", KeyEnv: "COMMANDCODE_API_KEY",
 		Path: "/provider/v1/systemone", ModelsPath: "/provider/v1/models", ModelsField: "data", ModelsIDField: "id",
-		ModelsVerifyKey: boolPtr(false),
+		ModelsVerifyKey: new(false),
+	},
+	BackendLiquid: {
+		Label: "Liquid AI", Host: "https://api.liquid.ai", KeyEnv: "LIQUID_API_KEY",
+		Path: "/decisions/v1/systemone", ModelsPath: "/decisions/v1/models",
+		ModelsVerifyKey: new(true),
+		Prices:          map[string]float64{"d1": 0.04, "d1:free": 0},
+	},
+	BackendSubQ: {
+		Label: "SubQ", Host: "https://api.subq.ai", KeyEnv: "SUBQ_API_KEY",
+		ModelsField: "data", ModelsIDField: "id", ModelsVerifyKey: new(false),
+		Limits: &BackendLimits{MaxQuestions: 16, MinChoiceOptions: 2, MaxScoreLevels: 10},
+		Prices: map[string]float64{"subq-snap-preview": 0.05},
+	},
+	BackendNace: {
+		Label: "Nace.AI", Host: "https://console.nace.ai", KeyEnv: "NACE_API_KEY",
+		Prices: map[string]float64{
+			"drex-v2.0": 0.06, "drex-v1.5": 0.05, "drex-max": 0.03, "drex-max-v1.1": 0.03,
+			"drex-latest": 0.06, "nacedm-latest": 0.06, "drex-v1.0": 0.03, "drex-v1.1": 0.05,
+		},
+	},
+	BackendWardenS1: {
+		Label: "Warden-S1", Host: "http://127.0.0.1", Local: true,
+		ModelsVerifyKey: new(false),
+		Prices: map[string]float64{
+			"warden-s1-752m": 0, "warden-s1-752m-mlx-q4": 0, "warden-s1-752m-onnx-int4": 0,
+		},
 	},
 }
 
 // ownModelConfig is the own-model backend: no host, no key, nothing leaves for a TypeSafe service.
 var ownModelConfig = BackendConfig{Label: "Own model", Local: true}
 
-func registryNames() string {
-	names := []string{BackendTypeSafe, BackendOpenRouter, BackendCommandCode, BackendOwnModel}
-	return strings.Join(names, ", ")
-}
+// registryOrder lists the registry names in the original's order, followed by this port's own-model backend.
+var registryOrder = []string{BackendTypeSafe, BackendOpenRouter, BackendCommandCode, BackendLiquid, BackendSubQ, BackendNace, BackendWardenS1, BackendOwnModel}
+
+func registryNames() string { return strings.Join(registryOrder, ", ") }
 
 // defaultModels are each backend's default model id as the caller writes it, before mapping.
 var defaultModels = map[string]string{
 	BackendTypeSafe:    "jev-latest",
 	BackendOpenRouter:  "typesafe/jev-1.13",
 	BackendCommandCode: "typesafe/jev",
+	BackendLiquid:      "d1:free",
+	BackendSubQ:        "subq-snap-preview",
+	BackendNace:        "drex-v2.0",
+	BackendWardenS1:    "warden-s1-752m",
 }
 
 var jevVersion = regexp.MustCompile(`^jev-(\d+)\.(\d+)(?:\.\d+)?$`)
@@ -121,14 +175,77 @@ func DefaultModelID(backend string) string {
 	return BackendModelID(backend, defaultModels[backend])
 }
 
+// SentModelID is the model id a request carries on this registry backend: the caller's id mapped to the
+// backend's id form, or the backend's own default when the caller names none (model is empty).
+func SentModelID(backend, model string) string {
+	if model == "" {
+		return DefaultModelID(backend)
+	}
+	return BackendModelID(backend, model)
+}
+
+// BackendPrice is the registry's price for a model in USD per million input tokens, and whether the backend
+// names one. model is the id as sent. A local backend is free; a caller-supplied endpoint has no prices.
+func BackendPrice(backend ResolvedBackend, model string) (float64, bool) {
+	if backend.Local {
+		return 0, true
+	}
+	if backend.Prices != nil {
+		if price, ok := backend.Prices[model]; ok {
+			return price, true
+		}
+	}
+	return 0, false
+}
+
+// BackendConfigFor returns the registry entry for a backend name; unknown names return a configuration error.
+func BackendConfigFor(name string) (BackendConfig, error) {
+	if name == BackendOwnModel {
+		return ownModelConfig, nil
+	}
+	entry, ok := DecisionsBackends[name]
+	if !ok {
+		return BackendConfig{}, refuse(fmt.Sprintf("Unknown judgment backend %q. Valid backends: %s.", name, registryNames()))
+	}
+	return entry, nil
+}
+
+// BackendFromEnvironment reads PI_TYPESAFE_BACKEND. An unset or blank variable means the default backend; a
+// name the registry does not know returns a configuration error naming the valid names, so a typo fails
+// loudly at session start instead of silently sending judgments to a host the operator did not choose.
+func BackendFromEnvironment(getenv func(string) string) (string, error) {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	name := strings.TrimSpace(getenv(BackendEnv))
+	if name == "" {
+		return DefaultBackend, nil
+	}
+	if _, err := BackendConfigFor(name); err != nil {
+		return "", err
+	}
+	return name, nil
+}
+
+// ModelFromEnvironment reads PI_TYPESAFE_MODEL; "" when unset or blank, so the backend's own default applies.
+// Returned as the caller wrote it: the client maps it to the backend's id form.
+func ModelFromEnvironment(getenv func(string) string) string {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	return strings.TrimSpace(getenv(ModelEnv))
+}
+
 // UsesTypeSafeKey says whether a backend's key comes from the TypeSafe resolution (TYPESAFE_API_KEY, then
-// the login store) or only from its own environment variable.
+// the login store) or only from its own environment variable. Kept for existing callers; every non-local
+// backend now keeps its own login store, so the question has one answer for all of them.
 func UsesTypeSafeKey(b BackendConfig) bool {
 	return !b.Local && (b.KeyEnv == "" || b.KeyEnv == typesafeKeyEnv)
 }
 
 const keyEnvMessage = "Backend keyEnv must name an environment variable: letters, digits, and underscores, not starting with a digit."
 const hostMessage = "Backend host must be an absolute https: URL with no user info, path, query, or fragment (http: is allowed only for localhost, 127.0.0.0/8, and [::1])."
+const limitsMessage = "Backend limits must be an object of whole numbers within the schema's bounds: maxQuestions 1–32, minChoiceOptions and maxChoiceOptions 1–64 with min at most max, maxScoreLevels 2–32."
 
 var (
 	keyEnvPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -179,7 +296,163 @@ func endpointToMap(e BackendEndpoint) map[string]any {
 	if e.ModelsVerifyKey != nil {
 		m["modelsVerifyKey"] = *e.ModelsVerifyKey
 	}
+	if e.Limits != nil {
+		limits := map[string]any{}
+		if e.Limits.MaxQuestions != 0 {
+			limits["maxQuestions"] = e.Limits.MaxQuestions
+		}
+		if e.Limits.MinChoiceOptions != 0 {
+			limits["minChoiceOptions"] = e.Limits.MinChoiceOptions
+		}
+		if e.Limits.MaxChoiceOptions != 0 {
+			limits["maxChoiceOptions"] = e.Limits.MaxChoiceOptions
+		}
+		if e.Limits.MaxScoreLevels != 0 {
+			limits["maxScoreLevels"] = e.Limits.MaxScoreLevels
+		}
+		if len(limits) > 0 {
+			m["limits"] = limits
+		}
+	}
 	return m
+}
+
+// resolveLimits validates an endpoint's limits field: each whole number within the schema's bound. A backend
+// can narrow what the schema admits, never widen it.
+func resolveLimits(value any) (BackendLimits, error) {
+	limits := DefaultBackendLimits
+	floors := map[string]int{
+		"maxQuestions":     1,
+		"minChoiceOptions": DefaultBackendLimits.MinChoiceOptions,
+		"maxChoiceOptions": DefaultBackendLimits.MinChoiceOptions,
+		"maxScoreLevels":   2,
+	}
+	ceilings := map[string]int{
+		"maxQuestions":     DefaultBackendLimits.MaxQuestions,
+		"minChoiceOptions": DefaultBackendLimits.MaxChoiceOptions,
+		"maxChoiceOptions": DefaultBackendLimits.MaxChoiceOptions,
+		"maxScoreLevels":   DefaultBackendLimits.MaxScoreLevels,
+	}
+	set := map[string]int{}
+	switch t := value.(type) {
+	case map[string]any:
+		for key := range t {
+			if _, ok := floors[key]; !ok {
+				return limits, refuse(limitsMessage)
+			}
+		}
+		for key, floor := range floors {
+			raw, present := t[key]
+			if !present || raw == nil {
+				if present {
+					return limits, refuse(limitsMessage)
+				}
+				continue
+			}
+			n, ok := strictInt(raw)
+			if !ok || n < floor || n > ceilings[key] {
+				return limits, refuse(limitsMessage)
+			}
+			set[key] = n
+		}
+	case *BackendLimits:
+		if t == nil {
+			return limits, nil
+		}
+		if err := validateLimitsStruct(t, floors, ceilings); err != nil {
+			return limits, err
+		}
+		if t.MaxQuestions != 0 {
+			set["maxQuestions"] = t.MaxQuestions
+		}
+		if t.MinChoiceOptions != 0 {
+			set["minChoiceOptions"] = t.MinChoiceOptions
+		}
+		if t.MaxChoiceOptions != 0 {
+			set["maxChoiceOptions"] = t.MaxChoiceOptions
+		}
+		if t.MaxScoreLevels != 0 {
+			set["maxScoreLevels"] = t.MaxScoreLevels
+		}
+	case BackendLimits:
+		if err := validateLimitsStruct(&t, floors, ceilings); err != nil {
+			return limits, err
+		}
+		if t.MaxQuestions != 0 {
+			set["maxQuestions"] = t.MaxQuestions
+		}
+		if t.MinChoiceOptions != 0 {
+			set["minChoiceOptions"] = t.MinChoiceOptions
+		}
+		if t.MaxChoiceOptions != 0 {
+			set["maxChoiceOptions"] = t.MaxChoiceOptions
+		}
+		if t.MaxScoreLevels != 0 {
+			set["maxScoreLevels"] = t.MaxScoreLevels
+		}
+	default:
+		return limits, refuse(limitsMessage)
+	}
+	if v, ok := set["maxQuestions"]; ok {
+		limits.MaxQuestions = v
+	}
+	if v, ok := set["minChoiceOptions"]; ok {
+		limits.MinChoiceOptions = v
+	}
+	if v, ok := set["maxChoiceOptions"]; ok {
+		limits.MaxChoiceOptions = v
+	}
+	if v, ok := set["maxScoreLevels"]; ok {
+		limits.MaxScoreLevels = v
+	}
+	if limits.MinChoiceOptions > limits.MaxChoiceOptions {
+		return limits, refuse(limitsMessage)
+	}
+	return limits, nil
+}
+
+func validateLimitsStruct(t *BackendLimits, floors, ceilings map[string]int) error {
+	check := func(name string, v int) error {
+		if v != 0 && (v < floors[name] || v > ceilings[name]) {
+			return refuse(limitsMessage)
+		}
+		return nil
+	}
+	if err := check("maxQuestions", t.MaxQuestions); err != nil {
+		return err
+	}
+	if err := check("minChoiceOptions", t.MinChoiceOptions); err != nil {
+		return err
+	}
+	if err := check("maxChoiceOptions", t.MaxChoiceOptions); err != nil {
+		return err
+	}
+	if err := check("maxScoreLevels", t.MaxScoreLevels); err != nil {
+		return err
+	}
+	return nil
+}
+
+// strictInt reads a whole number from a decoded JSON value or a Go integer.
+func strictInt(v any) (int, bool) {
+	switch n := v.(type) {
+	case float64:
+		if n != float64(int64(n)) || n > 1<<53-1 || n < -(1<<53) {
+			return 0, false
+		}
+		return int(n), true
+	case int:
+		return n, true
+	case int64:
+		return int(n), true
+	case json.Number:
+		f, err := n.Int64()
+		if err != nil {
+			return 0, false
+		}
+		return int(f), true
+	}
+	return 0, false
 }
 
 // ResolveBackend resolves a registry name or a caller-supplied endpoint (a BackendEndpoint, a pointer to
@@ -194,16 +467,33 @@ func ResolveBackend(backend any) (ResolvedBackend, error) {
 	}
 	if name, ok := backend.(string); ok {
 		if name == BackendOwnModel {
-			return ResolvedBackend{BackendConfig: ownModelConfig, Name: name, ModelsVerifyKey: false}, nil
+			return ResolvedBackend{BackendConfig: ownModelConfig, Name: name, ModelsVerifyKey: false, Limits: DefaultBackendLimits}, nil
 		}
 		entry, ok := DecisionsBackends[name]
 		if !ok {
 			return ResolvedBackend{}, refuse(fmt.Sprintf("Unknown judgment backend %q. Valid backends: %s.", name, registryNames()))
 		}
-		if entry.KeyEnv == "" {
-			entry.KeyEnv = typesafeKeyEnv
+		keyEnv := entry.KeyEnv
+		if entry.Local {
+			keyEnv = ""
 		}
-		return ResolvedBackend{BackendConfig: entry, Name: name, DefaultModel: DefaultModelID(name), ModelsVerifyKey: entry.ModelsVerifyKey == nil || *entry.ModelsVerifyKey}, nil
+		limits := DefaultBackendLimits
+		if entry.Limits != nil {
+			resolved, err := resolveLimits(entry.Limits)
+			if err != nil {
+				return ResolvedBackend{}, err
+			}
+			limits = resolved
+		}
+		config := entry
+		config.KeyEnv = keyEnv
+		return ResolvedBackend{
+			BackendConfig:   config,
+			Name:            name,
+			DefaultModel:    DefaultModelID(name),
+			ModelsVerifyKey: entry.ModelsVerifyKey == nil || *entry.ModelsVerifyKey,
+			Limits:          limits,
+		}, nil
 	}
 	spec, ok := endpointFields(backend)
 	if !ok {
@@ -256,6 +546,14 @@ func ResolveBackend(backend any) (ResolvedBackend, error) {
 		}
 		verify = b
 	}
+	limits := DefaultBackendLimits
+	if v, present := spec["limits"]; present {
+		resolved, err := resolveLimits(v)
+		if err != nil {
+			return ResolvedBackend{}, err
+		}
+		limits = resolved
+	}
 	keyEnv, _, isStr := str("keyEnv")
 	if !isStr || !keyEnvPattern.MatchString(keyEnv) {
 		return ResolvedBackend{}, refuse(keyEnvMessage)
@@ -267,13 +565,12 @@ func ResolveBackend(backend any) (ResolvedBackend, error) {
 	if present && (!isStr || strings.TrimSpace(defaultModel) == "" || utf16Len(defaultModel) > 100) {
 		return ResolvedBackend{}, refuse("Backend defaultModel must be a nonempty string of at most 100 characters.")
 	}
-	out := ResolvedBackend{Name: "", DefaultModel: defaultModel, ModelsVerifyKey: verify}
+	out := ResolvedBackend{Name: "", DefaultModel: defaultModel, ModelsVerifyKey: verify, Limits: limits}
 	out.Label, out.Host, out.KeyEnv = label, origin, keyEnv
 	out.Path, _, _ = str("path")
 	out.ModelsPath, _, _ = str("modelsPath")
 	out.ModelsField, _, _ = str("modelsField")
 	out.ModelsIDField, _, _ = str("modelsIdField")
-	out.ModelsVerifyKey = verify
 	return out, nil
 }
 

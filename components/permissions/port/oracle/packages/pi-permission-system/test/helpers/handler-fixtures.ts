@@ -34,7 +34,7 @@ import type { PermissionDecisionEvent } from "#src/service/permission-events";
 import { PERMISSIONS_DECISION_CHANNEL } from "#src/service/permission-events";
 import { SessionRules } from "#src/session/session-rules";
 import type { PermissionCheckResult, PermissionState } from "#src/types";
-import { DECIDED_BY_HUMAN } from "./decision-fixtures";
+import { DECIDED_BY_HUMAN, NO_UNRESTRICTED_GRANT } from "./decision-fixtures";
 import {
   makeConfigStore,
   makeRealResolver,
@@ -85,6 +85,7 @@ export function makePromptOptions(
   return {
     cwd: "/test/project",
     selectedTools: [],
+    hiddenTools: [],
     toolSnippets: {},
     toolGuidelines: {},
     promptGuidelines: [],
@@ -130,6 +131,16 @@ export function makeConfigIssueReporter() {
   return { report: vi.fn<() => void>() };
 }
 
+/**
+ * A `PolicyIssueReporting` double for the session-start and agent-prep
+ * handlers, which each hand it the agent name they resolved.
+ *
+ * Unannotated return type so callers keep full `vi.fn()` access on `report`.
+ */
+export function makePolicyIssueReporter() {
+  return { report: vi.fn<(agentName: string | undefined) => void>() };
+}
+
 export function makeToolCallEvent(
   toolName: string,
   extraFields: Record<string, unknown> = {},
@@ -156,7 +167,7 @@ export function makeCheckResult(
     state: "allow",
     toolName: "read",
     source: "tool",
-    origin: "builtin",
+    origin: { layer: "default" },
     ...overrides,
   };
 }
@@ -249,7 +260,7 @@ export function makeSurfaceCheck(
       return {
         toolName: surface,
         source: "tool",
-        origin: "builtin",
+        origin: { layer: "default" },
         ...base,
       };
     });
@@ -323,8 +334,6 @@ export function makeHandler(overrides?: {
   tools?: string[];
   /** Inject `shellTools` aliases into the session config (#574). */
   shellTools?: ShellToolsConfig;
-  /** Standing yolo setting for the runner's residual-ask grant (#712). */
-  yolo?: boolean;
 }) {
   const configStore =
     overrides?.shellTools !== undefined
@@ -423,7 +432,7 @@ export function makeHandler(overrides?: {
     recorder,
     prompter,
     reporter,
-    () => overrides?.yolo ?? false,
+    NO_UNRESTRICTED_GRANT,
   );
   const handler = new PermissionGateHandler(
     session,

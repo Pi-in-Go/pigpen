@@ -8,84 +8,126 @@ on:
 permissions:
   contents: read
 
-# Cancel superseded runs: a new push/PR update stops the previous run, so
-# runner time is never spent on outdated commits.
+env:
+  CI_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+
+# A new push stops the run for the commit it replaces.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+# Nothing is compiled here. The package build, the packed-tarball check and the benchmark
+# gate run in publish.yml, when a release is made.
+#
+# Every job starts at once. The setup step works out from the changed files whether the job
+# has anything to do, and the steps after it only run if so.
 jobs:
-  validate:
-    name: validate
+  # The quick checks one after the other: workflow tests, type check, lint, audit, then the
+  # context and cache gates (the request the model sees must stay byte-identical where it
+  # should, so the prompt cache keeps hitting).
+  checks:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-      - name: Install dependencies
-        run: npm ci
+      - uses: actions/checkout@v7
+      - id: setup
+        uses: ./.github/actions/setup
       - name: Ranking updater tests
         run: python3 -B scripts/test-update-ranking.py
-      - name: Publication workflow tests
-        run: node --test scripts/test-publish-workflow.mjs
-      - name: Type check
-        run: npm run check
-      - name: Lint
-        run: npm run lint
-      - name: Full test suite
-        run: npm run test:all
-      - name: Test-manifest self-check
-        run: npm run test:selfcheck
-      - name: Package dry run
-        run: npm pack --dry-run
-      - name: Production dependency audit
-        run: npm audit --omit=dev
-      - name: Context and provider boundaries
+      - if: steps.setup.outputs.run == 'true'
+        name: Publication workflow tests
+        run: node --test scripts/test-publish-workflow.mjs scripts/test-ci.mjs
+      - if: steps.setup.outputs.run == 'true'
+        name: Type check, lint and dependency audit
         run: |
-          npm run context:gate
-          npm run context:provider-check
-          node --experimental-strip-types experiments/context/retention-check.mjs
-      - name: Check out benchmark base
-        uses: actions/checkout@v4
+          npm run check & check=$!
+          npm run lint & lint=$!
+          npm audit --omit=dev & audit=$!
+          status=0
+          for job in $check $lint $audit; do wait "$job" || status=1; done
+          exit $status
+      - if: steps.setup.outputs.run == 'true'
+        name: Live session, context, provider, cache and retention gates
+        env:
+          PI_GOAL_CI_LOG_DIR: ${{ runner.temp }}/pi-goal-validation
+        run: node scripts/ci-checks.mjs --only lifecycle-cli --only context --only provider --only cache --only retention
+      - if: failure()
+        uses: actions/upload-artifact@v7
         with:
-          ref: ${{ github.event.pull_request.base.sha || github.event.before }}
-          path: .benchmark-base
-      - name: Runtime benchmark regression gate
-        run: |
-          ln -s "$GITHUB_WORKSPACE/node_modules" .benchmark-base/node_modules
-          # Main preserves compact historical checkpoints; use the corrected fixture for both runs.
-          cp experiments/bench/b10-checkpoint-growth.mjs .benchmark-base/experiments/bench/b10-checkpoint-growth.mjs
-          npm --prefix .benchmark-base run bench:naf -- after naf
-          npm run bench:naf -- after naf
-          PI_GOAL_BENCH_REFERENCE="$GITHUB_WORKSPACE/.benchmark-base/experiments/bench/baseline-naf-after.json" npm run bench:gate:naf
+          name: checks
+          path: ${{ runner.temp }}/pi-goal-validation/
+          retention-days: 5
+          if-no-files-found: ignore
 
-  compatibility:
+  # The walkthrough in the real Pi CLI. It is slow, so it runs on pushes to main only.
+  # It has its own job so it runs while the other checks do.
+  controls:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - id: setup
+        uses: ./.github/actions/setup
+        with:
+          need: controls
+      - if: steps.setup.outputs.run == 'true'
+        name: Controls walkthrough in the Pi CLI
+        run: node experiments/controls/cli-walkthrough.mjs
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: controls
+          path: experiments/runs/goal-controls/
+          retention-days: 5
+          if-no-files-found: ignore
+
+  # The unit, integration and end-to-end suite, in four parts, so a push to main finishes in about the time of the slowest part.
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - sdk: 0.83.0
-            node: 22.15.0
-          - sdk: 0.84.1
-            node: 24
-          - sdk: 0.85.1
-            node: 24
-          - sdk: 0.86.0
-            node: 24
+        shard: ['1/4', '2/4', '3/4', '4/4']
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - id: setup
+        uses: ./.github/actions/setup
+      - if: steps.setup.outputs.run == 'true'
+        name: Tests (part ${{ matrix.shard }})
+        env:
+          PI_GOAL_CI_LOG_DIR: ${{ runner.temp }}/pi-goal-validation
+        # A pull request runs the test files its changes can reach. Every push to main runs them all.
+        run: node scripts/ci-checks.mjs --only tests --shard ${{ matrix.shard }} ${{ github.event_name == 'pull_request' && format('--affected {0}', env.CI_BASE_SHA) || '' }}
+      - if: failure()
+        uses: actions/upload-artifact@v7
         with:
-          node-version: ${{ matrix.node }}
-          cache: npm
-      - run: npm ci
-      - name: Install declared host boundary
-        run: npm install --no-save --package-lock=false @earendil-works/pi-ai@${{ matrix.sdk }} @earendil-works/pi-coding-agent@${{ matrix.sdk }} @earendil-works/pi-tui@${{ matrix.sdk }}
-      - run: npm run check
-      - name: Host and provider regressions
+          name: tests-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/pi-goal-validation/
+          retention-days: 5
+          if-no-files-found: ignore
+
+  # The one check branch protection needs. It starts with the others and watches them, so it
+  # finishes a moment after the last one instead of waiting for a new runner to start.
+  # It passes when every other job passed or had nothing to do.
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 17
+    permissions:
+      actions: read
+    steps:
+      - name: Wait for the other jobs
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          node --experimental-strip-types --import ./scripts/test-adapter-hooks.mjs --test tests/e2e/goal-prompt-cache-sdk.test.ts tests/e2e/goal-scheduler-sdk.test.ts tests/goal-rpc-dialogs.test.ts tests/goal-widget-lifetime.test.ts
-          npm run context:provider-check
+          url="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100"
+          while true; do
+            # Right after the run starts the jobs list can answer 404. Ask again.
+            jobs=$(gh api "$url" --jq '[.jobs[] | select(.name != "validate")]') || { sleep 2; continue; }
+            bad=$(jq -r '[.[] | select(.conclusion != null and .conclusion != "success" and .conclusion != "skipped") | .name] | join(", ")' <<<"$jobs")
+            if [ -n "$bad" ]; then echo "Failed: $bad"; exit 1; fi
+            open=$(jq '[.[] | select(.status != "completed")] | length' <<<"$jobs")
+            total=$(jq 'length' <<<"$jobs")
+            if [ "$total" -gt 0 ] && [ "$open" -eq 0 ]; then echo "All $total jobs passed or had nothing to do."; exit 0; fi
+            sleep 2
+          done

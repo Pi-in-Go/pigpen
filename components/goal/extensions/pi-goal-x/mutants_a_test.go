@@ -1736,7 +1736,7 @@ func TestMutantsAPrompts(t *testing.T) {
 		parts := goalPromptParts(g, &goalSettings{}, nil)
 		eq(t, strings.HasSuffix(parts.state, "\nLimits: lifetime tokens=none; runs=unlimited.\nUsage spans goal turns, not context. Latest snapshot supersedes earlier snapshots."), true, "state tail")
 		eq(t, strings.Count(parts.state, "\n") > 10, true, "state is multi-line")
-		eq(t, parts.counters, "Goal snapshot: none\nContext snapshot: unavailable\n", "counters")
+		eq(t, parts.counters, "Goal snapshot: none\n", "counters")
 	})
 
 	t.Run("an edited-objective prompt is truncated at 10000 UTF-16 units", func(t *testing.T) {

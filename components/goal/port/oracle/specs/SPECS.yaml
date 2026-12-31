@@ -16,6 +16,97 @@ commands:
   finish: /spec-finish [spec-id-or-path]
   settings: /specs-settings
 specs:
+  - id: 2026-12-18-customisable-dashboard
+    path: specs/2026-12-18-customisable-dashboard
+    title: Customisable dashboard
+    status: implementing
+    focused: false
+    last_audit: null
+    updated: 2026-12-18
+  - id: 2026-12-07-startup-speed
+    path: specs/2026-12-07-startup-speed
+    title: Faster startup
+    status: validating
+    focused: false
+    last_audit: null
+    updated: 2026-12-07
+  - id: 2026-11-28-cache-lifecycle
+    path: specs/2026-11-28-cache-lifecycle
+    title: Keep the prompt cache through the goal lifecycle
+    status: validating
+    focused: false
+    last_audit: null
+    updated: 2026-11-28
+  - id: 2026-11-26-review-improvements
+    path: specs/2026-11-26-review-improvements
+    title: Review improvements
+    status: validating
+    focused: false
+    last_audit: null
+    updated: 2026-11-26
+  - id: 2026-11-26-refresh-and-wrap-up
+    path: specs/2026-11-26-refresh-and-wrap-up
+    title: Fix /goal-refresh staleness and name finished phases
+    status: completed
+    focused: false
+    last_audit: 2026-11-26
+    updated: 2026-11-26
+  - id: 2026-10-27-post-release-bug-stabilization
+    path: specs/2026-10-27-post-release-bug-stabilization
+    title: Stabilize post-0.34.0 bugs and protect prompt-cache reuse
+    status: completed
+    focused: false
+    last_audit: 2026-10-27
+    updated: 2026-10-27
+  - id: 2026-10-24-release-0-34-0
+    path: specs/2026-10-24-release-0-34-0
+    title: Release runtime reliability fixes with Pi 1.4 as the minimum host
+    status: completed
+    focused: false
+    last_audit: 2026-10-24
+    updated: 2026-10-24
+  - id: 2026-10-24-runtime-reliability
+    path: specs/2026-10-24-runtime-reliability
+    title: Stale-run isolation, context preservation, tool inputs and Windows writes
+    status: completed
+    focused: false
+    last_audit: 2026-10-24
+    updated: 2026-10-24
+  - id: 2026-10-24-release-0-33-0
+    path: specs/2026-10-24-release-0-33-0
+    title: Release Pi integration and configurable controls as 0.33.0
+    status: completed
+    focused: false
+    last_audit: null
+    updated: 2026-10-24
+  - id: 2026-10-24-custom-goal-controls
+    path: specs/2026-10-24-custom-goal-controls
+    title: Configurable goal commands, shortcuts and pause order
+    status: completed
+    focused: false
+    last_audit: null
+    updated: 2026-10-24
+  - id: 2026-10-24-pi-1-4-compatibility
+    path: specs/2026-10-24-pi-1-4-compatibility
+    title: Current Pi development SDK and native host integration
+    status: completed
+    focused: false
+    last_audit: null
+    updated: 2026-10-24
+  - id: 2026-10-23-continuation-defaults-validation
+    path: specs/2026-10-23-continuation-defaults-validation
+    title: Standard continuation defaults and opt-in policy validation
+    status: completed
+    focused: false
+    last_audit: null
+    updated: 2026-10-24
+  - id: 2026-10-23-open-issue-resolution
+    path: specs/2026-10-23-open-issue-resolution
+    title: Resolve stale audit settlement and assess idle continuation controls
+    status: completed
+    focused: false
+    last_audit: null
+    updated: 2026-10-24
   - id: 2026-05-13-drafting-runtime-simplification
     path: specs/2026-05-13-drafting-runtime-simplification
     title: Simplify goal drafting while hardening runtime execution and audit

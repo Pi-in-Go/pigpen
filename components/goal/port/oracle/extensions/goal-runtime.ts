@@ -11,14 +11,14 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { GoalCheckpointDetailsV3, GoalRecord } from "./goal-record.ts";
 import { checkpointTriggerPrompt } from "./prompts/goal-prompts.ts";
-import { POST_STOP_ALLOWED_TOOLS } from "./goal-tool-names.ts";
+import { POST_STOP_ALLOWED_TOOLS } from "./goal-startup.ts";
 import { networkErrorBackoffPlan, type NetworkErrorBackoffPlan, type NetworkErrorRecoveryPolicy } from "./network-error-backoff.ts";
 
-export const CONTINUATION_IDLE_RETRY_MS = 50;
+const CONTINUATION_IDLE_RETRY_MS = 50;
 
 const POST_STOP_ALLOWED = new Set<string>(POST_STOP_ALLOWED_TOOLS);
 
-export interface GoalRuntimeHooks {
+interface GoalRuntimeHooks {
 	authorize?(ctx: ExtensionContext, goal: GoalRecord): Record<string, unknown> | null;
 	recover?(ctx: ExtensionContext): void;
 	dispatchFailed?(ctx: ExtensionContext): void;
@@ -91,7 +91,7 @@ export class GoalRuntime {
 		const goalId = goal.id;
 		if (!force && this.continuationPendingFor(goalId)) return;
 		this.clearContinuationTimer();
-		let delay = CONTINUATION_IDLE_RETRY_MS;
+		let delay: number;
 		try {
 			delay = ctx.isIdle() && !ctx.hasPendingMessages() ? 0 : CONTINUATION_IDLE_RETRY_MS;
 		} catch {

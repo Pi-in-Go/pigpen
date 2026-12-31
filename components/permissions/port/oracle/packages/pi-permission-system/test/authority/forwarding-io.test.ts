@@ -29,6 +29,7 @@ import {
   type ForwardedPermissionRequest,
 } from "#src/authority/permission-forwarding";
 import type { DebugReviewLogger } from "#src/logging/session-logger";
+import type { ExecutedBashCommand } from "#src/types";
 import { makePromptPayload } from "#test/helpers/prompt-details-fixtures";
 
 // ── helpers ────────────────────────────────────────────────────────────────
@@ -184,11 +185,12 @@ describe("forwarding artifact permissions", () => {
 
 // ── readForwardedPermissionRequest ─────────────────────────────────────────
 
-describe("readForwardedPermissionRequest — accessIntent field", () => {
-  let root: string;
+describe("readForwardedPermissionRequest", () => {
+  let root: string | undefined;
 
   afterEach(() => {
-    rmSync(root, { recursive: true, force: true });
+    if (root) rmSync(root, { recursive: true, force: true });
+    root = undefined;
   });
 
   function baseRequest(): ForwardedPermissionRequest {
@@ -198,297 +200,774 @@ describe("readForwardedPermissionRequest — accessIntent field", () => {
       requesterSessionId: "child-session",
       targetSessionId: "parent-session",
       requesterAgentName: "researcher",
-      surface: "read",
     };
   }
 
-  function writeAndRead(raw: unknown): ForwardedPermissionRequest | null {
+  /** Write `raw` as a request file and read it back through the reader. */
+  function writeAndRead(
+    raw: unknown,
+    logger: DebugReviewLogger | null = null,
+  ): ForwardedPermissionRequest | null {
     root = mkdtempSync(join(tmpdir(), "io-read-"));
     const filePath = join(root, "req.json");
     writeJsonFileAtomic(null, filePath, raw);
-    return readForwardedPermissionRequest(null, filePath);
+    return readForwardedPermissionRequest(logger, filePath);
   }
 
-  it("round-trips a well-formed access intent (path surface)", () => {
-    const accessIntent: ForwardedAccessIntent = {
-      surface: "path",
-      matchValues: ["/worktree/issue-42/src/foo.ts", "src/foo.ts"],
-      boundaryValue: "/worktree/issue-42/src/foo.ts",
-      requesterCwd: "/worktree/issue-42",
-      principal: { sessionId: "child-session", agentName: "researcher" },
-    };
-    const parsed = writeAndRead({ ...baseRequest(), accessIntent });
-    expect(parsed?.accessIntent).toEqual(accessIntent);
-  });
-
-  it("round-trips a non-path access intent (skill surface, null boundary)", () => {
-    const accessIntent: ForwardedAccessIntent = {
-      surface: "skill",
-      matchValues: ["deep-research"],
-      boundaryValue: null,
-      requesterCwd: "/repo",
-      principal: { sessionId: "child-session", agentName: "unknown" },
-    };
-    const parsed = writeAndRead({ ...baseRequest(), accessIntent });
-    expect(parsed?.accessIntent).toEqual(accessIntent);
-  });
-
-  it("carries only strings on matchValues (the ADR-0002 wire boundary)", () => {
-    const accessIntent: ForwardedAccessIntent = {
-      surface: "external_directory",
-      matchValues: ["/etc/hosts", "/private/etc/hosts"],
-      boundaryValue: "/private/etc/hosts",
-      requesterCwd: "/repo",
-      principal: { sessionId: "child-session", agentName: "researcher" },
-    };
-    const parsed = writeAndRead({ ...baseRequest(), accessIntent });
-    expect(
-      parsed?.accessIntent?.matchValues.every((v) => typeof v === "string"),
-    ).toBe(true);
-    expect(
-      parsed?.accessIntent?.boundaryValue === null ||
-        typeof parsed?.accessIntent?.boundaryValue === "string",
-    ).toBe(true);
-  });
-
-  it("reads a request with no access intent as undefined (version skew)", () => {
-    const parsed = writeAndRead(baseRequest());
-    expect(parsed?.accessIntent).toBeUndefined();
-    // Display/routing fields still reconstruct.
-    expect(parsed?.surface).toBe("read");
-    expect(parsed?.requesterAgentName).toBe("researcher");
-  });
-
-  it("drops a malformed access intent to undefined (non-string match value)", () => {
-    const parsed = writeAndRead({
-      ...baseRequest(),
-      accessIntent: {
+  describe("accessIntent field", () => {
+    it("round-trips a well-formed access intent (path surface)", () => {
+      const accessIntent: ForwardedAccessIntent = {
         surface: "path",
-        matchValues: ["/ok", 42],
+        matchValues: ["/worktree/issue-42/src/foo.ts", "src/foo.ts"],
+        boundaryValue: "/worktree/issue-42/src/foo.ts",
+        requesterCwd: "/worktree/issue-42",
+        principal: { sessionId: "child-session", agentName: "researcher" },
+      };
+      const parsed = writeAndRead({ ...baseRequest(), accessIntent });
+      expect(parsed?.accessIntent).toEqual(accessIntent);
+    });
+
+    it("round-trips a non-path access intent (skill surface, null boundary)", () => {
+      const accessIntent: ForwardedAccessIntent = {
+        surface: "skill",
+        matchValues: ["deep-research"],
         boundaryValue: null,
+        requesterCwd: "/repo",
+        principal: { sessionId: "child-session", agentName: "unknown" },
+      };
+      const parsed = writeAndRead({ ...baseRequest(), accessIntent });
+      expect(parsed?.accessIntent).toEqual(accessIntent);
+    });
+
+    it("carries only strings on matchValues (the ADR-0002 wire boundary)", () => {
+      const accessIntent: ForwardedAccessIntent = {
+        surface: "external_directory",
+        matchValues: ["/etc/hosts", "/private/etc/hosts"],
+        boundaryValue: "/private/etc/hosts",
         requesterCwd: "/repo",
         principal: { sessionId: "child-session", agentName: "researcher" },
-      },
+      };
+      const parsed = writeAndRead({ ...baseRequest(), accessIntent });
+      expect(
+        parsed?.accessIntent?.matchValues.every((v) => typeof v === "string"),
+      ).toBe(true);
+      expect(
+        parsed?.accessIntent?.boundaryValue === null ||
+          typeof parsed?.accessIntent?.boundaryValue === "string",
+      ).toBe(true);
     });
-    expect(parsed?.accessIntent).toBeUndefined();
-  });
 
-  it("drops a malformed access intent to undefined (missing principal)", () => {
-    const parsed = writeAndRead({
-      ...baseRequest(),
-      accessIntent: {
-        surface: "path",
-        matchValues: ["/ok"],
-        boundaryValue: null,
-        requesterCwd: "/repo",
-      },
+    it("reads a request with no access intent as undefined (version skew)", () => {
+      const parsed = writeAndRead({ ...baseRequest(), surface: "read" });
+      expect(parsed?.accessIntent).toBeUndefined();
+      // Display/routing fields still reconstruct.
+      expect(parsed?.surface).toBe("read");
+      expect(parsed?.requesterAgentName).toBe("researcher");
     });
-    expect(parsed?.accessIntent).toBeUndefined();
-  });
-});
 
-describe("readForwardedPermissionRequest — sessionApproval field", () => {
-  let root: string;
-
-  afterEach(() => {
-    rmSync(root, { recursive: true, force: true });
-  });
-
-  function baseRequest(): ForwardedPermissionRequest {
-    return {
-      id: "req-1",
-      createdAt: 1000,
-      requesterSessionId: "child-session",
-      targetSessionId: "parent-session",
-      requesterAgentName: "researcher",
-      surface: "bash",
-    };
-  }
-
-  function readSessionApproval(sessionApproval: unknown) {
-    root = mkdtempSync(join(tmpdir(), "io-approval-"));
-    const filePath = join(root, "req.json");
-    writeJsonFileAtomic(null, filePath, {
-      ...baseRequest(),
-      sessionApproval,
+    it("drops a malformed access intent to undefined (non-string match value)", () => {
+      const parsed = writeAndRead({
+        ...baseRequest(),
+        accessIntent: {
+          surface: "path",
+          matchValues: ["/ok", 42],
+          boundaryValue: null,
+          requesterCwd: "/repo",
+          principal: { sessionId: "child-session", agentName: "researcher" },
+        },
+      });
+      expect(parsed?.accessIntent).toBeUndefined();
     });
-    return readForwardedPermissionRequest(null, filePath)?.sessionApproval;
-  }
 
-  it("round-trips a single grant", () => {
-    expect(
-      readSessionApproval({ grants: [{ surface: "bash", pattern: "git *" }] }),
-    ).toEqual({ grants: [{ surface: "bash", pattern: "git *" }] });
-  });
-
-  it("round-trips several grants naming different surfaces", () => {
-    const grants = [
-      { surface: "external_directory_read", pattern: "/outside/*" },
-      { surface: "external_directory_write", pattern: "/elsewhere/*" },
-    ];
-    expect(readSessionApproval({ grants })).toEqual({ grants });
-  });
-
-  it("ignores unknown sibling keys on a grant", () => {
-    expect(
-      readSessionApproval({
-        grants: [{ surface: "bash", pattern: "git *", effect: "read" }],
-      }),
-    ).toEqual({ grants: [{ surface: "bash", pattern: "git *" }] });
-  });
-
-  it("reads a request with no session approval as undefined (version skew)", () => {
-    root = mkdtempSync(join(tmpdir(), "io-approval-"));
-    const filePath = join(root, "req.json");
-    writeJsonFileAtomic(null, filePath, baseRequest());
-    const parsed = readForwardedPermissionRequest(null, filePath);
-    expect(parsed?.sessionApproval).toBeUndefined();
-    // The rest of the request still reconstructs.
-    expect(parsed?.requesterAgentName).toBe("researcher");
-  });
-
-  it("rejects the pre-#810 shape rather than normalizing it", () => {
-    expect(
-      readSessionApproval({ surface: "bash", patterns: ["git *"] }),
-    ).toBeUndefined();
-  });
-
-  it.each([
-    ["a non-object", "bash"],
-    ["null", null],
-    ["an object with no grants", {}],
-    ["an empty grant list", { grants: [] }],
-    ["a non-array grants", { grants: "bash" }],
-    ["a null grant", { grants: [null] }],
-    ["an empty surface", { grants: [{ surface: "", pattern: "git *" }] }],
-    ["a missing pattern", { grants: [{ surface: "bash" }] }],
-    ["a missing surface", { grants: [{ pattern: "git *" }] }],
-    ["a non-string pattern", { grants: [{ surface: "bash", pattern: 42 }] }],
-    [
-      "one bad grant among good ones",
-      {
-        grants: [
-          { surface: "bash", pattern: "git *" },
-          { surface: "bash", pattern: 42 },
-        ],
-      },
-    ],
-  ])("drops a malformed session approval to undefined (%s)", (_label, raw) => {
-    expect(readSessionApproval(raw)).toBeUndefined();
-  });
-});
-
-describe("readForwardedPermissionRequest — payload field", () => {
-  let root: string;
-
-  afterEach(() => {
-    rmSync(root, { recursive: true, force: true });
-  });
-
-  function baseRequest(): ForwardedPermissionRequest {
-    return {
-      id: "req-1",
-      createdAt: 1000,
-      requesterSessionId: "child-session",
-      targetSessionId: "parent-session",
-      requesterAgentName: "researcher",
-    };
-  }
-
-  function writeAndRead(raw: unknown): ForwardedPermissionRequest | null {
-    root = mkdtempSync(join(tmpdir(), "io-payload-"));
-    const filePath = join(root, "req.json");
-    writeJsonFileAtomic(null, filePath, raw);
-    return readForwardedPermissionRequest(null, filePath);
-  }
-
-  it("round-trips the child's complete prompt payload", () => {
-    const payload = makePromptPayload({
-      kind: "bash",
-      request: {
-        requester: { agentName: "Explore", forwarded: false, sessionId: null },
+    it("round-trips the floor that raised a bash ask", () => {
+      const accessIntent: ForwardedAccessIntent = {
         surface: "bash",
-        toolName: "bash",
-        invokedToolName: null,
-        value: "git push",
-        matchedPattern: "git *",
-        commandContext: null,
-        executedUnit: null,
+        matchValues: ["sudo rm x"],
+        boundaryValue: null,
+        floor: "<indirection-bash-wrapper>",
+        requesterCwd: "/repo",
+        principal: { sessionId: "child-session", agentName: "reviewer" },
+      };
+      const parsed = writeAndRead({ ...baseRequest(), accessIntent });
+      expect(parsed?.accessIntent).toEqual(accessIntent);
+    });
+
+    it("drops an access intent whose floor is not a string, so the ask escalates", () => {
+      const parsed = writeAndRead({
+        ...baseRequest(),
+        accessIntent: {
+          surface: "bash",
+          matchValues: ["sudo rm x"],
+          boundaryValue: null,
+          floor: 42,
+          requesterCwd: "/repo",
+          principal: { sessionId: "child-session", agentName: "reviewer" },
+        },
+      });
+      expect(parsed?.accessIntent).toBeUndefined();
+    });
+
+    describe("selfProtection", () => {
+      function protectedIntent(
+        selfProtection: unknown,
+      ): Record<string, unknown> {
+        return {
+          surface: "path_write",
+          matchValues: ["/repo/.pi/agents/a.md"],
+          boundaryValue: "/repo/.pi/agents/a.md",
+          selfProtection,
+          requesterCwd: "/repo",
+          principal: { sessionId: "child-session", agentName: "reviewer" },
+        };
+      }
+
+      it("round-trips what the child's gate protected", () => {
+        const parsed = writeAndRead({
+          ...baseRequest(),
+          accessIntent: protectedIntent("policy-file"),
+        });
+        expect(parsed?.accessIntent).toStrictEqual(
+          protectedIntent("policy-file"),
+        );
+      });
+
+      it.each([
+        ["an unknown protection", "bogus"],
+        ["a boolean", true],
+      ])(
+        "drops the whole intent for %s, since absence is the permissive reading",
+        (_, selfProtection) => {
+          const parsed = writeAndRead({
+            ...baseRequest(),
+            accessIntent: protectedIntent(selfProtection),
+          });
+          expect(parsed?.accessIntent).toBeUndefined();
+        },
+      );
+    });
+
+    describe("askingUnits", () => {
+      function bashIntent(askingUnits: unknown): Record<string, unknown> {
+        return {
+          surface: "bash",
+          matchValues: ["ls"],
+          boundaryValue: null,
+          askingUnits,
+          requesterCwd: "/repo",
+          principal: { sessionId: "child-session", agentName: "reviewer" },
+        };
+      }
+
+      it("round-trips every unit the child left asking, with each one's rule, floor, spellings, and covered denies", () => {
+        const accessIntent: ForwardedAccessIntent = {
+          surface: "bash",
+          matchValues: ["ls"],
+          boundaryValue: null,
+          askingUnits: [
+            { command: "ls", matchedPattern: "*" },
+            {
+              command: "systemctl restart nginx",
+              matchedPattern: "*",
+              coveredDenies: ["systemctl restart trader"],
+            },
+            {
+              command: "sudo ~/y",
+              spellings: ["sudo /h/y"],
+              matchedPattern: "<indirection-bash-wrapper>",
+              floor: "<indirection-bash-wrapper>",
+            },
+          ],
+          requesterCwd: "/repo",
+          principal: { sessionId: "child-session", agentName: "reviewer" },
+        };
+        const parsed = writeAndRead({ ...baseRequest(), accessIntent });
+        expect(parsed?.accessIntent).toStrictEqual(accessIntent);
+      });
+
+      it("round-trips the commands a wrapper unit runs, nested as deep as the child enumerates them", () => {
+        const accessIntent: ForwardedAccessIntent = {
+          surface: "bash",
+          matchValues: ["sudo ~/y"],
+          boundaryValue: null,
+          askingUnits: [
+            {
+              command: "sudo ~/y",
+              matchedPattern: "*",
+              executedCommands: [
+                { command: "~/y", spellings: ["/h/y"] },
+                ...executedChain(4),
+              ],
+            },
+          ],
+          requesterCwd: "/repo",
+          principal: { sessionId: "child-session", agentName: "reviewer" },
+        };
+        const parsed = writeAndRead({ ...baseRequest(), accessIntent });
+        expect(parsed?.accessIntent).toStrictEqual(accessIntent);
+      });
+
+      it.each([
+        ["not an array", "ls"],
+        ["an empty list", []],
+        ["a unit whose command is not a string", [{ command: 42 }]],
+        ["a unit whose floor is not a string", [{ command: "ls", floor: 42 }]],
+        [
+          "a unit whose matched rule is not a string",
+          [{ command: "ls", matchedPattern: 42 }],
+        ],
+        ["a unit that is not an object", [null]],
+        [
+          "a unit whose spellings are not an array",
+          [{ command: "ls", spellings: "x" }],
+        ],
+        [
+          "a unit whose spellings are empty",
+          [{ command: "ls", spellings: [] }],
+        ],
+        [
+          "a unit with a spelling that is not a string",
+          [{ command: "ls", spellings: [42] }],
+        ],
+        [
+          "a unit whose covered denies are not an array",
+          [{ command: "ls", coveredDenies: "x" }],
+        ],
+        [
+          "a unit whose covered denies are empty",
+          [{ command: "ls", coveredDenies: [] }],
+        ],
+        [
+          "a unit with a covered deny that is not a string",
+          [{ command: "ls", coveredDenies: [42] }],
+        ],
+        [
+          "a unit whose executed commands are not an array",
+          [{ command: "sudo rm x", executedCommands: "rm x" }],
+        ],
+        [
+          "a unit whose executed commands are empty",
+          [{ command: "sudo rm x", executedCommands: [] }],
+        ],
+        [
+          "an executed command whose command is not a string",
+          [{ command: "sudo rm x", executedCommands: [{ command: 42 }] }],
+        ],
+        [
+          "an executed command whose spellings are empty",
+          [
+            {
+              command: "sudo rm x",
+              executedCommands: [{ command: "rm x", spellings: [] }],
+            },
+          ],
+        ],
+        [
+          "an executed command whose own executed commands are empty",
+          [
+            {
+              command: "bash -c 'sudo rm x'",
+              executedCommands: [
+                { command: "sudo rm x", executedCommands: [] },
+              ],
+            },
+          ],
+        ],
+        [
+          "executed commands nested deeper than the child enumerates",
+          [{ command: "sudo rm x", executedCommands: executedChain(5) }],
+        ],
+      ])("drops the access intent for %s, so the ask escalates", (_, units) => {
+        const parsed = writeAndRead({
+          ...baseRequest(),
+          accessIntent: bashIntent(units),
+        });
+        expect(parsed?.accessIntent).toBeUndefined();
+      });
+    });
+
+    describe("delegationLicense", () => {
+      function externalIntent(
+        license: unknown,
+      ): Record<string, unknown> & { delegationLicense?: unknown } {
+        return {
+          surface: "external_directory",
+          matchValues: ["/Sheet1/B1"],
+          boundaryValue: "/Sheet1/B1",
+          delegationLicense: license,
+          requesterCwd: "/repo",
+          principal: { sessionId: "child-session", agentName: "reviewer" },
+        };
+      }
+
+      it("round-trips the nothing-on-disk license the child's gate granted", () => {
+        const accessIntent: ForwardedAccessIntent = {
+          surface: "external_directory",
+          matchValues: ["/Sheet1/B1"],
+          boundaryValue: "/Sheet1/B1",
+          delegationLicense: "nothing-on-disk",
+          requesterCwd: "/repo",
+          principal: { sessionId: "child-session", agentName: "reviewer" },
+        };
+        const parsed = writeAndRead({ ...baseRequest(), accessIntent });
+        expect(parsed?.accessIntent).toStrictEqual(accessIntent);
+      });
+
+      it.each([
+        ["an unknown license", "anything-else"],
+        ["a boolean", true],
+      ])(
+        "drops %s but keeps the intent, since absence is the restrictive reading",
+        (_, license) => {
+          const raw = externalIntent(license);
+          const parsed = writeAndRead({ ...baseRequest(), accessIntent: raw });
+          const { delegationLicense: _dropped, ...rest } = raw;
+          expect(parsed?.accessIntent).toStrictEqual(rest);
+        },
+      );
+    });
+
+    it("drops a malformed access intent to undefined (missing principal)", () => {
+      const parsed = writeAndRead({
+        ...baseRequest(),
+        accessIntent: {
+          surface: "path",
+          matchValues: ["/ok"],
+          boundaryValue: null,
+          requesterCwd: "/repo",
+        },
+      });
+      expect(parsed?.accessIntent).toBeUndefined();
+    });
+
+    it("drops an access intent with no boundary value, which only a non-path surface sets to null", () => {
+      const parsed = writeAndRead({
+        ...baseRequest(),
+        accessIntent: {
+          surface: "path",
+          matchValues: ["/ok"],
+          requesterCwd: "/repo",
+          principal: { sessionId: "child-session", agentName: "researcher" },
+        },
+      });
+      expect(parsed?.accessIntent).toBeUndefined();
+    });
+
+    it("carries no key the reader does not know, on the intent, its principal, or a unit", () => {
+      const parsed = writeAndRead({
+        ...baseRequest(),
+        accessIntent: {
+          surface: "bash",
+          matchValues: ["ls"],
+          boundaryValue: null,
+          askingUnits: [{ command: "ls", note: "unit extra" }],
+          requesterCwd: "/repo",
+          principal: {
+            sessionId: "child-session",
+            agentName: "researcher",
+            role: "principal extra",
+          },
+          note: "intent extra",
+        },
+      });
+      expect(parsed?.accessIntent).toStrictEqual({
+        surface: "bash",
+        matchValues: ["ls"],
+        boundaryValue: null,
+        askingUnits: [{ command: "ls" }],
+        requesterCwd: "/repo",
+        principal: { sessionId: "child-session", agentName: "researcher" },
+      });
+    });
+  });
+
+  describe("sessionApproval field", () => {
+    function readSessionApproval(sessionApproval: unknown) {
+      return writeAndRead({ ...baseRequest(), sessionApproval })
+        ?.sessionApproval;
+    }
+
+    it("round-trips a single grant", () => {
+      expect(
+        readSessionApproval({
+          grants: [{ surface: "bash", pattern: "git *" }],
+        }),
+      ).toEqual({ grants: [{ surface: "bash", pattern: "git *" }] });
+    });
+
+    it("round-trips several grants naming different surfaces", () => {
+      const grants = [
+        { surface: "external_directory_read", pattern: "/outside/*" },
+        { surface: "external_directory_write", pattern: "/elsewhere/*" },
+      ];
+      expect(readSessionApproval({ grants })).toEqual({ grants });
+    });
+
+    it("ignores unknown sibling keys on a grant", () => {
+      expect(
+        readSessionApproval({
+          grants: [{ surface: "bash", pattern: "git *", effect: "read" }],
+        }),
+      ).toEqual({ grants: [{ surface: "bash", pattern: "git *" }] });
+    });
+
+    it("reads a request with no session approval as undefined (version skew)", () => {
+      const parsed = writeAndRead(baseRequest());
+      expect(parsed?.sessionApproval).toBeUndefined();
+      // The rest of the request still reconstructs.
+      expect(parsed?.requesterAgentName).toBe("researcher");
+    });
+
+    it("rejects the pre-#810 shape rather than normalizing it", () => {
+      expect(
+        readSessionApproval({ surface: "bash", patterns: ["git *"] }),
+      ).toBeUndefined();
+    });
+
+    it.each([
+      ["a non-object", "bash"],
+      ["null", null],
+      ["an object with no grants", {}],
+      ["an empty grant list", { grants: [] }],
+      ["a non-array grants", { grants: "bash" }],
+      ["a null grant", { grants: [null] }],
+      ["an empty surface", { grants: [{ surface: "", pattern: "git *" }] }],
+      ["a missing pattern", { grants: [{ surface: "bash" }] }],
+      ["a missing surface", { grants: [{ pattern: "git *" }] }],
+      ["a non-string pattern", { grants: [{ surface: "bash", pattern: 42 }] }],
+      [
+        "one bad grant among good ones",
+        {
+          grants: [
+            { surface: "bash", pattern: "git *" },
+            { surface: "bash", pattern: 42 },
+          ],
+        },
+      ],
+    ])(
+      "drops a malformed session approval to undefined (%s)",
+      (_label, raw) => {
+        expect(readSessionApproval(raw)).toBeUndefined();
       },
-      evidence: [{ label: "command", text: "git push", detail: null }],
+    );
+  });
+
+  describe("payload field", () => {
+    it("round-trips the child's complete prompt payload", () => {
+      const payload = makePromptPayload({
+        kind: "bash",
+        request: {
+          requester: {
+            agentName: "Explore",
+            forwarded: false,
+            sessionId: null,
+          },
+          surface: "bash",
+          toolName: "bash",
+          invokedToolName: null,
+          value: "git push",
+          matchedPattern: "git *",
+          commandContext: null,
+          matchedSpelling: null,
+          executedUnit: null,
+          decidingPath: {
+            path: "/outside/x",
+            effect: "unproven",
+            effectSource: "unproven",
+          },
+        },
+        evidence: [{ label: "command", text: "git push", detail: null }],
+      });
+      const parsed = writeAndRead({ ...baseRequest(), payload });
+      expect(parsed?.payload).toEqual(payload);
     });
-    const parsed = writeAndRead({ ...baseRequest(), payload });
-    expect(parsed?.payload).toEqual(payload);
-  });
 
-  it("reads a request with no payload as undefined (version skew)", () => {
-    const parsed = writeAndRead(baseRequest());
-    expect(parsed?.payload).toBeUndefined();
-    expect(parsed?.requesterAgentName).toBe("researcher");
-  });
+    it.each([
+      "declared-global",
+      "declared-global-local",
+      "declared-project",
+      "declared-project-local",
+    ] as const)(
+      "reads a deciding path whose effect a %s declaration established",
+      (effectSource) => {
+        const payload = makePromptPayload();
+        const decidingPath = { path: "/x", effect: "read", effectSource };
+        const parsed = writeAndRead({
+          ...baseRequest(),
+          payload: {
+            ...payload,
+            request: { ...payload.request, decidingPath },
+          },
+        });
+        expect(parsed?.payload?.request.decidingPath).toEqual(decidingPath);
+      },
+    );
 
-  it("drops a payload with an unrecognized kind", () => {
-    const parsed = writeAndRead({
-      ...baseRequest(),
-      payload: { ...makePromptPayload(), kind: "telepathy" },
+    it("reads request facts without a deciding path as having none (version skew)", () => {
+      const payload = makePromptPayload();
+      const { decidingPath: _absent, ...olderRequest } = payload.request;
+      const parsed = writeAndRead({
+        ...baseRequest(),
+        payload: { ...payload, request: olderRequest },
+      });
+      expect(parsed?.payload).toBeDefined();
+      expect(parsed?.payload?.request.decidingPath).toBeNull();
     });
-    expect(parsed?.payload).toBeUndefined();
-  });
 
-  it("drops a payload whose request facts are malformed", () => {
-    const payload = makePromptPayload();
-    const parsed = writeAndRead({
-      ...baseRequest(),
-      payload: { ...payload, request: { ...payload.request, value: 42 } },
+    it.each([
+      [
+        "an unknown effect source",
+        { path: "/x", effect: "read", effectSource: "guessed" },
+      ],
+      [
+        "an unknown effect",
+        { path: "/x", effect: "delete", effectSource: "core" },
+      ],
+      ["a non-string path", { path: 42, effect: "read", effectSource: "core" }],
+      ["a non-object", "/x"],
+    ])("drops a payload whose deciding path has %s", (_label, decidingPath) => {
+      const payload = makePromptPayload();
+      const parsed = writeAndRead({
+        ...baseRequest(),
+        payload: { ...payload, request: { ...payload.request, decidingPath } },
+      });
+      expect(parsed?.payload).toBeUndefined();
     });
-    expect(parsed?.payload).toBeUndefined();
-  });
 
-  it("drops a payload whose requester is malformed", () => {
-    const payload = makePromptPayload();
-    const parsed = writeAndRead({
-      ...baseRequest(),
-      payload: {
+    it("reads request facts without a matched spelling as having none (version skew)", () => {
+      const payload = makePromptPayload();
+      const { matchedSpelling: _absent, ...olderRequest } = payload.request;
+      const parsed = writeAndRead({
+        ...baseRequest(),
+        payload: { ...payload, request: olderRequest },
+      });
+      expect(parsed?.payload?.request.matchedSpelling).toBeNull();
+    });
+
+    it("round-trips a bash chain's other asking units", () => {
+      const payload = makePromptPayload();
+      const chain = {
         ...payload,
-        request: { ...payload.request, requester: { forwarded: true } },
+        request: { ...payload.request, otherAskingUnits: ["npm test"] },
+      };
+      const parsed = writeAndRead({ ...baseRequest(), payload: chain });
+      expect(parsed?.payload?.request.otherAskingUnits).toEqual(["npm test"]);
+    });
+
+    it("reads request facts without other asking units as having none (version skew)", () => {
+      const parsed = writeAndRead({
+        ...baseRequest(),
+        payload: makePromptPayload(),
+      });
+      expect(parsed?.payload).toBeDefined();
+      expect(parsed?.payload?.request).not.toHaveProperty("otherAskingUnits");
+    });
+
+    it.each([
+      ["a non-array", "npm test"],
+      ["a non-string entry", ["npm test", 42]],
+      ["a null", null],
+    ])(
+      "drops a payload whose other asking units are %s",
+      (_label, otherAskingUnits) => {
+        const payload = makePromptPayload();
+        const parsed = writeAndRead({
+          ...baseRequest(),
+          payload: {
+            ...payload,
+            request: { ...payload.request, otherAskingUnits },
+          },
+        });
+        expect(parsed?.payload).toBeUndefined();
       },
+    );
+
+    it("reads a request with no payload as undefined (version skew)", () => {
+      const parsed = writeAndRead(baseRequest());
+      expect(parsed?.payload).toBeUndefined();
+      expect(parsed?.requesterAgentName).toBe("researcher");
     });
-    expect(parsed?.payload).toBeUndefined();
+
+    it("drops a payload with an unrecognized kind", () => {
+      const parsed = writeAndRead({
+        ...baseRequest(),
+        payload: { ...makePromptPayload(), kind: "telepathy" },
+      });
+      expect(parsed?.payload).toBeUndefined();
+    });
+
+    it("drops a payload whose request facts are malformed", () => {
+      const payload = makePromptPayload();
+      const parsed = writeAndRead({
+        ...baseRequest(),
+        payload: { ...payload, request: { ...payload.request, value: 42 } },
+      });
+      expect(parsed?.payload).toBeUndefined();
+    });
+
+    it("drops a payload whose requester is malformed", () => {
+      const payload = makePromptPayload();
+      const parsed = writeAndRead({
+        ...baseRequest(),
+        payload: {
+          ...payload,
+          request: { ...payload.request, requester: { forwarded: true } },
+        },
+      });
+      expect(parsed?.payload).toBeUndefined();
+    });
+
+    it("drops a payload whose evidence entries are malformed", () => {
+      const parsed = writeAndRead({
+        ...baseRequest(),
+        payload: {
+          ...makePromptPayload(),
+          evidence: [{ label: "command", text: null, detail: null }],
+        },
+      });
+      expect(parsed?.payload).toBeUndefined();
+    });
+
+    it("drops a payload whose annotations are malformed", () => {
+      const parsed = writeAndRead({
+        ...baseRequest(),
+        payload: { ...makePromptPayload(), annotations: [{ source: "judge" }] },
+      });
+      expect(parsed?.payload).toBeUndefined();
+    });
+
+    it("accepts a legacy message-only request and reconstructs no message", () => {
+      // An older child writes `message` and no `payload`. The required-core gate
+      // no longer demands the field, so the request is served (from its display
+      // fields) rather than rejected outright — and the sentence is not salvaged.
+      const parsed = writeAndRead({
+        ...baseRequest(),
+        message: "Allow this path access?",
+        surface: "read",
+        value: "/tmp/x",
+      });
+      expect(parsed).not.toHaveProperty("message");
+      expect(parsed?.surface).toBe("read");
+      expect(parsed?.value).toBe("/tmp/x");
+      expect(parsed?.payload).toBeUndefined();
+    });
   });
 
-  it("drops a payload whose evidence entries are malformed", () => {
-    const parsed = writeAndRead({
-      ...baseRequest(),
-      payload: {
-        ...makePromptPayload(),
-        evidence: [{ label: "command", text: null, detail: null }],
+  describe("display fields", () => {
+    it("round-trips a recognized source and display strings", () => {
+      const parsed = writeAndRead({
+        ...baseRequest(),
+        source: "skill_read",
+        surface: "read",
+        value: "/tmp/x",
+      });
+      expect(parsed?.source).toBe("skill_read");
+      expect(parsed?.surface).toBe("read");
+      expect(parsed?.value).toBe("/tmp/x");
+    });
+
+    it("reads an unrecognized source as absent", () => {
+      const parsed = writeAndRead({ ...baseRequest(), source: "telepathy" });
+      expect(parsed?.source).toBeUndefined();
+      expect(parsed?.requesterAgentName).toBe("researcher");
+    });
+
+    it("keeps a null display surface and value", () => {
+      const parsed = writeAndRead({
+        ...baseRequest(),
+        surface: null,
+        value: null,
+      });
+      expect(parsed?.surface).toBeNull();
+      expect(parsed?.value).toBeNull();
+    });
+
+    it("reads a non-string display surface and value as absent", () => {
+      const parsed = writeAndRead({ ...baseRequest(), surface: 42, value: {} });
+      expect(parsed?.surface).toBeUndefined();
+      expect(parsed?.value).toBeUndefined();
+      expect(parsed?.requesterAgentName).toBe("researcher");
+    });
+  });
+
+  describe("required fields", () => {
+    // The detail gains the parse failure's own description; the message is
+    // what this asserts, so the detail is matched loosely.
+    function expectFormatWarning(logger: DebugReviewLogger): void {
+      expect(logger.review).toHaveBeenCalledWith(
+        "permission_forwarding.warning",
+        expect.objectContaining({
+          message: expect.stringContaining(
+            "Ignoring invalid forwarded permission request format in ",
+          ),
+        }),
+      );
+    }
+
+    it.each([
+      ["id", 42],
+      ["createdAt", "1000"],
+      ["requesterSessionId", null],
+      ["targetSessionId", undefined],
+      ["requesterAgentName", 7],
+    ])(
+      "rejects a request whose %s is malformed, and logs it",
+      (field, value) => {
+        const logger = makeLogger();
+        const parsed = writeAndRead(
+          { ...baseRequest(), [field]: value },
+          logger,
+        );
+        expect(parsed).toBeNull();
+        expectFormatWarning(logger);
       },
-    });
-    expect(parsed?.payload).toBeUndefined();
-  });
+    );
 
-  it("drops a payload whose annotations are malformed", () => {
-    const parsed = writeAndRead({
-      ...baseRequest(),
-      payload: { ...makePromptPayload(), annotations: [{ source: "judge" }] },
+    it.each([
+      ["JSON null", null],
+      ["a top-level array", [baseRequest()]],
+      ["a string", "req-1"],
+    ])("rejects %s, and logs it", (_label, raw) => {
+      const logger = makeLogger();
+      expect(writeAndRead(raw, logger)).toBeNull();
+      expectFormatWarning(logger);
     });
-    expect(parsed?.payload).toBeUndefined();
-  });
 
-  it("accepts a legacy message-only request and reconstructs no message", () => {
-    // An older child writes `message` and no `payload`. The required-core gate
-    // no longer demands the field, so the request is served (from its display
-    // fields) rather than rejected outright — and the sentence is not salvaged.
-    const parsed = writeAndRead({
-      ...baseRequest(),
-      message: "Allow this path access?",
-      surface: "read",
-      value: "/tmp/x",
+    it("rejects a file that is not JSON, and logs the read failure", () => {
+      root = mkdtempSync(join(tmpdir(), "io-read-"));
+      const filePath = join(root, "req.json");
+      writeFileSync(filePath, "{ not json", "utf-8");
+      const logger = makeLogger();
+
+      expect(readForwardedPermissionRequest(logger, filePath)).toBeNull();
+      expect(logger.review).toHaveBeenCalledWith(
+        "permission_forwarding.warning",
+        expect.objectContaining({
+          message: `Failed to read forwarded permission request '${filePath}'`,
+        }),
+      );
     });
-    expect(parsed).not.toHaveProperty("message");
-    expect(parsed?.surface).toBe("read");
-    expect(parsed?.value).toBe("/tmp/x");
-    expect(parsed?.payload).toBeUndefined();
+
+    it("rejects a request whose id could name a path, and says the id is why", () => {
+      const logger = makeLogger();
+      const parsed = writeAndRead(
+        { ...baseRequest(), id: "../escape-test" },
+        logger,
+      );
+      expect(parsed).toBeNull();
+      expect(logger.review).toHaveBeenCalledWith(
+        "permission_forwarding.warning",
+        expect.objectContaining({
+          error: expect.stringContaining("at id"),
+        }),
+      );
+    });
+
+    it("accepts a request carrying only the required fields", () => {
+      const logger = makeLogger();
+      const parsed = writeAndRead(baseRequest(), logger);
+      expect(parsed).toEqual(baseRequest());
+      expect(logger.review).not.toHaveBeenCalled();
+    });
   });
 });
 
@@ -533,7 +1012,7 @@ describe("readForwardedPermissionResponse — decidedBy field", () => {
         kind: "rule",
         surface: "bash",
         pattern: "*",
-        origin: "global",
+        origin: { layer: "config", scope: "global", file: "/global.json" },
       },
     } as const;
 
@@ -611,6 +1090,64 @@ describe("readForwardedPermissionResponse — sessionGrantWidth field", () => {
 
   it("leaves the width absent for an older responder", () => {
     expect(writeAndRead(baseResponse())?.sessionGrantWidth).toBeUndefined();
+  });
+});
+
+describe("readForwardedPermissionResponse — narrowedGrants field", () => {
+  let root: string;
+
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  function writeAndRead(raw: unknown) {
+    root = mkdtempSync(join(tmpdir(), "io-narrowed-grants-"));
+    const filePath = join(root, "res.json");
+    writeJsonFileAtomic(null, filePath, raw);
+    return readForwardedPermissionResponse(null, filePath);
+  }
+
+  function baseResponse() {
+    return {
+      approved: true,
+      state: "approved_for_session",
+      responderSessionId: "parent-session",
+      respondedAt: 1000,
+    };
+  }
+
+  it("round-trips the grants a narrowed answer covers", () => {
+    const narrowedGrants = [{ surface: "bash", pattern: "git commit *" }];
+    expect(
+      writeAndRead({ ...baseResponse(), narrowedGrants })?.narrowedGrants,
+    ).toStrictEqual(narrowedGrants);
+  });
+
+  it("round-trips an empty list, which grants nothing", () => {
+    expect(
+      writeAndRead({ ...baseResponse(), narrowedGrants: [] })?.narrowedGrants,
+    ).toStrictEqual([]);
+  });
+
+  it.each([
+    ["not an array", "git commit *"],
+    ["a grant that is not an object", [null]],
+    ["a grant with no surface", [{ pattern: "git commit *" }]],
+    [
+      "a grant whose pattern is not a string",
+      [{ surface: "bash", pattern: 1 }],
+    ],
+  ])("reads a malformed list (%s) as granting nothing", (_, narrowedGrants) => {
+    const parsed = writeAndRead({ ...baseResponse(), narrowedGrants });
+
+    // Dropping the list would fall back to the gate's own, wider suggestion,
+    // so a list that cannot be read grants nothing instead.
+    expect(parsed?.approved).toBe(true);
+    expect(parsed?.narrowedGrants).toStrictEqual([]);
+  });
+
+  it("leaves the field absent for a responder that narrowed nothing", () => {
+    expect(writeAndRead(baseResponse())).not.toHaveProperty("narrowedGrants");
   });
 });
 
@@ -719,3 +1256,14 @@ describe("cleanupPermissionForwardingLocationIfEmpty", () => {
     expect(existsSync(location.sessionRootDir)).toBe(true);
   });
 });
+
+/**
+ * A chain of executed commands `levels` lists deep: `sudo` running `sudo`
+ * running … `rm x`, one command per level.
+ */
+function executedChain(levels: number): ExecutedBashCommand[] {
+  const command = `${"sudo ".repeat(levels - 1)}rm x`;
+  return levels === 1
+    ? [{ command }]
+    : [{ command, executedCommands: executedChain(levels - 1) }];
+}

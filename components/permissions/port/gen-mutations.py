@@ -212,7 +212,7 @@ if bad:
 
 # refusal.go, unported.go and the handlers added for the honest refusal (PR 1)
 m('refusal-package-name', 'refusal.go', 'packageName = "@pi-in-go/pigpen-permissions"', 'packageName = "@pi-in-go/pigpen-permission"')
-m('refusal-original-spec', 'refusal.go', '@gotgenes/pi-permission-system@39.0.3', '@gotgenes/pi-permission-system@39.0.2')
+m('refusal-original-spec', 'refusal.go', '@gotgenes/pi-permission-system@58.1.3', '@gotgenes/pi-permission-system@58.1.2')
 m('refusal-says-yet', 'refusal.go', '" yet. Install the original extension, "', '" . Install the original extension, "')
 m('refusal-ask-allows', 'config.go', 'return unsupported("the approval dialog (the \'" + tool + "\' call needs approval)")', 'return Verdict{}')
 m('refusal-shelltools', 'config.go', 'case p.shellTools[name]:\n\t\treturn unsupported(', 'case p.shellTools[name] && false:\n\t\treturn unsupported(')

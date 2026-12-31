@@ -16,6 +16,8 @@ type KeySource string
 const (
 	SourceEnvironment KeySource = "environment"
 	SourceStored      KeySource = "stored"
+	// SourceLocal is a zero-key local backend that is ready.
+	SourceLocal KeySource = "local"
 )
 
 // KeyKind is the kind of a KeySituation.
@@ -29,6 +31,8 @@ const (
 	KeyUnusable    KeyKind = "unusable"
 	// KeyNotRequired is the own-model backend: it authenticates through PiG's model access, not a key of this package.
 	KeyNotRequired KeyKind = "notrequired"
+	// KeyLocal is a zero-key local backend (warden-s1) whose weights are ready.
+	KeyLocal KeyKind = "local"
 )
 
 // KeySituation is the complete answer to "which key is in effect".
@@ -98,10 +102,61 @@ func NormalizeAPIKey(value any) (string, error) {
 	return key, nil
 }
 
-// ReadStoredAPIKey returns the stored key, or "" when the file is missing, unreadable, or holds no usable
-// value. It returns a configuration error when the file is readable by other users; KeySituationFor reports
-// that case as unusable instead.
-func ReadStoredAPIKey() (string, error) {
+// CredentialID is where a stored key belongs: the registry name, or an endpoint's keyEnv. Environment
+// variables still win over the store.
+func CredentialID(backend any) (string, error) {
+	config, err := ResolveBackend(backend)
+	if err != nil {
+		return "", err
+	}
+	if config.Name != "" {
+		return config.Name, nil
+	}
+	return config.KeyEnv, nil
+}
+
+// readStoredKeys returns the stored keys by credential id. The pre-0.12 shape, a lone apiKey, reads as the
+// TypeSafe key.
+func readStoredKeys() (map[string]string, error) {
+	path := CredentialsPath()
+	keys := map[string]string{}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return keys, err
+	}
+	var parsed any
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		return keys, err
+	}
+	record, ok := parsed.(map[string]any)
+	if !ok {
+		return keys, nil
+	}
+	if rawKeys, ok := record["keys"].(map[string]any); ok {
+		for id, value := range rawKeys {
+			if s, ok := value.(string); ok && strings.TrimSpace(s) != "" {
+				keys[id] = strings.TrimSpace(s)
+			}
+		}
+	}
+	if apiKey, ok := record["apiKey"].(string); ok && strings.TrimSpace(apiKey) != "" {
+		keys[DefaultBackend] = strings.TrimSpace(apiKey)
+	}
+	return keys, nil
+}
+
+// ReadStoredAPIKey returns the stored key for one backend (the default when unnamed), or "" when the file is
+// missing, unreadable, or holds no usable value. It returns a configuration error when the file is readable by
+// other users; KeySituationFor reports that case as unusable instead.
+func ReadStoredAPIKey(backend ...any) (string, error) {
+	spec := any(DefaultBackend)
+	if len(backend) > 0 && backend[0] != nil {
+		spec = backend[0]
+	}
+	config, err := ResolveBackend(spec)
+	if err != nil {
+		return "", err
+	}
 	path := CredentialsPath()
 	info, err := os.Stat(path)
 	if err != nil {
@@ -111,25 +166,21 @@ func ReadStoredAPIKey() (string, error) {
 		// Refuse to use a key other local users can read; the user must fix permissions or log in again.
 		return "", errorf(CodeConfiguration, "Refusing to read %s: it is readable by other users. Run chmod 600 on it, or run /typesafe logout and /typesafe login.", path)
 	}
-	data, err := os.ReadFile(path)
+	keys, err := readStoredKeys()
 	if err != nil {
 		return "", nil
 	}
-	var parsed map[string]any
-	if json.Unmarshal(data, &parsed) != nil {
-		return "", nil
+	id := config.Name
+	if id == "" {
+		id = config.KeyEnv
 	}
-	if key, ok := parsed["apiKey"].(string); ok {
-		return strings.TrimSpace(key), nil
-	}
-	return "", nil
+	return keys[id], nil
 }
 
 // KeySituationFor says what the environment, the login store, and file permissions add up to right now for
 // one judgment backend (nil means the default). A valid backend never gets an error: the Unusable kind carries
-// the user-facing reason. An invalid backend returns the same configuration error as ResolveBackend. The
-// TypeSafe backend reads TYPESAFE_API_KEY, then the login store; every other backend reads only its own
-// environment variable, because the store holds a TypeSafe key.
+// the user-facing reason. An invalid backend returns the same configuration error as ResolveBackend.
+// One rule for every backend: its own environment variable, then the key stored for it, then missing.
 func KeySituationFor(backend any) (KeySituation, error) {
 	config, err := ResolveBackend(backend)
 	if err != nil {
@@ -141,11 +192,8 @@ func KeySituationFor(backend any) (KeySituation, error) {
 	if v := strings.TrimSpace(os.Getenv(config.KeyEnv)); v != "" {
 		return KeySituation{Kind: KeyEnvironment, Key: v, KeyEnv: config.KeyEnv}, nil
 	}
-	if !UsesTypeSafeKey(config.BackendConfig) {
-		return KeySituation{Kind: KeyMissing}, nil
-	}
 	path := CredentialsPath()
-	key, err := ReadStoredAPIKey()
+	key, err := ReadStoredAPIKey(backend)
 	if err != nil {
 		if ie, ok := err.(*IntegrationError); ok && ie.Code == CodeConfiguration {
 			return KeySituation{Kind: KeyUnusable, Path: path, Reason: ie.Message}, nil
@@ -174,6 +222,8 @@ func KeySourceLabel(s KeySituation) string {
 		return "unusable key"
 	case KeyNotRequired:
 		return "no key needed"
+	case KeyLocal:
+		return "local daemon (no key)"
 	}
 	return ""
 }
@@ -203,16 +253,39 @@ func ResolveAPIKey(backend any) (*ResolvedKey, error) {
 	return nil, nil
 }
 
-// StoreAPIKey validates and saves a key with owner-only permissions and returns the path.
-func StoreAPIKey(value any) (string, error) {
+// StoreAPIKey validates and saves a key for one backend (the default when unnamed) with owner-only
+// permissions, migrating a pre-0.12 store to the per-backend shape, and returns the path.
+func StoreAPIKey(value any, backend ...any) (string, error) {
+	spec := any(DefaultBackend)
+	if len(backend) > 0 && backend[0] != nil {
+		spec = backend[0]
+	}
+	config, err := ResolveBackend(spec)
+	if err != nil {
+		return "", err
+	}
+	if config.Local {
+		return "", errorf(CodeConfiguration, "%s runs locally on 127.0.0.1 and does not use an API key.", config.Label)
+	}
 	key, err := NormalizeAPIKey(value)
 	if err != nil {
 		return "", err
 	}
 	path := CredentialsPath()
-	body, _ := json.MarshalIndent(map[string]string{"apiKey": key}, "", "  ")
+	id := config.Name
+	if id == "" {
+		id = config.KeyEnv
+	}
+	// A store that cannot be read (bad JSON) is replaced rather than blocking the login.
+	keys, err := readStoredKeys()
+	if err != nil {
+		keys = map[string]string{}
+	}
+	keys[id] = key
+	body, _ := json.MarshalIndent(map[string]any{"version": 1, "keys": keys}, "", "  ")
 	if err := writeOwnerOnly(path, append(body, '\n')); err != nil {
-		return "", errorf(CodeConfiguration, "Could not write %s. Check directory permissions, or set TYPESAFE_API_KEY in the environment instead.", path)
+		keyEnv := config.KeyEnv
+		return "", errorf(CodeConfiguration, "Could not write %s. Check directory permissions, or set %s in the environment instead.", path, keyEnv)
 	}
 	return path, nil
 }
@@ -238,9 +311,44 @@ func writeOwnerOnly(path string, data []byte) error {
 	return nil
 }
 
-// ClearStoredAPIKey removes the stored key and reports whether there was one.
-func ClearStoredAPIKey() bool {
+// ClearStoredAPIKey removes one backend's stored key, or with no argument every stored key. It reports
+// whether a key was removed.
+func ClearStoredAPIKey(backend ...any) bool {
 	path := CredentialsPath()
+	if len(backend) > 0 && backend[0] != nil {
+		config, err := ResolveBackend(backend[0])
+		if err != nil {
+			return false
+		}
+		if config.Local {
+			return false
+		}
+		if _, err := os.Stat(path); err != nil {
+			return false
+		}
+		keys, err := readStoredKeys()
+		if err != nil {
+			os.Remove(path)
+			return true
+		}
+		id := config.Name
+		if id == "" {
+			id = config.KeyEnv
+		}
+		if _, present := keys[id]; !present {
+			return false
+		}
+		delete(keys, id)
+		if len(keys) == 0 {
+			os.Remove(path)
+			return true
+		}
+		body, _ := json.MarshalIndent(map[string]any{"version": 1, "keys": keys}, "", "  ")
+		if err := writeOwnerOnly(path, append(body, '\n')); err != nil {
+			return false
+		}
+		return true
+	}
 	if _, err := os.Stat(path); err != nil {
 		return false
 	}

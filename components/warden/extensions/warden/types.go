@@ -86,21 +86,18 @@ type Verdict struct {
 	Reasons  []string
 	Judgment *Judgment
 	// ApprovedByUser: a pending hold was released by the user's reply.
-	ApprovedByUser bool
-	Plan           string
-	IntentMismatch bool
-	// IntentTraceOnly: recorded in the trace, the agent is not told.
-	IntentTraceOnly                   bool
-	IntentTraceOnlyReasonIndex        int
-	OffTaskSteer                      bool
-	OffTaskTraceOnly                  bool
-	OffTaskTraceOnlyReasonIndex       int
-	ShouldProceedSteer                bool
-	ShouldProceedTraceOnly            bool
-	ShouldProceedTraceOnlyReasonIndex int
-	Extra                             map[string]any
-	Error                             string
-	ErrorCode                         string
+	ApprovedByUser              bool
+	Plan                        string
+	IntentMismatch              bool
+	OffTaskSteer                bool
+	OffTaskTraceOnly            bool
+	OffTaskTraceOnlyReasonIndex int
+	ShouldProceedSteer          bool
+	// NotAsked is the ask gate's short reason when no judge request was sent.
+	NotAsked  string
+	Extra     map[string]any
+	Error     string
+	ErrorCode string
 }
 
 // TaskMessage is one earlier message given to the judge for scope context.

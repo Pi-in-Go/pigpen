@@ -4,41 +4,65 @@ import (
 	"fmt"
 	"strings"
 
-	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 	"github.com/MichaelKinsy/pigpen/components/typesafe/libraries/typesafe"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
-// steer sends the agent one notice. A notice delivered once is already in its context, so a repeat is
-// recorded only; notices past the per-run budget are skipped too (each one asks the agent for a reply
-// sentence, and a closing run that collects six notices collects six restatements). Critical notices (stuck,
-// done) always deliver: they start the turn. followUp with triggerTurn continues a run that has ended.
-func (w *warden) steer(ctx sdk.Context, cfg Config, critical bool, content, deliverAs string, triggerTurn bool) bool {
+// The notice channel (v2.0): a guard notice writes to the trace, the status line and the recent-verdicts widget;
+// it never enters the conversation as a custom message. Text the agent must follow (a stuck or quick-repeat nudge)
+// is appended to the next run's system prompt as standing text. A hold still reaches the agent as the tool result
+// of the call it held.
+
+// notice records one notice on the trace and status line. A repeat of the same notice is held back (critical
+// notices skip that check). False means the notice was held back as a repeat.
+func (w *warden) notice(ctx sdk.Context, critical bool, content string) bool {
 	w.mu.Lock()
-	over := cfg.SteerBudget > 0 && w.steersThisRun >= cfg.SteerBudget
 	repeat := w.repeats.Seen(content)
-	if !critical && (over || repeat) {
+	if !critical && repeat {
 		w.stats.SteersSkipped++
 		w.mu.Unlock()
 		return false
 	}
 	w.stats.Steers++
-	w.steersThisRun++
-	if triggerTurn {
-		w.continuation = true
-	}
 	w.mu.Unlock()
-	opts := sdk.SendMessageOptions{DeliverAs: deliverAs}
-	if triggerTurn {
-		yes := true
-		opts.TriggerTurn = &yes
-	}
-	if err := ctx.SendMessage(steerType, content, cfg.SteerVisible, opts); err != nil {
-		w.mu.Lock()
-		w.continuation = false
-		w.mu.Unlock()
-		return false
-	}
+	w.addTrace(ctx, content)
 	return true
+}
+
+// queueStanding queues text the agent must follow for the next run's system prompt. It rides one run only.
+func (w *warden) queueStanding(text string) {
+	t := jsTrim(text)
+	if t == "" {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, s := range w.standing {
+		if s == t {
+			return
+		}
+	}
+	if len(w.standing) >= 8 {
+		w.standing = w.standing[len(w.standing)-7:]
+	}
+	w.standing = append(w.standing, t)
+}
+
+// takeStanding returns the queued standing text and clears it: one-run text, like the original's tip/appendix.
+func (w *warden) takeStanding() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.takeStandingLocked()
+}
+
+// takeStandingLocked is takeStanding for a caller that already holds w.mu.
+func (w *warden) takeStandingLocked() string {
+	if len(w.standing) == 0 {
+		return ""
+	}
+	text := strings.Join(w.standing, "\n\n")
+	w.standing = nil
+	return text
 }
 
 // ---------------------------------------------------------------------------
@@ -65,6 +89,9 @@ func traceLine(v Verdict, outcome string) string {
 		parts = append(parts, strings.Join(v.Reasons, "; "))
 	} else if v.Source == "read-only" {
 		parts = append(parts, "read-only")
+	}
+	if v.NotAsked != "" {
+		parts = append(parts, "not asked: "+v.NotAsked)
 	}
 	return strings.Join(parts, " · ")
 }

@@ -2,10 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { visibleWidth } from "@earendil-works/pi-tui";
 import { renderGoalWidgetLines, renderAuditorWidgetLines, renderAuditResultCardView, GoalWidgetComponent, applyStableHeightBound, type GoalWidgetRecord, type AuditorWidgetProgress } from "../extensions/widgets/goal-widget.ts";
 import type { GoalTask } from "../extensions/goal-record.ts";
-import { createMockTUI, createMockTheme } from "./tui-test-utils.ts";
+import { createMockTUI, createMockTheme } from "./support/tui-test-utils.ts";
+import { createGoal } from "../extensions/goal-record.ts";
+import { newGoalScheduler } from "../extensions/goal-scheduler-state.ts";
+import { deriveGoalDashboardModel } from "../extensions/widgets/goal-dashboard-model.ts";
 
 const theme = {
 	fg: (_color: string, value: string) => value,
@@ -41,10 +44,26 @@ function auditorProgress(overrides: Partial<AuditorWidgetProgress> = {}): Audito
 
 test("renderGoalWidgetLines renders the unified compact dashboard", () => {
 	const lines = renderGoalWidgetLines(goal(), theme, 100);
-	assert.match(lines[0]!, /^╭─ pi-goal-x ─ Componentize the goal widget/);
-	assert.doesNotMatch(lines[0]!, /1m05s/, "usage moved from the header into the status line");
-	assert.match(lines[1]!, /goal: sisyphus running \[1m05s 2\.5K\]/);
-	assert.match(lines.at(-1) ?? "", /^╰─ .*Ctrl\+Shift\+T: expand/);
+	assert.match(lines[0]!, /^▌ pi-goal-x · Componentize the goal widget/);
+	assert.doesNotMatch(lines[0]!, /1m05s/, "usage sits in the status row, not the title");
+	assert.match(lines.join("\n"), /\[SISYPHUS RUNNING\]  1m05s · 2\.5K/);
+	assert.match(lines.at(-1) ?? "", /^▌ .*Ctrl\+Shift\+T: expand/);
+});
+
+for (const width of [72, 110]) test(`idle pacing preserves compact height and controls at ${width} columns`, () => {
+	const current = createGoal({ objective: "Finish the report", autoContinue: true, sisyphus: false });
+	current.activePath = ".pi/goals/report.md";
+	const state = { stickyCap: undefined as number | undefined, stickyRegime: undefined as string | undefined, stickyTerminalRows: undefined as number | undefined };
+	const model = () => deriveGoalDashboardModel(current, { focused: true, otherOpenGoals: 0, idleContinuationBackoff: true });
+	const initial = renderGoalWidgetLines(current, theme, width, { model: model() });
+	const first = applyStableHeightBound(initial, 32, state, "same-goal");
+	current.scheduler = { ...newGoalScheduler("test"), phase: "ready", decision: { kind: "ready", purpose: "ready" }, idle: { runs: 2, nextAt: Date.now() + 30000 } };
+	const paced = renderGoalWidgetLines(current, theme, width, { model: model() });
+	const visible = applyStableHeightBound(paced, 32, state, "same-goal");
+	assert.equal(visible.length, first.length);
+	assert.match(visible.join("\n"), /Next automatic attempt in .*\/goal-resume/);
+	assert.match(visible.at(-1)!, /^▌ .*Ctrl\+Shift\+T/);
+	assert.ok(visible.every(line => visibleWidth(line) <= width));
 });
 
 test("renderGoalWidgetLines shows the complete state", () => {
@@ -65,9 +84,9 @@ test("renderGoalWidgetLines highlights blocked state with reason and action", ()
 		pauseReason: "Missing API token",
 		pauseSuggestedAction: "Set TOKEN and run /goal-resume",
 	}), theme, 100);
-	assert.match(lines.join("\n"), /goal: sisyphus blocked/);
-	assert.match(lines.join("\n"), /Blocker  Missing API token/);
-	assert.match(lines.join("\n"), /Action   Set TOKEN and run \/goal-resume/);
+	assert.match(lines.join("\n"), /\[SISYPHUS BLOCKED\]/);
+	assert.match(lines.join("\n"), /▌ Missing API token/);
+	assert.match(lines.join("\n"), /▌ Set TOKEN and run \/goal-resume/);
 });
 
 test("renderGoalWidgetLines shows paused reason and who paused", () => {
@@ -77,16 +96,16 @@ test("renderGoalWidgetLines shows paused reason and who paused", () => {
 		stopReason: "agent",
 		pauseReason: "waiting on the user",
 	}), theme, 100);
-	assert.match(lines.join("\n"), /goal: sisyphus paused \(agent\)/);
-	assert.match(lines.join("\n"), /Reason   waiting on the user/);
+	assert.match(lines.join("\n"), /\[SISYPHUS PAUSED \(AGENT\)\]/);
+	assert.match(lines.join("\n"), /▌ waiting on the user/);
 });
 
 test("renderGoalWidgetLines shows other open goals and unfocused multi-goal guidance", () => {
 	const focused = renderGoalWidgetLines(goal(), theme, 100, { openGoalCount: 3 });
-	assert.match(focused[1]!, /goal: sisyphus running \[1m05s 2\.5K\] \(\+2 open\)/);
+	assert.match(focused.join("\n"), /\[SISYPHUS RUNNING\]  1m05s · 2\.5K  \(\+2 open\)/);
 
 	const unfocused = renderGoalWidgetLines(null, theme, 100, { openGoalCount: 2 });
-	assert.match(unfocused[0]!, /^╭─ pi-goal-x ─ Goal focus required/);
+	assert.match(unfocused[0]!, /^▌ pi-goal-x · Goal focus required/);
 	assert.match(unfocused.join("\n"), /2 open goals are available/);
 	assert.match(unfocused.join("\n"), /\/goal-focus/);
 });
@@ -94,7 +113,7 @@ test("renderGoalWidgetLines shows other open goals and unfocused multi-goal guid
 test("renderAuditorWidgetLines shows the structured audit dashboard (§15.3)", () => {
 	const progress = auditorProgress({ auditorLabel: "anthropic/claude" });
 	const lines = renderAuditorWidgetLines(progress, theme, 100);
-	assert.match(lines[0]!, /Independent completion audit ─ anthropic\/claude/);
+	assert.match(lines[0]!, /Independent completion audit · anthropic\/claude/);
 	// Five check stages in order.
 	const text = lines.join("\n");
 	assert.ok(text.indexOf("Objective and success criteria") < text.indexOf("Verification contracts"));
@@ -153,12 +172,12 @@ test("audit progress overrides normal goal display when provided", () => {
 	const progress = auditorProgress();
 	const lines = renderGoalWidgetLines(goal(), theme, 100, { auditorProgress: progress });
 	assert.match(lines[0]!, /Independent completion audit/);
-	assert.doesNotMatch(lines[0]!, /pi-goal-x ─/);
+	assert.doesNotMatch(lines[0]!, /pi-goal-x/);
 });
 
 test("finished audit shows the result card view (§15.4)", () => {
 	const approved = renderAuditResultCardView({ verdict: "approved", report: "ok" }, theme, 100);
-	assert.match(approved[0]!, /Audit result ─ APPROVED/);
+	assert.match(approved[0]!, /Audit result · APPROVED/);
 	const approvedText = approved.join("\n");
 	assert.match(approvedText, /✓ Objective satisfied\./);
 	assert.match(approvedText, /✓ Verification requirements satisfied\./);
@@ -166,7 +185,7 @@ test("finished audit shows the result card view (§15.4)", () => {
 
 	const rejected = renderAuditResultCardView({ verdict: "disapproved", report: "- Tests were not run after the final change.\n- Task \"docs\" has no evidence." }, theme, 100);
 	const rejectedText = rejected.join("\n");
-	assert.match(rejectedText, /Audit result ─ CHANGES REQUIRED/);
+	assert.match(rejectedText, /Audit result · CHANGES REQUIRED/);
 	assert.match(rejectedText, /✗ Tests were not run after the final change\./);
 	assert.match(rejectedText, /✗ Task "docs" has no evidence\./);
 });
@@ -185,7 +204,9 @@ test("renderGoalWidgetLines shows top-level task progress (§9.1, skipped counts
 			proposedAt: testProposedAt,
 		},
 	}), theme, 100);
-	assert.match(lines.join("\n"), /Tasks · ✓2 done · 1 open/);
+	assert.match(lines.join("\n"), /2 of 3/, "skipped counts as done");
+	assert.match(lines.join("\n"), /▌ ✓ t1 +Task 1/);
+	assert.match(lines.join("\n"), /▌ ~ t3 +Task 3/);
 });
 
 test("renderGoalWidgetLines shows the current task (first pending, inferred)", () => {
@@ -201,8 +222,8 @@ test("renderGoalWidgetLines shows the current task (first pending, inferred)", (
 		},
 	}), theme, 100);
 	const body = lines.join("\n");
-	assert.match(body, /Tasks · ✓1 done · 2 open/);
-	assert.match(body, /Current  t2 · Task 2/);
+	assert.match(body, /1 of 3/);
+	assert.match(body, /▌ ▸ t2 +Task 2/, "the first pending task is marked as current");
 });
 
 test("renderGoalWidgetLines shows 'All tasks complete' when all done (§9.4)", () => {
@@ -216,8 +237,8 @@ test("renderGoalWidgetLines shows 'All tasks complete' when all done (§9.4)", (
 			proposedAt: testProposedAt,
 		},
 	}), theme, 100);
-	assert.match(lines.join("\n"), /Tasks · ✓2 done · 0 open/);
-	assert.match(lines.join("\n"), /Current  All tasks complete/);
+	assert.match(lines.join("\n"), /2 of 2/);
+	assert.match(lines.join("\n"), /All tasks complete/);
 });
 
 test("renderGoalWidgetLines omits task rows when no taskList", () => {
@@ -244,7 +265,8 @@ test("renderGoalWidgetLines shows subtask progress for the current parent task (
 			proposedAt: testProposedAt,
 		},
 	}), theme, 100);
-	assert.match(lines.join("\n"), /· Sub 2\/2 \[.*\]/, "subtask bar sits beside the task bar in the header");
+	assert.match(lines.join("\n"), /0 of 1/, "task count shows in the footer");
+	assert.match(lines.join("\n"), /▸ t1 +Parent ▸ 2\/2/, "the parent row carries its subtask count");
 });
 
 test("renderGoalWidgetLines infers a pending subtask as current at any depth", () => {
@@ -261,7 +283,7 @@ test("renderGoalWidgetLines infers a pending subtask as current at any depth", (
 		},
 	}), theme, 100);
 	const body = lines.join("\n");
-	assert.match(body, /Current  t1a · Child/);
+	assert.match(body, /▌ ▸ t1a +Child/, "a subtask that is not in the list gets its own row");
 });
 
 test("renderGoalWidgetLines shows all complete when subtasks are done", () => {
@@ -278,7 +300,7 @@ test("renderGoalWidgetLines shows all complete when subtasks are done", () => {
 		},
 	}), theme, 100);
 	const body = lines.join("\n");
-	assert.match(body, /Current  All tasks complete/);
+	assert.match(body, /All tasks complete/);
 });
 
 test("renderGoalWidgetLines suppresses task info when disableTasks is true with subtasks (§9.5)", () => {
@@ -312,8 +334,8 @@ test("GoalWidgetComponent renders through mock TUI path", () => {
 
 	const lines = component.render(100);
 	assert.ok(lines.length > 0, "Component renders lines");
-	assert.match(lines[0]!, /^╭─ pi-goal-x ─ Componentize the goal widget/);
-	assert.match(lines[1]!, /goal: sisyphus running \[1m05s 2\.5K\]/);
+	assert.match(lines[0]!, /^▌ pi-goal-x · Componentize the goal widget/);
+	assert.match(lines.join("\n"), /\[SISYPHUS RUNNING\]  1m05s · 2\.5K/);
 });
 
 test("GoalWidgetComponent shows open goal count when > 1", () => {
@@ -328,7 +350,7 @@ test("GoalWidgetComponent shows open goal count when > 1", () => {
 
 	const lines = component.render(100);
 	const text = lines.join("\n");
-	assert.match(text, /goal: sisyphus running \[1m05s 2\.5K\] \(\+2 open\)/);
+	assert.match(text, /\[SISYPHUS RUNNING\]  1m05s · 2\.5K  \(\+2 open\)/);
 });
 
 test("GoalWidgetComponent update triggers requestRender", () => {
@@ -499,7 +521,7 @@ test("GoalWidgetComponent unfocused with 38 open goals at width 109", () => {
 
 // ── §19.5 dashboard interaction tests ────────────────────────────────────────
 
-import { syncTerminalInputPause } from "../extensions/goal-widget.ts";
+import { syncTerminalInputPause, type TerminalInputCore } from "../extensions/goal-terminal-input.ts";
 
 const CTRL_SHIFT_T = "\u001b[27;6;84~";
 const CTRL_SHIFT_A = "\u001b[27;6;65~";
@@ -521,22 +543,23 @@ function keybindingHarness(initialExpanded = false) {
 		},
 	} as never;
 	const core = {
-		goalModalDepth: 0,
-		auditProgress: null,
-		state: { goal: null },
-		pauseActiveGoal: () => { consumed.push("pause"); },
-		abortAudit: () => { consumed.push("abort-audit"); },
-		isDashboardExpanded: () => expanded,
-		toggleDashboardExpanded: () => { expanded = !expanded; consumed.push("toggle"); },
-		toggleGoalAuditor: () => { consumed.push("toggle-auditor"); },
-		goalWidgetComponentRef: { current: { invalidate: () => { consumed.push("invalidate"); } } },
+		state: { goal: null, goalModalDepth: 0, focusRevision: 0 },
+		interruption: { pause: () => { consumed.push("pause"); } },
+		view: {
+			auditProgress: null,
+			abortAudit: () => { consumed.push("abort-audit"); },
+			isDashboardExpanded: () => expanded,
+			toggleDashboardExpanded: () => { expanded = !expanded; consumed.push("toggle"); },
+			widgetRef: { current: { invalidate: () => { consumed.push("invalidate"); } } },
+		},
+		lifecycle: { toggleAuditor: () => { consumed.push("toggle-auditor"); } },
 		terminalInputUnsubscribe: null,
-	} as never;
-	syncTerminalInputPause(core as never, ctx as never);
+	} as unknown as TerminalInputCore;
+	syncTerminalInputPause(core, ctx as never);
 	return {
 		core,
 		fire: (data: string) => inputCb?.(data),
-		resync: () => syncTerminalInputPause(core as never, ctx as never),
+		resync: () => syncTerminalInputPause(core, ctx as never),
 		listenerCount: () => subscriptions.size,
 		expanded: () => expanded,
 		consumed,
@@ -617,7 +640,7 @@ test("ctrl+shift+a toggles the focused goal's auditor and refreshes the widget",
 
 test("ctrl+shift+a is inert while a goal modal is open", () => {
 	const h = keybindingHarness();
-	(h.core as unknown as { goalModalDepth: number }).goalModalDepth = 1;
+	h.core.state.goalModalDepth = 1;
 	(h.core as unknown as { state: { goal: unknown } }).state.goal = { status: "active", autoContinue: true };
 	h.fire(CTRL_SHIFT_A);
 	assert.deepEqual(h.consumed, [], "modal depth guard swallows the chord");
@@ -639,7 +662,7 @@ test("expanded mode renders the full dashboard without mutating editor state", (
 	expanded.current = true;
 	const expandedLines = component.render(100);
 	const text = expandedLines.join("\n");
-	assert.match(text, /├─ Tasks /);
+	assert.match(text, /▌ Tasks/);
 	assert.match(text, /Esc\/Ctrl\+Shift\+T: collapse/);
 	// Rendering is pure: re-rendering returns identical lines.
 	assert.deepEqual(component.render(100), expandedLines);
@@ -679,10 +702,10 @@ test("audit mode temporarily replaces the normal view and returns after", () => 
 	});
 	const during = component.render(100).join("\n");
 	assert.match(during, /Independent completion audit/);
-	assert.doesNotMatch(during, /pi-goal-x ─/);
+	assert.doesNotMatch(during, /pi-goal-x/);
 	audit = null;
 	const after = component.render(100).join("\n");
-	assert.match(after, /pi-goal-x ─/);
+	assert.match(after, /pi-goal-x ·/);
 	assert.doesNotMatch(after, /audit complete|auditing/);
 });
 
@@ -757,17 +780,18 @@ function scrollHarness(initialExpanded = false, g: GoalWidgetRecord = manyTasksG
 		},
 	} as never;
 	const core = {
-		goalModalDepth: 0,
-		auditProgress: null,
-		state: { goal: null },
-		pauseActiveGoal: () => { consumed.push("pause"); },
-		abortAudit: () => { consumed.push("abort-audit"); },
-		isDashboardExpanded: () => expanded,
-		toggleDashboardExpanded: () => { expanded = !expanded; consumed.push("toggle"); },
-		goalWidgetComponentRef: { current: component },
+		state: { goal: null, goalModalDepth: 0, focusRevision: 0 },
+		interruption: { pause: () => { consumed.push("pause"); } },
+		view: {
+			auditProgress: null,
+			abortAudit: () => { consumed.push("abort-audit"); },
+			isDashboardExpanded: () => expanded,
+			toggleDashboardExpanded: () => { expanded = !expanded; consumed.push("toggle"); },
+			widgetRef: { current: component },
+		},
 		terminalInputUnsubscribe: null,
-	} as never;
-	syncTerminalInputPause(core as never, ctx as never);
+	} as unknown as TerminalInputCore;
+	syncTerminalInputPause(core, ctx as never);
 	return {
 		fire: (data: string) => {
 			const result = inputCb?.(data);
@@ -788,7 +812,8 @@ test("compact default viewport is anchored to the most recently completed tasks"
 	assert.match(text, /↑ 15 more tasks/, "earliest tasks are hidden above the anchored window");
 	assert.match(text, /Task number 20/, "the latest completion is the last visible row");
 	assert.match(text, /Task number 16/, "the window is a middle slice around the anchor");
-	assert.doesNotMatch(text, /[✓▸·~] t1\s/, "the earliest task row is not shown");
+	assert.equal(lines.filter((line) => /\bt1\s/.test(line)).length, 1, "the earliest task appears once, as the running task above the list");
+	assert.match(lines[4]!, /▌ ▸ t1 +Task number 1/, "the running task sits above the list when the window has moved on");
 	assert.match(text, /… \+10 more tasks/, "pending tasks after the anchor stay reachable below");
 });
 
@@ -995,7 +1020,7 @@ test("renderGoalWidgetLines accepts an optional terminalRows bound (pure path)",
 	const bounded = renderGoalWidgetLines(withGoal, theme, 100, { openGoalCount: 1, terminalRows: rows });
 	const cap = Math.max(1, rows - WIDGET_HEIGHT_RESERVE);
 	assert.ok(bounded.length <= cap, `bounded to ${cap}, got ${bounded.length}`);
-	assert.match(bounded[0]!, /^╭─ pi-goal-x/, "header survives the slice");
+	assert.match(bounded[0]!, /^▌ pi-goal-x/, "header survives the slice");
 });
 
 test("GoalWidgetComponent with terminalRows caps the compact dashboard at equal terminal height", () => {
@@ -1010,8 +1035,8 @@ test("GoalWidgetComponent with terminalRows caps the compact dashboard at equal 
 	const lines = component.render(100);
 	const cap = Math.max(1, 13 - WIDGET_HEIGHT_RESERVE);
 	assert.ok(lines.length <= cap, `rendered ${lines.length} lines, cap ${cap}`);
-	assert.match(lines[0]!, /^╭─ pi-goal-x/, "header preserved");
-	assert.match(lines[1]!, /goal: sisyphus running/, "status line preserved");
+	assert.match(lines[0]!, /^▌ pi-goal-x/, "header preserved");
+	assert.match(lines.join("\n"), /SISYPHUS RUNNING/, "status row preserved");
 });
 
 test("GoalWidgetComponent caps the expanded dashboard at equal terminal height", () => {
@@ -1027,7 +1052,7 @@ test("GoalWidgetComponent caps the expanded dashboard at equal terminal height",
 	const lines = component.render(100);
 	const cap = Math.max(1, 24 - WIDGET_HEIGHT_RESERVE);
 	assert.ok(lines.length <= cap, `rendered ${lines.length} lines, cap ${cap}`);
-	assert.match(lines[0]!, /^╭─ pi-goal-x/, "header preserved");
+	assert.match(lines[0]!, /^▌ pi-goal-x/, "header preserved");
 });
 
 test("GoalWidgetComponent leaves the expanded dashboard unchanged when it fits", () => {
@@ -1069,7 +1094,7 @@ test("GoalWidgetComponent bounds the audit dashboard, result card, debug panel, 
 		extra: { getAuditorProgress: () => auditorProgress() },
 	}).render(100);
 	assert.ok(audit.length <= Math.max(1, 8 - WIDGET_HEIGHT_RESERVE), `audit rendered ${audit.length}`);
-	assert.match(audit[0]!, /^╭─ Independent completion audit/, "audit header preserved");
+	assert.match(audit[0]!, /^▌ Independent completion audit/, "audit header preserved");
 
 	// Audit result card on a 6-row terminal.
 	const card = mk({
@@ -1077,12 +1102,7 @@ test("GoalWidgetComponent bounds the audit dashboard, result card, debug panel, 
 		extra: { getAuditResult: () => ({ verdict: "approved" as const, report: "Everything checks out." }) },
 	}).render(100);
 	assert.ok(card.length <= Math.max(1, 6 - WIDGET_HEIGHT_RESERVE), `card rendered ${card.length}`);
-	assert.match(card[0]!, /^╭─ Audit result/, "card header preserved");
-
-	// Debug panel at its natural height (36) on a 36-row terminal.
-	const debug = mk({ rows: 36, extra: { getDebugMode: () => true } }).render(100);
-	assert.ok(debug.length <= Math.max(1, 36 - WIDGET_HEIGHT_RESERVE), `debug rendered ${debug.length}`);
-	assert.match(debug[0]!, /^╭─ pi-goal-x/, "dashboard header preserved");
+	assert.match(card[0]!, /^▌ Audit result/, "card header preserved");
 
 	// Unfocused panel on a 4-row terminal.
 	const unfocused = new GoalWidgetComponent({

@@ -21,6 +21,12 @@ const DefaultUSDPerMTok = 0.042
 const (
 	keepDays     = 31
 	usageVersion = 1
+	// LockWait is the longest an update waits for the ledger lock. A request that cannot get it keeps its
+	// delta and adds it with the next update.
+	LockWait = 200 * time.Millisecond
+	// LockStale is the age after which a lock file belongs to a process that died while holding it.
+	LockStale   = 5 * time.Second
+	lockRetryMS = 2 * time.Millisecond
 )
 
 // UsageTotals are counters for one window (a session, or one local day).
@@ -37,6 +43,13 @@ type UsageReport struct {
 	UsageTotals
 	Day          string
 	EstimatedUSD float64
+}
+
+// DayRecord is one stored day: totals plus the cost recorded request by request, and the input tokens it covers.
+type DayRecord struct {
+	UsageTotals
+	CostUSD           *float64 `json:"costUsd,omitempty"`
+	CostedInputTokens *int     `json:"costedInputTokens,omitempty"`
 }
 
 // SpendCaps are client-side spend caps. A zero field is unlimited. A cap that is reached raises a budget
@@ -140,14 +153,17 @@ type LedgerOptions struct {
 	// Path defaults to UsagePath(); tests point it at a temporary file.
 	Path string
 	// Now is the clock for the local day and for rollover; injectable for tests.
-	Now        func() time.Time
-	UsdPerMTok float64
+	Now func() time.Time
+	// UsdPerMTok is the rate for input tokens that have no recorded cost: requests recorded without one, and
+	// days from an older ledger file. Nil defaults to DefaultUSDPerMTok; 0 means free.
+	UsdPerMTok *float64
 }
 
 // UsageLedger is one day of persisted request, token, and cost totals, plus the caps that stop the next
-// request. The in-memory copy is authoritative for this process; the file is the cross-process,
-// across-restart record. Reads are defensive, writes are atomic and best-effort, and a day rolls over on the
-// local date, so a long eval cannot accumulate forever unnoticed. It is safe for concurrent use.
+// request. The file is the record for every process: each update adds its delta to the file's current content
+// under a lock, and Today, Blocked, and Describe read the file, so a cap counts every process that writes it.
+// A delta that cannot be written in time stays in this process and is added with its next update. Reads are
+// defensive, writes are atomic and best-effort, and a day rolls over on the local date.
 type UsageLedger interface {
 	Path() string
 	UsdPerMTok() float64
@@ -155,12 +171,15 @@ type UsageLedger interface {
 	Today() UsageReport
 	// RecordStart counts the attempt before it is submitted; a request that never returns still counts.
 	RecordStart()
-	RecordSuccess(inputTokens, outputTokens int)
+	// RecordSuccess records the request's tokens and, when usd is passed, its cost at its own price.
+	RecordSuccess(inputTokens, outputTokens int, usd ...float64)
 	RecordFailure()
 	// Blocked returns the reached day cap that blocks the next request, or nil. The caller owns the caps.
 	Blocked(caps SpendCaps) *BlockedCap
 	// Describe is one line for status output: today's requests, tokens, and cost, with the caps that apply.
 	Describe(caps SpendCaps) string
+	// Flush adds to the file any delta this process still holds.
+	Flush()
 }
 
 type fileLedger struct {
@@ -168,26 +187,23 @@ type fileLedger struct {
 	path       string
 	now        func() time.Time
 	usdPerMTok float64
-	day        string
-	days       map[string]UsageTotals
-	totals     UsageTotals
+	pending    map[string]DayRecord
 }
 
 // OpenUsageLedger opens (or starts) the ledger file.
 func OpenUsageLedger(opts LedgerOptions) UsageLedger {
-	l := &fileLedger{path: opts.Path, now: opts.Now, usdPerMTok: opts.UsdPerMTok}
+	l := &fileLedger{path: opts.Path, now: opts.Now, pending: map[string]DayRecord{}}
 	if l.path == "" {
 		l.path = UsagePath()
 	}
 	if l.now == nil {
 		l.now = time.Now
 	}
-	if l.usdPerMTok <= 0 {
+	if opts.UsdPerMTok != nil && !math.IsNaN(*opts.UsdPerMTok) && !math.IsInf(*opts.UsdPerMTok, 0) && *opts.UsdPerMTok >= 0 {
+		l.usdPerMTok = *opts.UsdPerMTok
+	} else {
 		l.usdPerMTok = DefaultUSDPerMTok
 	}
-	l.day = LocalDay(l.now())
-	l.days = keepRecent(readDays(l.path), l.day)
-	l.totals = l.days[l.day]
 	return l
 }
 
@@ -199,8 +215,7 @@ func count(v any) int {
 	return int(f)
 }
 
-func totalsOf(v any) UsageTotals {
-	raw, _ := v.(map[string]any)
+func totalsOfMap(raw map[string]any) UsageTotals {
 	return UsageTotals{
 		RequestsStarted:   count(raw["requestsStarted"]),
 		RequestsSucceeded: count(raw["requestsSucceeded"]),
@@ -210,30 +225,49 @@ func totalsOf(v any) UsageTotals {
 	}
 }
 
-// readDays is defensive: a missing, unreadable, or corrupt ledger restarts today's count; it never blocks a request.
-func readDays(path string) map[string]UsageTotals {
-	out := map[string]UsageTotals{}
+func dayOf(value any) DayRecord {
+	raw, _ := value.(map[string]any)
+	record := DayRecord{UsageTotals: totalsOfMap(raw)}
+	cost, costOK := raw["costUsd"].(float64)
+	costed, costedOK := raw["costedInputTokens"].(float64)
+	if costOK && !math.IsNaN(cost) && !math.IsInf(cost, 0) && cost >= 0 &&
+		costedOK && costed >= 0 && costed == math.Floor(costed) && costed <= 1<<53-1 {
+		c := cost
+		ci := int(costed)
+		record.CostUSD = &c
+		record.CostedInputTokens = &ci
+	}
+	return record
+}
+
+// readDays is defensive: a missing or corrupt file is empty; ok is false when the file exists but cannot be
+// read, so the caller never replaces a ledger it could not see.
+func readDays(path string) (map[string]DayRecord, bool) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return out
+		if os.IsNotExist(err) {
+			return map[string]DayRecord{}, true
+		}
+		return nil, false
 	}
+	out := map[string]DayRecord{}
 	var parsed map[string]any
 	if json.Unmarshal(data, &parsed) != nil {
-		return out
+		return out, true
 	}
 	days, ok := parsed["days"].(map[string]any)
 	if !ok {
-		return out
+		return out, true
 	}
 	for day, totals := range days {
 		if dayPattern.MatchString(day) {
-			out[day] = totalsOf(totals)
+			out[day] = dayOf(totals)
 		}
 	}
-	return out
+	return out, true
 }
 
-func keepRecent(days map[string]UsageTotals, today string) map[string]UsageTotals {
+func keepRecent(days map[string]DayRecord, today string) map[string]DayRecord {
 	names := make([]string, 0, len(days))
 	for n := range days {
 		names = append(names, n)
@@ -242,101 +276,232 @@ func keepRecent(days map[string]UsageTotals, today string) map[string]UsageTotal
 	if len(names) > keepDays {
 		names = names[len(names)-keepDays:]
 	}
-	out := map[string]UsageTotals{}
+	out := map[string]DayRecord{}
 	for _, n := range names {
 		out[n] = days[n]
 	}
-	if _, ok := days[today]; ok {
-		out[today] = days[today]
+	if _, ok := days[today]; !ok {
+		out[today] = DayRecord{}
 	} else {
-		out[today] = UsageTotals{}
+		out[today] = days[today]
+	}
+	return out
+}
+
+// addDay returns base plus delta. Cost fields appear once either side has them, so a day from an older file
+// stays as it was until a cost is recorded.
+func addDay(base, delta DayRecord) DayRecord {
+	out := DayRecord{UsageTotals: UsageTotals{
+		RequestsStarted:   base.RequestsStarted + delta.RequestsStarted,
+		RequestsSucceeded: base.RequestsSucceeded + delta.RequestsSucceeded,
+		RequestsFailed:    base.RequestsFailed + delta.RequestsFailed,
+		InputTokens:       base.InputTokens + delta.InputTokens,
+		OutputTokens:      base.OutputTokens + delta.OutputTokens,
+	}}
+	if base.CostUSD != nil || delta.CostUSD != nil {
+		var baseCost, deltaCost float64
+		if base.CostUSD != nil {
+			baseCost = *base.CostUSD
+		}
+		if delta.CostUSD != nil {
+			deltaCost = *delta.CostUSD
+		}
+		cost := math.Round((baseCost+deltaCost)*1e12) / 1e12
+		var baseCosted, deltaCosted int
+		if base.CostedInputTokens != nil {
+			baseCosted = *base.CostedInputTokens
+		}
+		if delta.CostedInputTokens != nil {
+			deltaCosted = *delta.CostedInputTokens
+		}
+		costed := baseCosted + deltaCosted
+		out.CostUSD = &cost
+		out.CostedInputTokens = &costed
 	}
 	return out
 }
 
 // writeDays is owner-only, atomic, and best-effort: a ledger this process cannot write never fails a request.
-func writeDays(path string, days map[string]UsageTotals) {
+func writeDays(path string, days map[string]DayRecord) bool {
 	body, err := json.MarshalIndent(map[string]any{"version": usageVersion, "days": days}, "", "  ")
 	if err != nil {
-		return
+		return false
 	}
-	_ = writeOwnerOnly(path, append(body, '\n'))
+	return writeOwnerOnly(path, append(body, '\n')) == nil
+}
+
+type lockProbe struct {
+	acquired    bool
+	release     func()
+	stale       bool
+	unavailable bool
+}
+
+func probeLock(lock string, now time.Time) lockProbe {
+	f, err := os.OpenFile(lock, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err == nil {
+		_ = f.Close()
+		return lockProbe{acquired: true, release: func() { _ = os.Remove(lock) }}
+	}
+	if !os.IsExist(err) {
+		return lockProbe{unavailable: true}
+	}
+	info, statErr := os.Stat(lock)
+	if statErr != nil {
+		if os.IsNotExist(statErr) {
+			return lockProbe{stale: true}
+		}
+		return lockProbe{unavailable: true}
+	}
+	if now.Sub(info.ModTime()) > LockStale {
+		if rmErr := os.Remove(lock); rmErr != nil && !os.IsNotExist(rmErr) {
+			return lockProbe{unavailable: true}
+		}
+		return lockProbe{stale: true}
+	}
+	return lockProbe{}
+}
+
+func takeLock(lock string) (func(), bool) {
+	deadline := time.Now().Add(LockWait)
+	if err := os.MkdirAll(filepath.Dir(lock), 0o700); err != nil {
+		return nil, false
+	}
+	for {
+		p := probeLock(lock, time.Now())
+		switch {
+		case p.acquired:
+			return p.release, true
+		case p.unavailable:
+			return nil, false
+		case p.stale:
+			if !time.Now().Before(deadline) {
+				return nil, false
+			}
+			continue
+		default:
+			if !time.Now().Before(deadline) {
+				return nil, false
+			}
+			time.Sleep(lockRetryMS)
+		}
+	}
 }
 
 func (l *fileLedger) Path() string        { return l.path }
 func (l *fileLedger) UsdPerMTok() float64 { return l.usdPerMTok }
 
-func (l *fileLedger) report(t UsageTotals, day string) UsageReport {
-	return UsageReport{UsageTotals: t, Day: day, EstimatedUSD: EstimateUSD(t.InputTokens, l.usdPerMTok)}
-}
-
-func (l *fileLedger) save() {
-	l.days = keepRecent(mergeDay(l.days, l.day, l.totals), l.day)
-	writeDays(l.path, l.days)
-}
-
-func mergeDay(days map[string]UsageTotals, day string, totals UsageTotals) map[string]UsageTotals {
-	out := make(map[string]UsageTotals, len(days)+1)
-	for k, v := range days {
-		out[k] = v
+// costOf is recorded costs plus an estimate for the input tokens that have none.
+func (l *fileLedger) costOf(day DayRecord) float64 {
+	var recorded float64
+	if day.CostUSD != nil {
+		recorded = *day.CostUSD
 	}
-	out[day] = totals
-	return out
+	var costed int
+	if day.CostedInputTokens != nil {
+		costed = *day.CostedInputTokens
+	}
+	uncosted := max(0, day.InputTokens-costed)
+	return math.Round((recorded+EstimateUSD(uncosted, l.usdPerMTok))*1e6) / 1e6
 }
 
-func (l *fileLedger) roll() {
-	current := LocalDay(l.now())
-	if current == l.day {
+func (l *fileLedger) report(day DayRecord, name string) UsageReport {
+	return UsageReport{UsageTotals: day.UsageTotals, Day: name, EstimatedUSD: l.costOf(day)}
+}
+
+// current reads the file's current content for today plus whatever this process still holds.
+func (l *fileLedger) current() (string, DayRecord) {
+	day := LocalDay(l.now())
+	stored, ok := readDays(l.path)
+	var base DayRecord
+	if ok {
+		base = stored[day]
+	}
+	if pending, has := l.pending[day]; has {
+		return day, addDay(base, pending)
+	}
+	return day, base
+}
+
+func (l *fileLedger) flushLocked() {
+	if len(l.pending) == 0 {
 		return
 	}
-	l.day = current
-	l.totals = l.days[l.day]
-	l.days = keepRecent(l.days, l.day)
+	release, ok := takeLock(l.path + ".lock")
+	if !ok {
+		return
+	}
+	defer release()
+	stored, readable := readDays(l.path)
+	if !readable {
+		return
+	}
+	for day, delta := range l.pending {
+		stored[day] = addDay(stored[day], delta)
+	}
+	if writeDays(l.path, keepRecent(stored, LocalDay(l.now()))) {
+		l.pending = map[string]DayRecord{}
+	}
 }
 
-func (l *fileLedger) add(d UsageTotals) {
+func (l *fileLedger) add(delta DayRecord) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.roll()
-	l.totals = UsageTotals{
-		RequestsStarted:   l.totals.RequestsStarted + d.RequestsStarted,
-		RequestsSucceeded: l.totals.RequestsSucceeded + d.RequestsSucceeded,
-		RequestsFailed:    l.totals.RequestsFailed + d.RequestsFailed,
-		InputTokens:       l.totals.InputTokens + d.InputTokens,
-		OutputTokens:      l.totals.OutputTokens + d.OutputTokens,
-	}
-	l.save()
+	day := LocalDay(l.now())
+	l.pending[day] = addDay(l.pending[day], delta)
+	l.flushLocked()
+}
+
+func (l *fileLedger) Flush() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.flushLocked()
 }
 
 func (l *fileLedger) Today() UsageReport {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.roll()
-	return l.report(l.totals, l.day)
+	day, totals := l.current()
+	return l.report(totals, day)
 }
 
-func (l *fileLedger) RecordStart() { l.add(UsageTotals{RequestsStarted: 1}) }
-func (l *fileLedger) RecordSuccess(in, out int) {
-	l.add(UsageTotals{RequestsSucceeded: 1, InputTokens: max(in, 0), OutputTokens: max(out, 0)})
+func (l *fileLedger) RecordStart() {
+	l.add(DayRecord{UsageTotals: UsageTotals{RequestsStarted: 1}})
 }
-func (l *fileLedger) RecordFailure() { l.add(UsageTotals{RequestsFailed: 1}) }
+
+func (l *fileLedger) RecordSuccess(in, out int, usd ...float64) {
+	input := max(in, 0)
+	output := max(out, 0)
+	delta := DayRecord{UsageTotals: UsageTotals{RequestsSucceeded: 1, InputTokens: input, OutputTokens: output}}
+	if len(usd) > 0 && !math.IsNaN(usd[0]) && !math.IsInf(usd[0], 0) && usd[0] >= 0 {
+		cost := usd[0]
+		costed := input
+		delta.CostUSD = &cost
+		delta.CostedInputTokens = &costed
+	}
+	l.add(delta)
+}
+
+func (l *fileLedger) RecordFailure() {
+	l.add(DayRecord{UsageTotals: UsageTotals{RequestsFailed: 1}})
+}
 
 func (l *fileLedger) Blocked(caps SpendCaps) *BlockedCap {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.roll()
+	day, totals := l.current()
 	checks := []struct {
 		cap   BlockedCapName
 		limit float64
 		used  float64
 	}{
-		{CapRequestsPerDay, float64(caps.MaxRequestsPerDay), float64(l.totals.RequestsStarted)},
-		{CapInputTokensPerDay, float64(caps.MaxInputTokensPerDay), float64(l.totals.InputTokens)},
-		{CapUSDPerDay, caps.MaxUSDPerDay, EstimateUSD(l.totals.InputTokens, l.usdPerMTok)},
+		{CapRequestsPerDay, float64(caps.MaxRequestsPerDay), float64(totals.RequestsStarted)},
+		{CapInputTokensPerDay, float64(caps.MaxInputTokensPerDay), float64(totals.InputTokens)},
+		{CapUSDPerDay, caps.MaxUSDPerDay, l.costOf(totals)},
 	}
 	for _, c := range checks {
 		if c.limit > 0 && c.used >= c.limit {
-			return &BlockedCap{Cap: c.cap, Limit: c.limit, Used: c.used, Day: l.day}
+			return &BlockedCap{Cap: c.cap, Limit: c.limit, Used: c.used, Day: day}
 		}
 	}
 	return nil
@@ -345,8 +510,8 @@ func (l *fileLedger) Blocked(caps SpendCaps) *BlockedCap {
 func (l *fileLedger) Describe(caps SpendCaps) string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.roll()
-	cur := l.report(l.totals, l.day)
+	day, totals := l.current()
+	cur := l.report(totals, day)
 	var limits []string
 	if caps.MaxRequestsPerDay > 0 {
 		limits = append(limits, fmt.Sprintf("%d/%d requests", cur.RequestsStarted, caps.MaxRequestsPerDay))

@@ -38,6 +38,7 @@ type dashboardTaskNode struct {
 	verificationContract string
 	evidence             string
 	completedAt          string
+	seconds              *float64
 	totalSubtasks        int
 	completedSubtasks    int
 }
@@ -93,6 +94,7 @@ type goalDashboardModel struct {
 type goalDashboardModelOptions struct {
 	maxAutonomousRuns  *float64
 	showAutonomousRuns *bool
+	idleContinuationBackoff bool
 	focused            bool
 	otherOpenGoals     int
 	ledgerEvents       []*jsObject
@@ -508,6 +510,51 @@ func dashTaskPresentation(goal *jsObject, disabled bool) *dashPresentation {
 	return v
 }
 
+// withTaskSeconds adds how long each task took from the ledger's task_started events.
+func withTaskSeconds(tree []dashboardTaskNode, goal *jsObject, events []*jsObject, now int64) []dashboardTaskNode {
+	if len(tree) == 0 || len(events) == 0 {
+		return tree
+	}
+	goalID := gstr(goal, "id")
+	started := map[string]int64{}
+	for _, e := range events {
+		if evStr(e, "type") != "task_started" || evStr(e, "goalId") != goalID {
+			continue
+		}
+		at := jsDateParse(evStr(e, "at"))
+		if finiteNumber(at) {
+			started[evStr(e, "taskId")] = int64(at)
+		}
+	}
+	if len(started) == 0 {
+		return tree
+	}
+	running := gstr(goal, "status") == "active" && gflag(goal, "autoContinue")
+	out := make([]dashboardTaskNode, len(tree))
+	copy(out, tree)
+	for i := range out {
+		node := &out[i]
+		from, ok := started[node.id]
+		if !ok {
+			continue
+		}
+		var to int64
+		switch {
+		case node.status == "complete":
+			to = int64(jsDateParse(node.completedAt))
+		case node.isCurrent && running:
+			to = now
+		default:
+			continue
+		}
+		if finiteNumber(float64(to)) && to >= from {
+			secs := float64((to - from) / 1000)
+			node.seconds = &secs
+		}
+	}
+	return out
+}
+
 // deriveGoalDashboardModel derives the unified dashboard model for one goal; nil when there is no goal.
 func deriveGoalDashboardModel(goal *jsObject, options goalDashboardModelOptions) *goalDashboardModel {
 	if goal == nil {
@@ -520,6 +567,7 @@ func deriveGoalDashboardModel(goal *jsObject, options goalDashboardModelOptions)
 	// With tasks disabled, task sections are omitted entirely.
 	pres := dashTaskPresentation(goal, options.tasksDisabled)
 	progress, tree, current, taskTitles := pres.taskProgress, pres.taskTree, pres.currentTask, pres.taskTitles
+	tree = withTaskSeconds(tree, goal, options.ledgerEvents, clockMs())
 
 	tokensUsed := dashUsageNum(goal, "tokensUsed")
 	activeSeconds := dashUsageNum(goal, "activeSeconds")
@@ -544,7 +592,7 @@ func deriveGoalDashboardModel(goal *jsObject, options goalDashboardModelOptions)
 	}
 	var sched *jsObject = goal.obj("scheduler")
 	scheduling := []string{}
-	for _, row := range strings.Split(schedulerSummary(sched, options.maxAutonomousRuns, options.showAutonomousRuns == nil || *options.showAutonomousRuns), "\n") {
+	for _, row := range strings.Split(schedulerSummary(sched, options.maxAutonomousRuns, options.showAutonomousRuns == nil || *options.showAutonomousRuns, options.idleContinuationBackoff), "\n") {
 		if row != "" {
 			scheduling = append(scheduling, row)
 		}

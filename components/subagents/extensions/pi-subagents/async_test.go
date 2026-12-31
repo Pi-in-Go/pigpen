@@ -354,7 +354,7 @@ func TestControlActions(t *testing.T) {
 
 	// steering delivery lives in TestSteerDeliversToTheRunningTurn / TestSteerQueuesTheNextTurnWithoutInterrupting
 	_, err := actions["steer"].run(sdkContext(), map[string]any{"id": run.id, "message": ""})
-	eq(t, err.Error(), "Steer requires message.", "message")
+	eq(t, err.Error(), "subagent_steer requires message.", "message")
 
 	// stop
 	out, err := actions["stop"].run(sdkContext(), id)
@@ -382,7 +382,7 @@ func TestControlActions(t *testing.T) {
 	_, err = actions["interrupt"].run(sdkContext(), map[string]any{"id": "run-999"})
 	eq(t, err.Error(), "Async run 'run-999' was not found in the active session.", "unknown id")
 	_, err = actions["resume"].run(sdkContext(), map[string]any{"id": run.id})
-	eq(t, err.Error(), "action='resume' requires message.", "message")
+	eq(t, err.Error(), "subagent_resume requires message.", "message")
 }
 
 func TestInterruptAndResume(t *testing.T) {
@@ -443,7 +443,7 @@ func TestResumeArmsTheCallDeadline(t *testing.T) {
 
 	// the model override: the original's refusal text, never the port's install refusal
 	_, err = actions["resume"].run(sdkContext(), map[string]any{"id": "missing-run", "message": "go", "model": "prov/id"})
-	eq(t, err.Error(), "action='resume' reuses the persisted child model and does not accept a model override.", "model")
+	eq(t, err.Error(), "subagent_resume reuses the persisted child model and does not accept a model override.", "model")
 
 	// four sources, each interrupted to resumable before the children start answering
 	sources := make([]*runRecord, 4)
@@ -562,4 +562,43 @@ func TestBeginRunEvictsSettledRunsOnly(t *testing.T) {
 	if n > maxFleetRuns {
 		t.Fatalf("%d runs kept, over the cap of %d", n, maxFleetRuns)
 	}
+}
+
+// The v0.91 subagent_stop tool takes ids: each id gets its own reply line, one failing does not stop the others,
+// and the call fails only when every entry failed.
+func TestStopToolTakesIDList(t *testing.T) {
+	fleet.reset()
+	t.Cleanup(fleet.reset)
+	blockingRunner(t)
+	run1 := startAsyncRun("/work", &AgentConfig{Name: "scout"}, "t", "")
+	run2 := startAsyncRun("/work", &AgentConfig{Name: "scout"}, "t", "")
+	waitState(t, run1, stateRunning)
+	waitState(t, run2, stateRunning)
+
+	out, err := executeStopTool(sdkContext(), map[string]any{"ids": []any{run1.id, run2.id}})
+	eq(t, err, nil, "stopping two runs")
+	text := out.(explicitOK).Content
+	for _, id := range []string{run1.id, run2.id} {
+		if !strings.Contains(text, id) {
+			t.Errorf("missing reply line for %s: %q", id, text)
+		}
+	}
+	waitState(t, run1, stateStopped)
+	waitState(t, run2, stateStopped)
+
+	run3 := startAsyncRun("/work", &AgentConfig{Name: "scout"}, "t", "")
+	waitState(t, run3, stateRunning)
+	out, err = executeStopTool(sdkContext(), map[string]any{"ids": []any{"missing-run", run3.id}})
+	eq(t, err, nil, "one failing id does not fail the call")
+	if !strings.Contains(out.(explicitOK).Content, "missing-run") || !strings.Contains(out.(explicitOK).Content, run3.id) {
+		t.Errorf("mixed replies: %q", out.(explicitOK).Content)
+	}
+	waitState(t, run3, stateStopped)
+
+	_, err = executeStopTool(sdkContext(), map[string]any{"ids": []any{"missing-a", "missing-b"}})
+	if err == nil || !strings.Contains(err.Error(), "missing-a") || !strings.Contains(err.Error(), "missing-b") {
+		t.Errorf("all failed: %v", err)
+	}
+	_, err = executeStopTool(sdkContext(), map[string]any{"ids": []any{"one", "two"}, "drain": true})
+	eq(t, err.Error(), "subagent_stop: drain and childId take a single id.", "drain takes one id")
 }

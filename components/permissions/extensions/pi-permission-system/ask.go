@@ -2,31 +2,35 @@ package pi_permission_system
 
 import (
 	"strings"
+	"time"
 
 	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // The ask flow: the approval dialog (the original's authority/permission-prompt-component.ts and
 // local-user-authorizer.ts, rendered here with PiG's select/input dialogs instead of the original's inline keybind
-// component), its denial text (presentation/agent-renderer.ts renderUserDenial and renderUnavailableDenial, in the
-// port's compact clause style), and the session grants a "for this session" approval records
-// (session/session-rules.ts, presentation/pattern-suggest.ts).
+// component), its denial text (presentation/agent-renderer.ts renderUserDenial, renderUnavailableDenial and
+// renderUnansweredDenial, in the port's compact clause style), and the session grants a "for this session"
+// approval records (session/session-rules.ts, presentation/pattern-suggest.ts).
 
-// AskSession is what an approval "for this session" records: one wildcard pattern on one surface, with the label
-// the dialog offers it under. An empty Surface means the ask offers no session option, as the original's skill
-// gates (which carry no SessionApproval) do not.
+// AskSession is what an approval "for this session" records: wildcard patterns on one surface, with the label
+// the dialog offers them under. An empty Surface means the ask offers no session option, as the original's skill
+// gates (which carry no SessionApproval) and self-protected asks do not. Patterns may name several grants (a bash
+// chain's one pattern per asking unit); Pattern mirrors the first when the option is a single pattern.
 type AskSession struct {
-	Surface, Pattern, Label string
+	Surface  string
+	Pattern  string
+	Patterns []string
+	Label    string
 }
 
-// Ask is a call the policy asks about: everything the dialog and a session approval need. Every field is a
-// comparable string so a verdict carries value equality into tests.
+// Ask is a call the policy asks about: everything the dialog and a session approval need.
 type Ask struct {
 	// Surface is the gated surface: the tool name, "bash", "skill", "path" or "external_directory" (with the
 	// directional member when one is proven).
 	Surface string
-	// Pattern is the rule pattern that asked, "" when only the universal default fired (as in the original's
-	// matchedPattern, which is undefined for the universal fallback).
+	// Pattern is the rule pattern that asked, "" when only the universal default fired, or a synthetic floor
+	// sentinel (<indirection-bash-wrapper>, <opaque-bash-wrapper>, <policy-file>, <relaxed-pi-launch>).
 	Pattern string
 	// Value is the decision value shown to the human: a bash command, a path, a skill name. It is never rendered
 	// back to the model (agent-renderer.ts §7 renders the command nowhere).
@@ -35,6 +39,9 @@ type Ask struct {
 	Tool string
 	// Session is the "for this session" option; its Surface is "" when there is none.
 	Session AskSession
+	// HumanOnly marks a self-protected ask: only a human may approve it. Auto-approve never answers it, and it
+	// carries no session option.
+	HumanOnly bool
 }
 
 // toolAsk builds the ask for a decided rule on a valueless surface (a tool by name).
@@ -46,8 +53,11 @@ func toolAsk(surface string, r Rule) Ask {
 // vocabulary (suggestSessionPattern: deriveSuggestionValue reads check.command for bash).
 func bashAsk(command string, r Rule) Ask {
 	pattern := suggestBashPattern(command)
-	return Ask{Surface: "bash", Pattern: patternOf(r), Value: jsTrim(command),
-		Session: AskSession{Surface: "bash", Pattern: pattern, Label: `Yes, allow bash "` + pattern + `" for this session`}}
+	session := AskSession{}
+	if pattern != "" {
+		session = AskSession{Surface: "bash", Pattern: pattern, Label: `Yes, allow bash "` + pattern + `" for this session`}
+	}
+	return Ask{Surface: "bash", Pattern: patternOf(r), Value: jsTrim(command), Session: session}
 }
 
 // skillAsk builds the ask on the skill surface (the skill-read and skill-input gates); the original carries no
@@ -107,31 +117,19 @@ func suggestMcpPattern(target string) string {
 }
 
 func patternOf(r Rule) string {
-	if r.Layer == "config" || r.Layer == "session" {
+	if r.Origin.Layer == "config" || r.Origin.Layer == "session" {
+		return r.Pattern
+	}
+	if strings.HasPrefix(r.Pattern, "<") && strings.HasSuffix(r.Pattern, ">") {
 		return r.Pattern
 	}
 	return ""
 }
 
-// suggestBashPattern is suggestBashPattern for a command string (the floor asks, whose deciding rule carries no
-// command): a one-token command is exact, anything else is `<first token> *`.
-func suggestBashPattern(command string) string {
-	words := strings.Fields(jsTrim(command))
-	switch len(words) {
-	case 0:
-		return "*"
-	case 1:
-		return words[0]
-	}
-	return words[0] + " *"
-}
-
 // floorAsk is the ask a rule's allow is floored to when the port cannot stand in for what the original does with it
-// (a wrapper, a guarded command, a command it cannot read): yoloMode grants it, as it grants every ask.
+// (a wrapper, a guarded command, a command it cannot read). Denies and asks pass through; auto-approve answers
+// it later with every other ask.
 func (p *Policy) floorAsk(a Ask) Verdict {
-	if p.yolo {
-		return Verdict{}
-	}
 	return Verdict{Ask: &a}
 }
 
@@ -195,16 +193,37 @@ func askUnavailable(a Ask) string {
 	return tagged("This '" + a.Surface + "' call requires approval, but no interactive UI is available.")
 }
 
+// askUnanswered is the render when a prompt nobody answered expired within its window (renderUnansweredDenial,
+// compact style). It says nobody answered rather than that no UI exists, and never claims the user refused.
+func askUnanswered(a Ask, timeoutMs int) string {
+	var b strings.Builder
+	b.WriteString("Nobody answered the approval prompt for this '" + a.Surface + "' call")
+	if a.Value != "" && a.Surface != "bash" {
+		b.WriteString(" '" + a.Value + "'")
+	}
+	if a.Tool != "" && a.Tool != a.Surface {
+		b.WriteString(" for tool '" + a.Tool + "'")
+	}
+	if a.Pattern != "" {
+		b.WriteString(" (rule '" + a.Pattern + "')")
+	}
+	b.WriteString(" within " + jsNumber(float64(timeoutMs)/1000) + "s.")
+	return tagged(b.String())
+}
+
 // askDecision is what the dialog came back with.
 type askDecision struct {
 	approved, forSession bool
 	reason               string // a denial reason the human typed, "" for none
 	unavailable          bool   // no UI could answer; the refusal says so
+	unanswered           bool   // the prompt window expired without an answer
+	timeoutMs            int
 }
 
 // promptAsk runs the approval dialog. Anything but an explicit choice denies (a dismissal, a timeout, a host UI
-// failure), fail-closed as the original denies when no live authority can answer.
-func promptAsk(ctx sdk.Context, a Ask, sessionable bool) askDecision {
+// failure), fail-closed as the original denies when no live authority can answer. timeoutMs > 0 arms the prompt's
+// answer window; a prompt that expires unanswered denies with the unanswered render.
+func promptAsk(ctx sdk.Context, a Ask, sessionable bool, timeoutMs int) askDecision {
 	if !ctx.HasUI() {
 		return askDecision{unavailable: true}
 	}
@@ -213,8 +232,19 @@ func promptAsk(ctx sdk.Context, a Ask, sessionable bool) askDecision {
 		options = append(options, a.Session.Label)
 	}
 	options = append(options, denyOption, denyWithReasonOption)
-	selected, ok, err := ctx.Select(askTitle(a), options)
+	started := time.Now()
+	var selected any
+	var ok bool
+	var err error
+	if timeoutMs > 0 {
+		selected, ok, err = ctx.SelectWithOptions(askTitle(a), options, sdk.DialogOptions{Timeout: float64(timeoutMs)})
+	} else {
+		selected, ok, err = ctx.Select(askTitle(a), options)
+	}
 	if err != nil || !ok {
+		if err == nil && !ok && timeoutMs > 0 && time.Since(started) >= time.Duration(timeoutMs)*time.Millisecond {
+			return askDecision{unanswered: true, timeoutMs: timeoutMs}
+		}
 		return askDecision{}
 	}
 	switch choice, _ := selected.(string); choice {
@@ -237,12 +267,22 @@ func promptAsk(ctx sdk.Context, a Ask, sessionable bool) askDecision {
 // sessionGrants is the session rules an approval records: one allow rule per grant, on the bare path families
 // expanded to both directional members (SessionRules.approve), so a grant sits on a surface the next check names.
 func (a Ask) sessionGrants() Ruleset {
-	if a.Session.Surface == "" || a.Session.Pattern == "" {
+	if a.Session.Surface == "" {
 		return nil
 	}
+	patterns := a.Session.Patterns
+	if len(patterns) == 0 {
+		if a.Session.Pattern == "" {
+			return nil
+		}
+		patterns = []string{a.Session.Pattern}
+	}
 	var out Ruleset
-	for _, surface := range sessionSurfaces(a.Session.Surface) {
-		out = append(out, Rule{Surface: surface, Pattern: a.Session.Pattern, Action: "allow", Layer: "session", Origin: "session"})
+	for _, pattern := range patterns {
+		for _, surface := range sessionSurfaces(a.Session.Surface) {
+			out = append(out, Rule{Surface: surface, Pattern: pattern, Action: "allow",
+				Origin: RuleOrigin{Layer: "session", GrantedBy: "prompt"}})
+		}
 	}
 	return out
 }

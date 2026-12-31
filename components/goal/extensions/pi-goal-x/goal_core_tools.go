@@ -171,7 +171,7 @@ func executeGetGoal(c *core, params map[string]any) (goalAgentResult, error) {
 		return goalAgentResult{text: "Use section=objective, tasks, or history for detail retrieval; task_id requires tasks.", details: goalDetails(view, "")}, nil
 	}
 	settings := loadGoalSettings(c.h.Cwd())
-	scheduler := schedulerSummary(view.obj("scheduler"), settings.maxAutonomousRuns, settings.showAutonomousRuns)
+	scheduler := schedulerSummary(view.obj("scheduler"), settings.maxAutonomousRuns, settings.showAutonomousRuns, settings.idleContinuationBackoff)
 	mode := "regular"
 	if gflag(view, "sisyphus") {
 		mode = "sisyphus"
@@ -501,6 +501,10 @@ func runGoalBlockedFlow(c *core, reasonInput string, _ bool, attemptedActions []
 		settings: oracleSettings, recentEvidence: "", createSession: c.deps.createSession}
 	c.flush()
 	c.awaiting(func() { c.await(func() { run = runBlockerOracle(oracleArgs) }) })
+	// The consultation spent real tokens, whatever its outcome.
+	if g := c.state(); g != nil && gstr(g, "id") == goalID {
+		c.chargeGoalTokens(run.tokens)
+	}
 
 	if !c.isFocusedOperationCurrent(focusToken) {
 		return c.focusedOperationCancelledResult("Blocker Oracle", focusToken), nil

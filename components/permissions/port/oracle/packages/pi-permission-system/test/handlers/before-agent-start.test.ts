@@ -4,6 +4,7 @@ import {
   type Skill,
 } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it, vi } from "vitest";
+import type { UnrestrictedCoverage } from "#src/authority/unrestricted-mode";
 import type { ToolRegistry } from "#src/exposure/tool-registry";
 import {
   AgentPrepHandler,
@@ -14,6 +15,7 @@ import { SessionTurnPrep } from "#src/handlers/session-turn-prep";
 import {
   makeCheckResult,
   makeCtx,
+  makePolicyIssueReporter,
   makePromptOptions,
   makeStatefulToolRegistry,
   makeToolRegistry,
@@ -71,12 +73,28 @@ function skillEvent(skills: Skill[]) {
   });
 }
 
+/** Deny the one skill named `deniedName`; every other check allows. */
+function denySkill(
+  permissionManager: ReturnType<typeof makeSetup>["permissionManager"],
+  deniedName: string,
+): void {
+  vi.mocked(permissionManager.check).mockImplementation((intent) =>
+    intent.surface === "skill" &&
+    intent.kind === "tool" &&
+    (intent.input as { name?: string }).name === deniedName
+      ? makeCheckResult({ state: "deny" })
+      : makeCheckResult(),
+  );
+}
+
 function makeSetup(opts?: {
   toolFullyDenied?: boolean;
   toolRegistry?: Partial<ToolRegistry>;
   registry?: ToolRegistry;
   /** Whether the node answers as a subagent child; a root by default. */
   isSubagentChild?: boolean;
+  /** Whether unrestricted mode covers the node; off by default. */
+  unrestricted?: UnrestrictedCoverage;
 }) {
   const {
     session,
@@ -108,6 +126,7 @@ function makeSetup(opts?: {
   const detector = {
     isSubagent: vi.fn(() => opts?.isSubagentChild ?? false),
   };
+  const policyIssues = makePolicyIssueReporter();
   const handler = new AgentPrepHandler(
     turnPrep,
     session,
@@ -115,10 +134,13 @@ function makeSetup(opts?: {
     toolRegistry,
     logger,
     detector,
+    policyIssues,
+    opts?.unrestricted ?? { covers: () => false },
   );
   return {
     handler,
     detector,
+    policyIssues,
     turnPrep,
     session,
     resolver,
@@ -184,6 +206,24 @@ describe("AgentPrepHandler.handle", () => {
     expect(spy).toHaveBeenCalledWith(ctx, "<active_agent name='x'>");
   });
 
+  // #953: a pi-subagents child is named only by this tag, which turn prep runs
+  // before; reporting here is what lets an agent-scope clamp reach its first
+  // turn rather than its second.
+  it("reports policy issues for the agent the prompt tag names", async () => {
+    const { handler, policyIssues } = makeSetup();
+    await handler.handle(
+      makeEvent('<active_agent name="reviewer"/>'),
+      makeCtx(),
+    );
+    expect(policyIssues.report).toHaveBeenCalledExactlyOnceWith("reviewer");
+  });
+
+  it("reports policy issues for no agent when none is named", async () => {
+    const { handler, policyIssues } = makeSetup();
+    await handler.handle(makeEvent(), makeCtx());
+    expect(policyIssues.report).toHaveBeenCalledExactlyOnceWith(undefined);
+  });
+
   it("filters out denied tools from allowed list", async () => {
     const { handler, toolRegistry } = makeSetup({
       toolFullyDenied: true,
@@ -244,19 +284,6 @@ describe("AgentPrepHandler.handle", () => {
   });
 
   describe("the skill catalogue", () => {
-    function denySkill(
-      permissionManager: ReturnType<typeof makeSetup>["permissionManager"],
-      deniedName: string,
-    ): void {
-      vi.mocked(permissionManager.check).mockImplementation((intent) =>
-        intent.surface === "skill" &&
-        intent.kind === "tool" &&
-        (intent.input as { name?: string }).name === deniedName
-          ? makeCheckResult({ state: "deny" })
-          : makeCheckResult(),
-      );
-    }
-
     it("drops a denied skill from the prompt options on every turn, not just the first", async () => {
       const { handler, permissionManager } = makeSetup();
       denySkill(permissionManager, "secret");
@@ -326,27 +353,65 @@ describe("AgentPrepHandler.handle", () => {
       ]);
     });
 
-    it("stores only the visible skills for path matching", async () => {
-      const { handler, permissionManager, session } = makeSetup();
-      denySkill(permissionManager, "secret");
-      const spy = vi.spyOn(session, "setActiveSkillEntries");
+    describe("stored for path matching", () => {
+      it("keeps a denied skill it removes from the prompt options", async () => {
+        const { handler, permissionManager, session } = makeSetup();
+        denySkill(permissionManager, "secret");
+        // No catalogue in the rendered prompt, as on the turn `read` returns
+        // from a full denial.
+        const event = makeEvent("You are an assistant.", {
+          skills: [makeSkill("secret"), makeSkill("open")],
+        });
 
-      await handler.handle(
-        skillEvent([makeSkill("secret"), makeSkill("open")]),
-        makeCtx(),
-      );
+        await handler.handle(event, makeCtx());
 
-      expect(spy.mock.calls.at(-1)?.[0].map((entry) => entry.name)).toEqual([
-        "open",
-      ]);
+        expect(event.systemPromptOptions.skills.map((s) => s.name)).toEqual([
+          "open",
+        ]);
+        expect(session.getActiveSkillEntries().map((s) => s.name)).toEqual([
+          "secret",
+          "open",
+        ]);
+      });
+
+      it("keeps a skill Pi does not list in the prompt", async () => {
+        const { handler, session } = makeSetup();
+
+        await handler.handle(
+          skillEvent([
+            makeSkill("manual-only", { disableModelInvocation: true }),
+          ]),
+          makeCtx(),
+        );
+
+        expect(session.getActiveSkillEntries().map((s) => s.name)).toEqual([
+          "manual-only",
+        ]);
+      });
+
+      it("keeps a denied skill only an operator's own text names", async () => {
+        const { handler, permissionManager, session } = makeSetup();
+        denySkill(permissionManager, "secret");
+
+        await handler.handle(
+          makeEvent(formatSkillsForPrompt([makeSkill("secret")])),
+          makeCtx(),
+        );
+
+        expect(session.getActiveSkillEntries()).toEqual([
+          { name: "secret", filePath: "/skills/secret/SKILL.md" },
+        ]);
+      });
     });
   });
 
-  it("stores resolved skill entries on the session", async () => {
+  it("forgets the last prompt's skills when a prompt has none", async () => {
     const { handler, session } = makeSetup();
-    const spy = vi.spyOn(session, "setActiveSkillEntries");
+    await handler.handle(skillEvent([makeSkill("open")]), makeCtx());
+
     await handler.handle(makeEvent(), makeCtx());
-    expect(spy).toHaveBeenCalledWith(expect.any(Array));
+
+    expect(session.getActiveSkillEntries()).toEqual([]);
   });
 
   it.each([true, false])(
@@ -372,8 +437,13 @@ describe("AgentPrepHandler.handle", () => {
       expect(session.resolveAgentName(ctx)).toBe("worker");
       expect(toolRegistry.getActive()).toEqual([]);
       expect(
-        session.getActiveSkillEntries().map((entry) => entry.location),
-      ).toEqual([skills[0].filePath]);
+        session.getActiveSkillEntries().map((entry) => entry.filePath),
+      ).toEqual(
+        // Pi's own list and the rendered catalogue each contribute the skill.
+        withOptions
+          ? ["/skills/open/SKILL.md", "/skills/open/SKILL.md"]
+          : ["/skills/open/SKILL.md"],
+      );
       expect(result).toEqual({});
     },
   );
@@ -550,6 +620,62 @@ describe("AgentPrepHandler.handle", () => {
 
         expect(event.systemPromptOptions.sections).toEqual({});
       });
+    });
+  });
+
+  describe("while unrestricted mode covers the node", () => {
+    it("keeps a fully denied tool active", async () => {
+      const registry = makeStatefulToolRegistry({ active: ["read", "ls"] });
+      const { handler } = makeSetup({
+        registry,
+        toolFullyDenied: true,
+        unrestricted: { covers: () => true },
+      });
+
+      await handler.handle(makeEvent(), makeCtx());
+
+      expect(registry.getActive()).toEqual(["read", "ls"]);
+    });
+
+    it("keeps a denied skill in the catalogue", async () => {
+      const { handler, permissionManager } = makeSetup({
+        unrestricted: { covers: () => true },
+      });
+      denySkill(permissionManager, "secret");
+      const event = skillEvent([makeSkill("secret"), makeSkill("open")]);
+
+      await handler.handle(event, makeCtx());
+
+      expect(event.systemPromptOptions.skills.map((s) => s.name)).toEqual([
+        "secret",
+        "open",
+      ]);
+    });
+
+    it("hides the tool and the skill again at the next prompt once the mode is off", async () => {
+      let covered = true;
+      const registry = makeStatefulToolRegistry({ active: ["read", "ls"] });
+      const { handler, permissionManager } = makeSetup({
+        registry,
+        unrestricted: { covers: () => covered },
+      });
+      vi.mocked(permissionManager.isToolFullyDenied).mockImplementation(
+        (toolName: string) => toolName === "ls",
+      );
+      denySkill(permissionManager, "secret");
+      const skills = [makeSkill("secret"), makeSkill("open")];
+
+      await handler.handle(skillEvent(skills), makeCtx());
+      expect(registry.getActive()).toEqual(["read", "ls"]);
+
+      covered = false;
+      const event = skillEvent(skills);
+      await handler.handle(event, makeCtx());
+
+      expect(registry.getActive()).toEqual(["read"]);
+      expect(event.systemPromptOptions.skills.map((s) => s.name)).toEqual([
+        "open",
+      ]);
     });
   });
 

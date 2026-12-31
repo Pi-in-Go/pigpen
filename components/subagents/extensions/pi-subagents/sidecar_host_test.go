@@ -122,7 +122,7 @@ func TestResumeCwdWhenTheRunRecordedNone(t *testing.T) {
 
 	// the call's cwd is the revived run's, because the run recorded none
 	asked := tmp(t)
-	_, failure := h.Tool("subagent", map[string]any{"action": "resume", "id": "run-7", "message": "continue in the new tree", "cwd": asked})
+	_, failure := h.Tool("subagent_resume", map[string]any{"id": "run-7", "message": "continue in the new tree", "options": map[string]any{"cwd": asked}})
 	eq(t, failure, "", "resume with a cwd")
 	select {
 	case <-launched:
@@ -136,7 +136,7 @@ func TestResumeCwdWhenTheRunRecordedNone(t *testing.T) {
 	eq(t, last.Cwd, asked, "the revived child runs where the call asked")
 
 	// a cwd that is not there is refused with the original's preflight text, and no child starts
-	_, failure = h.Tool("subagent", map[string]any{"action": "resume", "id": "run-7", "message": "again", "cwd": filepath.Join(cwd, "not-there-yet")})
+	_, failure = h.Tool("subagent_resume", map[string]any{"id": "run-7", "message": "again", "options": map[string]any{"cwd": filepath.Join(cwd, "not-there-yet")}})
 	if !strings.Contains(failure, "Subagent launch aborted: cwd does not exist: "+filepath.Join(cwd, "not-there-yet")) {
 		t.Errorf("resume with a missing cwd: %q", failure)
 	}
@@ -174,7 +174,7 @@ func TestResumeReattachesTheFleet(t *testing.T) {
 	}
 
 	// the status action reads it: the run, its paused state and the hint to revive its child session
-	raw, failure := h.Tool("subagent", map[string]any{"action": "status", "id": "run-7"})
+	raw, failure := h.Tool("subagent_status", map[string]any{"id": "run-7"})
 	eq(t, failure, "", "status")
 	for _, want := range []string{"Run: run-7", "State: paused", "Revive: subagent"} {
 		if !strings.Contains(string(raw), want) {
@@ -198,7 +198,7 @@ func TestResumeReattachesTheFleet(t *testing.T) {
 	if rows := widgetRows(t, h, "subagent-async"); len(rows) != 0 {
 		t.Errorf("a session without a sidecar starts with rows: %q", rows)
 	}
-	if _, failure := h.Tool("subagent", map[string]any{"action": "status", "id": "run-7"}); !strings.Contains(failure, "not found") {
+	if _, failure := h.Tool("subagent_status", map[string]any{"id": "run-7"}); !strings.Contains(failure, "not found") {
 		t.Errorf("run-7 leaked into the new session: %q", failure)
 	}
 	h.Fire("session_shutdown", map[string]any{"reason": "quit"})

@@ -530,7 +530,7 @@ func (m *pigEventMapper) mapLine(line []byte) (ev auditorSessionEvent, ok bool, 
 			return ev, false, ""
 		}
 		role, _ := msg.str("role")
-		out := &auditorMessage{role: role}
+		out := &auditorMessage{role: role, tokens: assistantTurnTokens(msg)}
 		var texts []string
 		if s, isStr := msg.str("content"); isStr {
 			out.content = append(out.content, auditorContentPart{typ: "text", text: &s})

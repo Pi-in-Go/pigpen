@@ -17,7 +17,7 @@ const V2_MARKER_PATTERN =
 	/^<pi_goal_continuation\s+goal_id="[^"]+"\s+kind="checkpoint"\s+v="2"\s*\/>$/;
 
 /** Approximate persisted size of one repaired marker, used for projections. */
-export const REPAIRED_MARKER_ESTIMATE_CHARS = "<pi_goal_continuation goal_id=xxxxxxxxxxxxxxxxxxxx kind=\"checkpoint\" v=\"2\"/>".length;
+const REPAIRED_MARKER_ESTIMATE_CHARS = "<pi_goal_continuation goal_id=xxxxxxxxxxxxxxxxxxxx kind=\"checkpoint\" v=\"2\"/>".length;
 
 export interface CheckpointHealth {
 	total: number;
@@ -90,13 +90,13 @@ export function readSessionCheckpointHealth(sessionFile: string): CheckpointHeal
 	} catch {
 		return null;
 	}
- const health = emptyHealth();
- // Parse and discard one entry at a time; do not retain the whole session object graph.
- for (const rawLine of raw.split("\n")) {
-  const line = rawLine.trim();
-  if (line) try { accumulateCheckpointHealth(health, JSON.parse(line)); } catch { /* tolerate malformed lines */ }
- }
- return health;
+	const health = emptyHealth();
+	// Parse and discard one entry at a time; do not retain the whole session object graph.
+	for (const rawLine of raw.split("\n")) {
+		const line = rawLine.trim();
+		if (line) try { accumulateCheckpointHealth(health, JSON.parse(line)); } catch { /* tolerate malformed lines */ }
+	}
+	return health;
 }
 
 /** Human-readable projection of post-recovery checkpoint content size. */

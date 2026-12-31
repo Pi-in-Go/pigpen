@@ -1,10 +1,11 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { AskDialogRelease } from "#src/authority/ask-dialog-queue";
+import type { AutoApproveLifecycle } from "#src/authority/auto-approval";
+import type { UnrestrictedLifecycle } from "#src/authority/unrestricted-mode";
 import type { ConfigIssueReporting } from "#src/config/config-issue-reporter";
-import { PERMISSION_SYSTEM_STATUS_KEY } from "#src/config/status";
+import type { PolicyIssueReporting } from "#src/config/policy-issue-reporter";
 import type { DecisionSummaryWriter } from "#src/logging/decision-audit";
 import type { SessionLogger } from "#src/logging/session-logger";
-import type { PermissionResolver } from "#src/policy/permission-resolver";
 import type { ServiceLifecycle } from "#src/service/service-lifecycle";
 import type { PermissionSession } from "#src/session/permission-session";
 
@@ -41,7 +42,9 @@ export const UNTRUSTED_PROJECT_MESSAGE =
  *
  * Constructor deps:
  * - `session` — encapsulates all mutable session state and lifecycle operations
- * - `resolver` — owns permission-query surface: `getConfigIssues`
+ * - `policyIssues` — reports what composing policy revealed (a fail-closed clamp,
+ *   a port notice) for the agent the session names, latched per notice; driven
+ *   here and on every turn, so a clamp caused mid-session is explained (#953)
  * - `serviceLifecycle` — owns the process-global service publication;
  *   `activate` publishes (skipped for registered subagent children) and emits
  *   the ready event; `teardown` unsubscribes all session listeners and unpublishes
@@ -52,16 +55,22 @@ export const UNTRUSTED_PROJECT_MESSAGE =
  *   the session opens is shown rather than swallowed (#933)
  * - `dialogs` — the session's ask queue, released on shutdown so a gate waiting
  *   on a dialog nobody can answer any more is unblocked (#965)
+ * - `autoApprove` — reads the `--auto-approve` launch flag as the session starts,
+ *   before activation starts forwarding, and takes its indicator down at the end
+ * - `unrestricted` — reads the `--unrestricted` launch flag as the session
+ *   starts, and is ended at shutdown whether or not a runtime context remains
  */
 export class SessionLifecycleHandler {
   constructor(
     private readonly session: PermissionSession,
-    private readonly resolver: PermissionResolver,
+    private readonly policyIssues: PolicyIssueReporting,
     private readonly serviceLifecycle: ServiceLifecycle,
     private readonly logger: SessionLogger,
     private readonly audit: DecisionSummaryWriter,
     private readonly configIssues: ConfigIssueReporting,
     private readonly dialogs: AskDialogRelease,
+    private readonly autoApprove: AutoApproveLifecycle,
+    private readonly unrestricted: UnrestrictedLifecycle,
   ) {}
 
   handleSessionStart(
@@ -69,10 +78,15 @@ export class SessionLifecycleHandler {
     ctx: ExtensionContext,
   ): Promise<void> {
     const projectTrusted = ctx.isProjectTrusted();
-    // Reset first: it activates the session, binding the context that
-    // `PermissionSession.notify` — and therefore `logger.warn` — delivers
-    // through. A refresh before activation has no UI to report into, which is
-    // how a config warning present at session start went unseen (#933).
+    // Constraint: applied before the reset. Activation starts forwarding, and a
+    // headless node serves only while its auto-approve answers forwarded asks.
+    this.autoApprove.applyLaunchFlag(ctx);
+    this.unrestricted.start(ctx);
+    // Constraint: reset first among the session steps. It activates the
+    // session, binding the context that `PermissionSession.notify` — and
+    // therefore `logger.warn` — delivers through. A refresh before activation
+    // has no UI to report into, which is how a config warning present at
+    // session start went unseen (#933).
     this.session.resetForNewSession(ctx, projectTrusted);
     this.session.refreshConfig(ctx, projectTrusted);
     this.session.logResolvedConfigPaths();
@@ -84,10 +98,7 @@ export class SessionLifecycleHandler {
     }
 
     const agentName = this.session.resolveAgentName(ctx);
-    const policyIssues = this.resolver.getConfigIssues(agentName ?? undefined);
-    for (const issue of policyIssues) {
-      this.logger.warn(issue);
-    }
+    this.policyIssues.report(agentName ?? undefined);
 
     if (event.reason === "reload") {
       this.logger.debug("lifecycle.reload", {
@@ -141,11 +152,15 @@ export class SessionLifecycleHandler {
   handleSessionShutdown(): Promise<void> {
     const ctx = this.session.getRuntimeContext();
     if (ctx) {
-      ctx.ui.setStatus(PERMISSION_SYSTEM_STATUS_KEY, undefined);
+      this.autoApprove.clearStatus(ctx);
     }
+    // Constraint: outside the guard. Ending the mode must not depend on a
+    // context, or its registry entry outlives the session.
+    this.unrestricted.end(ctx);
     this.audit.writeSummary(this.logger);
-    // Ahead of the session shutdown that stops forwarding: a drain awaiting a
-    // forwarded ask can only write its response file once that ask is settled.
+    // Constraint: ahead of the session shutdown that stops forwarding. A drain
+    // awaiting a forwarded ask can only write its response file once that ask
+    // is settled.
     this.dialogs.releaseAll(SESSION_ENDED_REASON);
     this.session.shutdown();
     this.serviceLifecycle.teardown();

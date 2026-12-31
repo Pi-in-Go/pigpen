@@ -18,6 +18,7 @@ import type {
   GateResult,
 } from "#src/handlers/gates/descriptor";
 import { isGateBypass, isGateDescriptor } from "#src/handlers/gates/descriptor";
+import { PathSessionSuggester } from "#src/handlers/gates/path-session-suggester";
 import type { ToolCallContext } from "#src/handlers/gates/types";
 import { pathFlavorForPlatform, posixPathFlavor } from "#src/path/path-flavor";
 import { PathNormalizer } from "#src/path/path-normalizer";
@@ -26,6 +27,7 @@ import { getNonEmptyString, toRecord } from "#src/value-guards";
 
 import {
   makeGateCheckResult as makeCheckResult,
+  makeDenyCoverage,
   makePathDispatchResolver,
   makeResolver,
   makeTcc,
@@ -66,7 +68,12 @@ async function describeGateOnPlatform(
     tcc.toolName === "bash" && command
       ? await BashProgram.parse(command, normalizer)
       : null;
-  return describeBashPathGate(tcc, bashProgram, resolver, normalizer);
+  return describeBashPathGate(
+    tcc,
+    bashProgram,
+    resolver,
+    new PathSessionSuggester(normalizer),
+  );
 }
 
 // ── tests ──────────────────────────────────────────────────────────────────
@@ -171,6 +178,23 @@ describe("describeBashPathGate", () => {
     });
   });
 
+  it.each(["deny", "ask"] as const)(
+    "does not bypass a session rule that resolves %s",
+    async (state) => {
+      const check = makeCheckResult({
+        state,
+        source: "session",
+        matchedPattern: ".env",
+        origin: { layer: "session", grantedBy: "prompt" },
+      });
+
+      const result = await describeGate(makeTcc(), makeResolver(check));
+
+      expect(isGateDescriptor(result)).toBe(true);
+      expect((result as GateDescriptor).preCheck).toEqual(check);
+    },
+  );
+
   it("returns null when command is missing", async () => {
     const result = await describeGate(makeTcc({ input: {} }), makeResolver());
     expect(result).toBeNull();
@@ -228,7 +252,7 @@ describe("describeBashPathGate", () => {
           state: "ask",
           matchedPattern: undefined,
           source: "special",
-          origin: "builtin",
+          origin: { layer: "default" },
         }),
       ),
     );
@@ -243,7 +267,7 @@ describe("describeBashPathGate", () => {
         state: "ask",
         matchedPattern: undefined,
         source: "special",
-        origin: "builtin",
+        origin: { layer: "default" },
       }),
     );
     const result = await describeGate(
@@ -366,16 +390,19 @@ describe("describeBashPathGate", () => {
       expect(result.sessionApproval?.grants[0]?.surface).toBe("path");
     });
 
-    it("records the deciding token's effect and blame source in the log", async () => {
+    it("blames the deciding token on its effect and source in the payload, not the log context", async () => {
       const result = (await describeGate(
         makeTcc({ input: { command: "cat .env" }, cwd: "/test/project" }),
         askEverything(),
       )) as GateDescriptor;
 
-      expect(result.logContext).toMatchObject({
+      expect(result.payload.request.decidingPath).toEqual({
+        path: ".env",
         effect: "read",
         effectSource: "core",
       });
+      expect(result.logContext).not.toHaveProperty("effect");
+      expect(result.logContext).not.toHaveProperty("effectSource");
     });
 
     it("records a retraction as the blame source for a guarded word", async () => {
@@ -388,10 +415,12 @@ describe("describeBashPathGate", () => {
       )) as GateDescriptor;
 
       expect(result.surface).toBe("path");
-      expect(result.logContext).toMatchObject({
+      expect(result.payload.request.decidingPath).toEqual({
+        path: "./out.txt",
         effect: "unproven",
         effectSource: "retracted",
       });
+      expect(result.logContext).not.toHaveProperty("effectSource");
     });
 
     it("records nothing to blame when no source claimed the token", async () => {
@@ -400,10 +429,12 @@ describe("describeBashPathGate", () => {
         askEverything(),
       )) as GateDescriptor;
 
-      expect(result.logContext).toMatchObject({
+      expect(result.payload.request.decidingPath).toEqual({
+        path: ".env",
         effect: "unproven",
         effectSource: "unproven",
       });
+      expect(result.logContext).not.toHaveProperty("effectSource");
     });
 
     it("routes a redirect destination on its own proof, not the reader's", async () => {
@@ -454,7 +485,7 @@ describe("describeBashPathGate", () => {
             state: "ask",
             matchedPattern: undefined,
             source: "special",
-            origin: "builtin",
+            origin: { layer: "default" },
           }),
         ),
       );
@@ -603,5 +634,35 @@ describe("describeBashPathGate — win32 backslash-relative paths", () => {
       resolver,
     );
     expect(result).toBeNull();
+  });
+});
+
+describe("describeBashPathGate — a session grant that would cover a config deny", () => {
+  it("grants the deciding token's exact path and carries the deny for the label", async () => {
+    const normalizer = new PathNormalizer(posixPathFlavor, "/test/project");
+    const command = "cat /test/project/src/a.ts";
+    const suggester = new PathSessionSuggester(
+      normalizer,
+      makeDenyCoverage({
+        path_read: { "/test/project/src/*": ["src/secrets/*"] },
+      }),
+    );
+
+    const desc = describeBashPathGate(
+      makeTcc({ input: { command }, cwd: "/test/project" }),
+      await BashProgram.parse(command, normalizer),
+      makeResolver(
+        makeCheckResult({ state: "ask", matchedPattern: "/test/project/*" }),
+      ),
+      suggester,
+    ) as GateDescriptor;
+
+    expect(desc.sessionApproval?.grants).toStrictEqual([
+      { surface: "path_read", pattern: "/test/project/src/a.ts" },
+    ]);
+    expect(desc.promptDetails.coveredDenies).toStrictEqual({
+      proven: ["src/secrets/*"],
+      family: [],
+    });
   });
 });

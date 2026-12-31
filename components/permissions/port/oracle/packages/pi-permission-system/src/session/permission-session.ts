@@ -1,12 +1,14 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { AuthorizerSelectionLifecycle } from "#src/authority/authorizer-selection";
 import type { ForwardingController } from "#src/authority/forwarding-manager";
-import type { ShellToolsConfig } from "#src/config/config-schema";
+import type { DeclaredCommandEffects } from "#src/config/command-effects-config";
 import type { SessionConfigStore } from "#src/config/config-store";
-import type { PermissionSystemExtensionConfig } from "#src/config/extension-config";
-import type { ExtensionPaths } from "#src/config/extension-paths";
-import { syncPermissionSystemStatus } from "#src/config/status";
-import type { SkillPromptEntry } from "#src/exposure/skill-prompt-sanitizer";
+import type { ReadonlyExtensionConfig } from "#src/config/extension-config";
+import {
+  type ExtensionPaths,
+  type ProtectedRoot,
+  projectSelfProtectedRoots,
+} from "#src/config/extension-paths";
 import {
   ToolSurfaceBaseline,
   type ToolSurfaceObservation,
@@ -16,6 +18,7 @@ import type { ToolCallGateInputs } from "#src/handlers/gates/tool-call-gate-pipe
 import type { PathFlavor } from "#src/path/path-flavor";
 import { PathNormalizer } from "#src/path/path-normalizer";
 import type { InfrastructureReadScope } from "#src/path/pi-infrastructure-read";
+import type { SkillLocation } from "#src/path/skill-files";
 import type { ScopedPermissionManager } from "#src/policy/permission-manager";
 import {
   resolveToolPreviewLimits,
@@ -25,25 +28,30 @@ import {
   getActiveAgentName,
   getActiveAgentNameFromSystemPrompt,
 } from "./active-agent";
-import type { SessionRules } from "./session-rules";
+
+/** A store of what the human set for this session only. */
+interface SessionStore {
+  clear(): void;
+}
 
 /**
  * Encapsulates all mutable session state and exposes operations instead of
  * fields.
  *
  * Replaces the `SessionState` interface + scattered handler field mutations
- * with a single class that owns the `PermissionManager`, `SessionRules`,
- * cache keys, skill entries, and runtime context.
+ * with a single class that owns the `PermissionManager`, cache keys, skill
+ * entries, and runtime context, and clears the session's stores at shutdown.
  *
  * Constructor deps:
  * - `ExtensionPaths` — immutable path constants
  * - `ForwardingController` — polling lifecycle
+ * - `SessionStore`s — each cleared at shutdown, never otherwise used here
  * - `SessionConfigStore` — owns extension config; provides refresh, log, read
  * - `AuthorizerSelectionLifecycle` — authorizer-selection lifecycle forwarded via activate/deactivate
  */
 export class PermissionSession implements ToolCallGateInputs {
   private context: ExtensionContext | null = null;
-  private skillEntries: SkillPromptEntry[] = [];
+  private skillEntries: readonly SkillLocation[] = [];
   private knownAgentName: string | null = null;
   private pathNormalizer: PathNormalizer;
   private readonly toolSurfaceBaseline = new ToolSurfaceBaseline();
@@ -52,7 +60,7 @@ export class PermissionSession implements ToolCallGateInputs {
     private readonly paths: ExtensionPaths,
     private readonly forwarding: ForwardingController,
     private readonly permissionManager: ScopedPermissionManager,
-    private readonly sessionRules: SessionRules,
+    private readonly sessionStores: readonly SessionStore[],
     private readonly configStore: SessionConfigStore,
     private readonly authorizerSelection: AuthorizerSelectionLifecycle,
     private readonly flavor: PathFlavor,
@@ -120,11 +128,13 @@ export class PermissionSession implements ToolCallGateInputs {
   }
 
   /**
-   * Shut down the session: clear rules, skill entries, and deactivate
+   * Shut down the session: clear its stores and skill entries, and deactivate
    * context + forwarding.
    */
   shutdown(): void {
-    this.sessionRules.clear();
+    for (const store of this.sessionStores) {
+      store.clear();
+    }
     this.skillEntries = [];
     this.toolSurfaceBaseline.reset();
     this.deactivate();
@@ -143,9 +153,10 @@ export class PermissionSession implements ToolCallGateInputs {
       projectTrusted ? this.context?.cwd : undefined,
     );
     this.skillEntries = [];
-    // The tool-surface baseline deliberately survives a reload: a reload is
-    // when a relaxed policy arrives, and reseeding from the already-filtered
-    // active set would strand the tool it just un-denied (#873).
+    // Constraint: the tool-surface baseline deliberately survives a reload. A
+    // reload is when a relaxed policy arrives, and reseeding from the
+    // already-filtered active set would strand the tool it just un-denied
+    // (#873).
   }
 
   // ── Tool surface ───────────────────────────────────────────────────────
@@ -164,11 +175,11 @@ export class PermissionSession implements ToolCallGateInputs {
 
   // ── Skill entries ──────────────────────────────────────────────────────
 
-  getActiveSkillEntries(): SkillPromptEntry[] {
+  getActiveSkillEntries(): readonly SkillLocation[] {
     return this.skillEntries;
   }
 
-  setActiveSkillEntries(entries: SkillPromptEntry[]): void {
+  setActiveSkillEntries(entries: readonly SkillLocation[]): void {
     this.skillEntries = entries;
   }
 
@@ -195,8 +206,8 @@ export class PermissionSession implements ToolCallGateInputs {
     return this.knownAgentName;
   }
 
-  // Read by the `index.ts` config-modal adapter closure:
-  // `permissionManager.getComposedConfigRules(session.lastKnownActiveAgentName ?? undefined)`.
+  // Read by the `index.ts` rules-view adapter closure:
+  // `resolver.rulesInEffect(session.lastKnownActiveAgentName ?? undefined)`.
   get lastKnownActiveAgentName(): string | null {
     return this.knownAgentName;
   }
@@ -204,25 +215,19 @@ export class PermissionSession implements ToolCallGateInputs {
   // ── Config ─────────────────────────────────────────────────────────────
 
   /**
-   * Reload merged config from disk, then bring the status bar in step with it.
+   * Reload merged config from disk.
    *
    * When `projectTrusted` is `false`, the project scope is withheld so an
    * untrusted project's runtime config is not merged (#644).
    *
-   * The status sync lives here rather than in `ConfigStore` because it is a UI
-   * side effect of the session, keyed on the session's context: the store
-   * loads and answers, and needs no ctx to do it (#933). Both drivers
-   * (`session_start` and every `before_agent_start`) call this one method, so
-   * the sync has a single home rather than one copy per handler.
+   * The status bar is not config's to set: it shows auto-approve, which lives
+   * in memory and owns its own indicator.
    */
   refreshConfig(
     ctx: ExtensionContext | undefined,
     projectTrusted: boolean,
   ): void {
     this.configStore.refresh(ctx?.cwd, projectTrusted);
-    if (ctx?.hasUI) {
-      syncPermissionSystemStatus(ctx, this.configStore.current());
-    }
   }
 
   /** Write the resolved config path set to the review and debug logs. */
@@ -231,7 +236,7 @@ export class PermissionSession implements ToolCallGateInputs {
   }
 
   /** Read current extension config. */
-  get config(): PermissionSystemExtensionConfig {
+  get config(): ReadonlyExtensionConfig {
     return this.configStore.current();
   }
 
@@ -267,8 +272,17 @@ export class PermissionSession implements ToolCallGateInputs {
    * directory. `undefined` when no aliases are configured. Consumed by the
    * gate pipeline's {@link resolveShellInvocation} consult (#574).
    */
-  getShellToolAliases(): ShellToolsConfig | undefined {
+  getShellToolAliases(): ReadonlyExtensionConfig["shellTools"] {
     return this.config.shellTools;
+  }
+
+  /**
+   * The user's `commandEffects` declarations, scope stamped, which the gate
+   * pipeline hands to `BashProgram.parse` so a declared command's operands
+   * route by their declared effect.
+   */
+  getCommandEffects(): DeclaredCommandEffects {
+    return this.configStore.declaredCommandEffects();
   }
 
   // ── Path normalization ────────────────────────────────────────────────
@@ -280,5 +294,22 @@ export class PermissionSession implements ToolCallGateInputs {
    */
   getPathNormalizer(): PathNormalizer {
     return this.pathNormalizer;
+  }
+
+  // ── Self-protection ────────────────────────────────────────────────────
+
+  /**
+   * The locations an agent's write to is a human-only ask (ADR 0016 §9): the
+   * global roots, plus the project roots under the activated cwd. Before
+   * activation there is no cwd, so only the global roots.
+   */
+  getSelfProtectedRoots(): readonly ProtectedRoot[] {
+    const cwd = this.context?.cwd;
+    return cwd
+      ? [
+          ...this.paths.globalSelfProtectedRoots,
+          ...projectSelfProtectedRoots(cwd),
+        ]
+      : this.paths.globalSelfProtectedRoots;
   }
 }

@@ -4,6 +4,399 @@ All notable changes to pi-goal-x are documented here.
 
 ## [Unreleased]
 
+## [0.39.4] — 2026-12-21
+
+### Fixed
+
+- A one-shot `pi -p` run with `hooks` or `sinks` set crashed with "This extension ctx is stale" and exit code 1. Events now use the project folder read at session start.
+- Events still being sent when pi exits were lost. Shutdown now waits for them, up to five seconds for a slow webhook or `onEvent`.
+- Escape did not stop a running verify command, so you had to wait for it to end (up to five minutes each). It does now, and the goal stays active.
+
+## [0.39.3] — 2026-12-21
+
+Includes #284.
+
+### Fixed
+
+- The `dashboard` look settings (`style`, `pill`, `bar`, `times`, `spacing`, `colors`, `markers`) were read from the settings files but dropped when they were resolved, so they had no effect. They now apply. `colors` and `markers` merge key by key across global, project and profile settings. Reported by @gr00v1n (#283).
+
+## [0.39.2] — 2026-12-21
+
+### Changed
+
+- README: the "Examples" heading is now "Examples of extensibility", so it is clear what the examples are for.
+
+## [0.39.1] — 2026-12-21
+
+Includes #280.
+
+### Added
+
+- `dashboard` look settings: `style` (`panel`, `box` for box lines, `plain`), `pill`, `bar`, `times`, `spacing`, `colors` (theme names or `#rrggbb`) and `markers`. See `docs/customising.md`. Display only; the request is unchanged.
+
+### Changed
+
+- The look settings reuse their wrapped theme while the settings object is unchanged, so a redraw does no extra work.
+
+## [0.39.0] — 2026-12-21
+
+Includes #275, #276 and #277.
+
+### Changed
+
+- The dashboard is now a calm shaded panel with per-task times, replacing the earlier bordered layout.
+
+### Fixed
+
+- Tests: the fake provider in the print-mode e2e tests now closes connections, which fixes a flaky `Connection error: other side closed`.
+
+### Docs
+
+- README: examples with images.
+
+### Changed
+
+- The dashboard is now a calm shaded panel with a status-coloured left edge instead of a box. The status is a pill, the task list has a time column (`12s`, `4m05s`, `1h02m`), the progress bar is slim, and the footer shrinks its hints to fit. It adapts at every width. The audit card uses the same panel.
+- The compact view no longer shows the goal file path (still in the expanded view). With `maxTaskRows: 0` only the current task stays in the list.
+
+## [0.38.1] — 2026-12-21
+
+Includes #272.
+
+### Added
+
+- Docs: four more example modules (`protect-paths`, `changelog-required`, `checkpoint-refs`, `audit-needs-tests`) and `docs/examples/real-world-setups.md` with whole setups and task templates. Every example is now tested.
+
+## [0.38.0] — 2026-12-21
+
+Includes #269 and #270.
+
+### Added
+
+- Extensibility (see `docs/customising.md` and `docs/examples/`). Nothing changes unless you set it, nothing adds a command or a tool, and the request and the tool definitions stay the same.
+  - Module hooks that decide: `beforeComplete` (block, add a note, or approve without a model audit), `beforeTaskStart`, and `onAuditResult` (can only make a verdict stricter). `onEvent` also gets the goal. `module` can be a list of up to 8 files.
+  - `verify` setting: commands that must pass before a completion is audited. A project list runs after you trust it.
+  - `hooks` setting (global file only): a shell command per goal event.
+  - `profiles` and `profile` settings, switched with `/goal-settings profile <name>` or the new row in `/goal-settings`.
+  - `schedule` setting: `quietHours` holds a goal instead of pausing it, and `pauseAtBudgetPercent` pauses a goal at a share of its token budget.
+  - `sinks` setting (global file only): one log file for every project, a webhook, and a markdown note per finished goal.
+  - Task templates: `/goal #name ...` drafts with a markdown file from `.pi/goal-templates/` or `~/.pi/agent/goal-templates/`.
+  - `docs/examples/` has working recipes; `goal-module.mjs` is now `minimal-dashboard.mjs`.
+
+## [0.37.1] — 2026-12-19
+
+Includes #267.
+### Changed
+
+- The customising settings have limits and checks: `maxTaskRows` is 0 to 100, `texts` entries are one line of at most 500 characters (500 entries at most), `instructions` may not contain `[PI GOAL` markers or approval tags, and `$schema` is kept when `/goal-settings` saves. A module gets copies of the goal and event data and can draw at most 50 rows. Odd `texts` keys such as `constructor` are plain keys.
+
+## [0.37.0] — 2026-12-18
+
+Includes #265 (fixes #264).
+
+### Added
+
+- Customising, for #264 (see `docs/customising.md`). Nothing changes unless you set it, and nothing adds a command or a tool.
+  - `dashboard` setting: `mode: "line"` for a one-row dashboard, `borders: false`, `maxTaskRows`, `hideCompleted`, and `rows` to hide single rows.
+  - `texts` setting: your own wording for any text shown in the terminal.
+  - `instructions` setting: extra text for the agent (`goal`), the completion auditor (`auditor`) and guided drafts (`draft`).
+  - `module` setting (global file only): your own JavaScript file with `dashboard(model, ctx)` and `onEvent(event)`. A broken file falls back to the built-in behaviour and shows in `/goal-status`.
+  - Every goal event is now emitted on Pi's event bus as `pi-goal:event:v1`.
+  - `docs/settings.schema.json` gives editors and agents the exact setting names and types.
+
+## [0.36.4] — 2026-12-14
+
+Includes #253, #254, #255, #257, #258, #259, #260, #261 and #262.
+
+### Fixed
+
+- A task list that disappears under the same goal policy (every task removed, or tasks turned off) no longer restarts the retained goal blocks, which cost one full prompt. A line saying there is no task list is added instead.
+- On Pi's Codex provider (`openai-codex-responses`), the goal text no longer ends a request with text the next request drops. Codex continues over its WebSocket only while a request starts with the last request and its reply, so every request-only line (run counts, the one-time token-budget wrap-up, the "latest policy applies" note) made the next one send the whole prompt again. It now uses the same layout as pi-claude-bridge: nothing at the end, notes kept with the task list. This also closes two gaps there: the policy-recency note after a pause or resume, and the budget wrap-up reminder, both still ended the request. The live usage and run-count lines are not sent on Codex. Reported by @caioniehues (#256).
+- Goal tool results keep a short summary of the goal (status, usage, a 200-character objective) instead of a copy of the whole record, which was about 22 KiB for a 50-task goal on every call and filled the session file. The goal itself is unchanged and still lives in its file. Reported by @caioniehues (#256).
+
+### Changed
+- The real-pi print-mode, real-flow, stale-dispatch and tool-input end-to-end files run their tests side by side (print mode 5.6 s to 1.8 s). The random SDK walks now also cover a walk that reaches the limit of twelve retained policy blocks, where the one-time drop is allowed only when the extension itself reports it. A hunt over 192 more seeds on each of five APIs found no extension bug.
+- The end-to-end suite runs in 33 s instead of 45 s. The codemode cases share a few worker processes (13.8 s to 5.6 s), the Pi RPC tests wait for pi's own answer instead of sleeping, and the child-fork fixture no longer holds every request for 6.5 s (session safety 7.9 s to 4.6 s).
+
+- The cache and prompt-prefix tests are much cheaper per walk, so far more seeds run in less time. The real-SDK walks no longer sleep (they wait for the session's own timers to finish), keep their files in memory-backed storage, and run many seeds per process; the in-process provider walks are spread over all cores. The e2e prefix suite now runs 40 real-session walks (8 on each of five APIs, 45 steps) (the whole file, with its other workers, takes about 10 seconds instead of 23), and the provider walks run 32 seeds instead of 8. Test-only.
+- The cache tests now also run Pi's Codex provider over its real WebSocket against a local server that speaks the protocol (no network, account or credit), and a scripted completion auditor that runs multi-step tool loops on the OpenAI-style, Anthropic and Codex APIs. Both were clean, so nothing in the request changes.
+- The cache tests now check every API Pi can send a request with against its caching rule: a prefix cache may drop the request-only last message, a continuation (Pi's Codex provider, pi-claude-bridge) must keep the whole request before. A new test fails when Pi adds an API, or starts sending a continuation id, that is not classified yet. A real-SDK walk runs the Codex provider against a local server and covers token-budget wrap-ups, stall notes and auditor-enabled sessions. Test-only; nothing in the request changes beyond the entry above.
+- Dev tooling and CI are on the latest versions: dev `typebox` 1.4.9 (peer range unchanged, since Pi 1.10 itself ships 1.3), and the pinned `undici`, `minimatch` and `brace-expansion` overrides. GitHub Actions are on their current major versions. Nothing in the request changes, so the prompt cache is unaffected. The dist build still takes `typebox` from the host.
+- Linting moved from ESLint to Oxlint, with the same rules. That drops `typescript-eslint`, which does not support TypeScript 7, so the project is now on TypeScript 7. The type check takes about 2.5 seconds instead of 10, and lint about 0.3 seconds instead of 5.
+
+## [0.36.3] — 2026-12-14
+
+Includes #250 and #251.
+
+### Fixed
+
+- The completion auditor's report is now drawn as Markdown (bold, lists, tables, code) instead of raw text, and the closing `<approved/>` or `<disapproved/>` marker is no longer shown. The marker still decides the verdict, and the stored report is unchanged. Reported by @joyearnaud (#249).
+
+### Changed
+
+- Tests and the dev dependency now run on Pi 1.10.0 (was 1.4.0); the peer range is unchanged (`>=1.4.0 <2.0.0`). Tool schemas now come from `typebox` (which Pi provides to extensions) with a local `StringEnum`, because Pi 1.10 no longer exports `Type` from `@earendil-works/pi-ai`. The schemas are byte for byte the same, so the request and the cache are unchanged. The compiled package now takes `typebox` from Pi too (one copy, as for the other Pi packages).
+- Tests that wait for lazily loaded dialogs and widgets now wait by the clock instead of by a fixed number of event-loop ticks, so they no longer fail on a slow or cold machine (they failed against Pi 1.10.0).
+
+## [0.36.2] — 2026-12-13
+
+Includes #239, #241, #242, #243, #244, #245 and #246.
+
+### Changed
+
+- Starting pi with a goal is faster: the drafting tools, the draft prompts and the Oracle load only when a draft starts or is restored, or when the Oracle runs. The engine loads 75 files instead of 84 (519 KB instead of 594 KB); `session_start` with a goal takes about 68ms instead of 85ms once warm, and about 1.0s instead of 1.1s on the first start after an install. The request, the tools and the cache are unchanged.
+
+### Fixed
+
+- `pi -p "/goal <topic>"` (and `/goal-tweak`) no longer ends with a "ctx is stale" error and no goal. A one-shot run now waits for the draft turn to finish, and the proposal confirms itself because there is no user to ask.
+- In print and JSON mode (`pi -p`), `set_goal_tasks` (and the draft and tweak confirmations) no longer end the run either. There is no auto-continue there, so the run stopped after the tool call. Interactive sessions are unchanged.
+- In print and JSON mode (`pi -p`), `create_goal` no longer ends the run. There is no auto-continue there, so the run stopped with no output and the rest of the prompt was dropped. The model now carries on in the same turn. Interactive sessions are unchanged. Reported by @subashc2023 (#238).
+
+## [0.36.1] — 2026-12-08
+
+Includes #233, #234, #235 and #236.
+
+### Fixed
+
+- A verify command that times out is now killed, so it no longer keeps running in the background.
+
+### Changed
+
+- Tests and CI run faster: slow tests were sped up, the test parts are balanced, the prefix tests and the controls walkthrough run their cases side by side, and the compile step now happens only at release.
+
+## [0.36.0] — 2026-12-07
+
+Includes #227.
+
+### Changed
+
+- Starting pi is much faster. A session with no goal loads only a small shell that registers the same tools, commands and event hooks as before; the code that works on a goal loads when a goal exists or a command or tool runs. The published package now also carries the extension compiled to plain JavaScript (`dist/`, built when the package is packed), so pi no longer transpiles about 600 KB of TypeScript on the first start after an install. In our measurements, loading with a warm cache went from about 59ms to about 6ms, and the first start after an install from about 1.5s to about 35ms. `session_start` in a project with a goal went from about 70ms warm and 1s cold to about 30ms either way; with no goal it costs about 1ms. A git checkout has no `dist/` and runs the TypeScript as before. The tool list and the request are unchanged, so the prompt cache is untouched. Reported by @4shadowed (#218). Run `npm run bench:load` and `npm run bench:goal` (add `-- --cold` for a first start) to measure.
+
+## [0.35.7] — 2026-12-07
+
+Includes #222.
+
+### Fixed
+
+- A `/goal-tweak` draft stayed open after you focused another goal, and held back that goal's continuation. Focusing another goal now ends a tweak draft about the first.
+- `/goal-resume`, "Resume paused goal?" on session start, and a confirmed `/goal-tweak` that revives a paused goal showed the goal as running but sent no turn when an old tweak draft was still open (a draft is restored with the session). The draft now ends first. Reported and fixed first by @yanhuojiyusheng (#219, #220).
+
+### Added
+
+- A prompt cache warning is now also written to the goal ledger and shown in the activity feed (`goal_cache_warning`, with the hit rate and token counts), so you can see afterwards when the cache broke. The toast alone was gone once it scrolled away. Reported by @whiletrue57 (#221), who also proposed the approach.
+
+## [0.35.6] — 2026-12-03
+
+Includes #214 and #215.
+
+### Fixed
+
+- On `claude-bridge` (pi-claude-bridge), every request ended with a goal text that the next request dropped. The bridge keeps everything it is sent, so it could not extend its session and cached the whole prompt again on every request (78k to 106k tokens in the report). On providers that replay history, the usage and context lines and the idle pacing line are no longer sent, and the other notes (run count, waits, stalls, reminders after compaction) go with the task list, which is only added when it changes. Reported by @paxcalpt (#213), who also proposed the approach.
+
+## [0.35.5] — 2026-11-30
+
+Includes #207 to #211.
+
+### Fixed
+
+- The token budget and `tokensUsed` missed the last request of a goal: the turn that completes, pauses or blocks the goal was dropped because the goal was no longer active when the turn ended. It also never counted the completion auditor or the Blocker Oracle, so a goal with an audit used more tokens than it showed. Both are now counted, including rejected, interrupted and failed audits. Reported by @Djony21x (#203).
+- The auditor and the Blocker Oracle now shut down the extensions they start (`auditorProjectResources`, `oracle.projectResources`) before disposing the child session, as Pi does for its own sessions. Before, a watcher or timer in such an extension could stay alive and fail later with a stale-context error. Reported by @Djony21x (#205).
+- The goal confirmation dialog showed only the first task when its contract wrapped onto a second line, and hid later tasks without saying so. The task list now stays whole, and when the terminal is too short for it the dialog says how many lines are left out. Reported by @Djony21x (#204).
+
+- Goal blocks restarted on every request when another extension added a note at the end of each request and dropped it from the next one (pi-lens does this on providers where it does not keep its findings). The notes have no time stamp, so we took the end of history to have been rewritten and moved the blocks to the end each time, which loses the cache from the first block on. Blocks now stay before such notes, and move up to where the notes start if they were placed after one. Found by running pi-lens against a mock provider (#187).
+
+- After a reload, the old extension kept answering host RPC requests beside the new one (Pi keeps one event bus across reloads). A host could get "unavailable" from the old extension, or two replies to one action. Each session now answers only while it is open.
+- Terminal lines wider than the terminal: the audit progress and result widgets, the "no goal focused" panel, the "… +N more" rows of the question dialog, and the task list confirmation box could draw past the edge in a narrow terminal, and the confirmation box threw at one column. All are cut to the terminal width now.
+- Old checkpoint messages for a blocked or budget-limited goal showed their status as "unknown".
+
+### Changed
+
+- The auditor code is loaded when an audit or Oracle consultation first runs, not at startup. This keeps the startup size under its limit and changes nothing else.
+
+### Added
+
+- Host RPC now reaches everything: `action` `command` runs any slash command by id, `settings.set` and `settings.unset` change settings with the same checks and effects as `/goal-settings`, and a new `settings` method reads them. Hosts that run Pi as a process can now do all that a terminal user can. Nothing is added to any request.
+- Tests for the classes of bug behind #203, #204 and #205: the real auditor and Oracle run through the real SDK (every request counted, every child extension shut down), the lifecycle fuzz now checks token counts, host RPC replies and dashboard widths after every step, and a render fuzz draws every dashboard and dialog at random terminal sizes. The heavy scale-ups are opt-in (`FUZZ_TO`, `RENDER_FUZZ_TO`); the default run stays fast.
+- Host RPC: a host that runs Pi as a process (a web app, an editor, a workspace tool) can now show the goal dashboard and control it over Pi's event bus. `snapshot` returns the same model the terminal dashboard draws; `action` runs pause, resume, refresh, the auditor on or off, abort audit, focus and complete task through the existing code paths, with the existing task rules. It adds nothing to a request, tool or prompt, and loads on the first request. See `docs/host-rpc.md`. Based on the idea and wire format of #206 by @YsDirector, who built the first version and checked it against a real host; the code is new.
+- `/goal-status verbose` and the cache-drop warning now also say whether the start of the request stayed the same between requests, and if not, what changed first: the tool list, the system prompt, or an earlier message. A miss caused by another extension (for example one that changes tools or edits history) can now be told apart from one caused by us. It only reads the request, so it adds nothing to it (#187).
+
+## [0.35.4] — 2026-11-28
+
+Includes #188 to #194 (prompt cache fixes for #187) and #197.
+
+### Fixed
+
+- `auditorProjectResources` and `oracle.projectResources` did not load anything: the option we passed is not part of the Pi SDK, so the child session fell back to an empty settings manager and never found the packages registered in `settings.json`. A permission extension therefore never applied to the auditor or the Oracle. They now load the same packages and extensions as the main session and start them. The default (off) is unchanged and still loads no extensions; the docs now say plainly that this is not a sandbox. Reported by @Djony21x (#196).
+- A restart or `/resume` could miss the saved goal blocks, or mix them with older ones, in three cases: blocks dropped and added again at the same place on a different history, a restart that could not restore followed by new blocks, and a note added to a message by another extension. Found by a new random test; the saved blocks are also about a third of the size they were.
+- Another extension that edits the newest message on every request (to add a time stamp, for example) made the goal blocks jump to the end of the conversation each time. The cache was lost from the first goal block on, so a long conversation missed almost entirely on every request while a goal was active. A message that is the same message with new text now leaves the blocks where they are. Many edited messages at once, or a different message in the same place, still count as a rewrite.
+- `/goal-status verbose` and the cache-drop warning now say when the goal blocks were last restarted and why, so a cache problem can be traced to its cause.
+- Pause and resume cycles no longer reset the prompt cache every sixth time. Each cycle repeated the full policy block, and at 12 blocks the retained blocks were dropped, so the whole conversation went uncached once. A policy that returns to an earlier text now adds a one-line pointer to the block already in history.
+- A `/reload` no longer drops the retained goal blocks. The next request keeps the cached prefix when the conversation is unchanged.
+- A process restart or `/resume` no longer drops the retained goal blocks. They are saved in the session file and checked against the history before reuse.
+- Switching straight to another goal, or changing a goal's objective, verification contract or sisyphus mode, no longer resets the prompt cache. The new policy block and task list are added at the end.
+- Ending a goal no longer makes the next request a full prompt-cache miss. The goal blocks already sent used to be dropped when the goal completed, which moved everything after them. They now stay, and one short block says no goal is active. The same goes for an open goal draft (the goal is put on hold), a stale checkpoint and a pool of unfocused goals. Starting a new goal after one ended no longer resets them either (#187).
+- A message that could not be copied for the history check (a class instance in a tool result, for example) made every request look rewritten and reset the goal blocks each time. It is now compared by a hash of its JSON.
+- A host that gives no session id now gets the same retained blocks as one that does, keyed by its session object. Before, nothing was kept and each request broke the prefix.
+- The busiest session is no longer the first one dropped when many session and model combinations have been seen.
+- Starting another session in the same process (an SDK host with two sessions, for example) wiped the first session's retained goal blocks, so its next request lost the cache from the first block on. A start now forgets only its own conversation.
+- A restart, `/resume` or `/tree` move rewrote every saved goal block into the session file even when nothing had changed (up to about 24 KiB each time). Restoring now keeps what is live, so only real changes are saved.
+- After a stale checkpoint or an unfocused reminder, a switch to a goal without tasks left the old goal's task list as the only one in history. It is now voided like a direct switch.
+- The `[PI GOAL RESTORED]` pointer named a policy only by its first line, which every policy of one goal shares, so after a tweak it could point at the outdated block. It now names the block by number.
+- Opening a goal draft while a goal was active (or hiding the unfocused reminder) dropped every retained block and lost the cache. The blocks now stay and a `[PI GOAL ON HOLD]` block says to set them aside, as the docs already said.
+- A session pushed out of the tracked set no longer keeps its saved-state record, so its next start writes a full, clean set.
+- Tests: `tests/support/mock-anthropic-cache.mjs` models Anthropic's cache (breakpoints, 20-block lookback, 1024-token minimum, 5-minute and 1-hour lifetimes, hits renewing them) and reports `cache_read_input_tokens` and `cache_creation_input_tokens`. Real SDK sessions run against it, in random walks, and assert that what one request cached the next one reads.
+- A failed save (a full disk, say) could leave the session file out of step with what was live: later saves built on a gap, and a restart brought back blocks that had been dropped or missed ones that were current. The next save now starts over with a reset.
+- Damaged session entries (a wrong type, a reordered block) could throw while restoring or put a block inside a tool batch. They are now skipped, and blocks saved out of order are not restored.
+- Tests: long random walks through models of OpenAI, Gemini, DeepSeek, xAI, Bedrock and OpenRouter caching as well as Anthropic's, with shrinking to the shortest failing list, plus random walks of the goal tools and commands. See `docs/prompt-caching.md`.
+
+## [0.35.3] — 2026-11-26
+
+Includes #183 and #185.
+
+### Added
+
+- A goal that goes four automatic turns in a row without a tool call is now paused, with the reason shown. Before, a reply like "Standing by" was followed by another full request, again and again, until a run limit stopped it. Any tool call resets the count. Change it with `maxIdleTurns` (`0` turns it off). It stays off for people who turned on slow repeated idle replies.
+- Other extensions can hold continuation while background work runs, by sending `pi-goal:busy` with a job count. No turns are queued while jobs run, and one goes out when they finish, or after 60 minutes if a job never reports back. See `docs/advanced-usage.md` (#124).
+- A verification contract can name a command, such as ``Verify command: `npm test` ``. It runs before the auditor. If it fails, the completion is rejected without an audit; if it passes, the auditor gets its output. A command only runs after you have confirmed it in a draft, a tweak or `/goal-direct`, and the trust list is kept in your Pi agent folder, not the project.
+- Optional audit limits, both off by default: `auditorTimeoutMinutes` and `auditorMaxToolCalls`. An audit that goes past either is stopped without a verdict, and the goal stays open.
+- `/goal-status verbose` shows how much of the prompt the provider read from its cache, and a warning appears if hits fall to nearly zero twice in a row after working well.
+- `maxGoalMinutes` pauses a goal after that many minutes of active time.
+- `draftStyle: "propose"` makes `/goal` and `/sisyphus` draft at once and list their assumptions, instead of asking questions first (#120).
+
+### Changed
+
+- The `Goal snapshot: …` usage line is only sent to the model when the goal has a token budget or `showContextUsage` is on. It changed on every request and could be read as context running out (#76). The goal policy block loses one sentence when there is no budget, so the first request after upgrading is uncached for that block.
+- After compaction, the resync text lists the evidence of the five most recently completed tasks, so what the agent already found out is not lost.
+- The draft prompt tells the agent about the verify command.
+
+### Removed
+
+- The `PI_GOAL_PROMPT_PROFILE=legacy-v1` fallback. It was meant to last one minor release.
+
+### Fixed
+
+- Saving a setting now waits up to 5 seconds for the settings lock instead of 1. On a busy machine a second writer could time out with "Timed out acquiring the settings lock" (seen as a flaky test in CI, noted by @selimerunkut on #184).
+
+## [0.35.2] — 2026-11-26
+
+Includes #179 to #181.
+
+### Fixed
+
+- `/goal-refresh` now picks up a goal file that was edited in place. It used to report "no changes" and keep serving the old copy, most visibly with a shared goals folder (#178, thanks to @selimerunkut). It also lists goals whose revision changed.
+- A phase whose subtasks have all ended is now named in the task list, so the agent closes it instead of moving on to the next phase (#176, thanks to @yanhuojiyusheng for the report and PR #177).
+- Turning the auditor off in the global settings file (or by environment) now skips the audit. Completion only looked at the project file, so the audit still ran. The "audit started" message and ledger entry also show the auditor model you actually configured.
+- `/goal-refresh` now notices a change to the global settings file instead of saying "no changes".
+- A skipped Sisyphus step now counts as done, so the "step N of M" display moves on to the next step.
+
+### Changed
+
+- Goal turns are faster and gentler on slow disks, with no change to prompts or behavior. Checking the history on every request no longer gets slower as a session grows (a goal turn at 2.8 MiB of history went from 32 ms to 7 ms). A turn saves the goal file once instead of twice, so file operations per turn fall from 44 to 22. Locks and goal writes skip needless folder checks. `/goal-settings`, `/goal-status` and `/goal-recovery` load when first used. Prompt-cache results are identical.
+
+## [0.35.1] — 2026-11-24
+
+Includes #161.
+
+### Changed
+
+- Prompt caching is tighter. A pause, resume, or change to limits or settings no longer resets the cached prompt: the new goal policy is appended and marked as the one that applies. The task list no longer resets every 32 changes. Usage, run counts, waits and one-shot reminders now go at the end of each request and are never kept, so they cannot go stale. In simulated sessions uncached input tokens fall by 23% to 41%. Thanks to @xulongwu4 for the report and @chem for the analysis (#108).
+
+## [0.35.0] — 2026-11-24
+
+Includes #140 to #159.
+
+### Added
+
+- Text shown in the host UI (notices, dialogs, status line, dashboard, command descriptions, settings report) can now be translated. English stays the default and reads the same. Choose a language with the `locale` setting or `PI_GOAL_LOCALE`; see `specs/2026-11-24-localisation/TECH.md` for adding one. No translations are included yet. Credit to @xiaoliu10 for raising it (#119).
+
+### Changed
+
+- The Escape-during-audit dialog and the task list confirmation share one dialog. Their footers no longer run past the border on a narrow terminal, and a host that cannot show the Escape dialog now keeps the goal working instead of failing.
+- Internal restructuring with no user-facing change: the goal state is split into session state, focus, lifecycle, progress, watch and view services, and the questionnaire, ledger, settings menu, task tools and drafting tools are split into smaller modules. The architecture and agent flow docs match the new layout.
+- Internal cleanup with no other behavior change: settings resolve from one table, production code that only tests used is gone, helpers used by one module are no longer exported, and test suites are named after what they cover.
+
+## [0.34.2] — 2026-11-24
+
+Includes #136 and #137.
+
+### Added
+
+- `/goal-resume <text>` sends the text to the agent. Before, it was dropped silently. Thanks @TheNumberOne (#96).
+
+### Removed
+
+- The undocumented `PI_GOAL_DEBUG` keybindings, debug panel and mock audit.
+
+### Changed
+
+- The goal tool list no longer changes with goal status, focus or drafting, so these no longer throw away the provider's prompt cache. The drafting tools are always listed; the goal tools are blocked during a draft instead of hidden. Only `disableTasks` changes the list. Thanks @quantforge-br and @wuhaoyujerry (#126, #134).
+- The drafting tools are smaller, since every request now carries them. `goal_question` is merged into `goal_questionnaire`, which takes one or more questions. `propose_goal_draft` no longer takes `sisyphus`; the draft already knows its mode, and an old call that sends it still works. Drafting rules moved from tool guidance in the system prompt into the draft prompt.
+- Task updates no longer reset the cached prompt. The task list now sits in the goal snapshot next to usage and runs (#108). Thanks @xulongwu4.
+- With open goals but none focused, the reminder no longer tells the agent to stop work. It says goal tracking is off and the agent should do what the user asks (#135, #129).
+- A goal that a provider error has stopped is paused with the error as the reason, instead of showing as running with nothing scheduled. The same applies when a configured recovery limit runs out. HTTP 499 now gets the normal outage retry (#125).
+- Internal cleanup with no behavior change: remove unused code, share one file lock and one atomic writer across goal files, ledger checkpoints and settings, rename modules after what they hold, share one test host, enforce unused-symbol and tab-indentation checks, and move superseded design documents out of `docs/` and the npm package.
+
+### Fixed
+
+- During a guided draft, the agent no longer sees the goal block that asks for `update_goal`, or the unfocused reminder, and no automatic continuations run. Thanks @LightYourJourney (#130, #129, #131).
+- On resume, the "which goal" and "resume paused goal" questions are asked only in the terminal. Over RPC they stalled `session_start`. Thanks @yilmazff (#132, #133).
+- `update_goal_task` works with Google models. Its schema no longer has an empty enum value; a blank `status` is still accepted. Thanks @Kyou12138 (#128).
+- The drafting prompt says the goal's sections go inside `objective`, so models stop passing them as separate arguments. Thanks @SamYue1 (#122, #121).
+- Settings writes no longer leak a file descriptor when syncing the settings directory, and keep the file's permissions under a stricter umask.
+- The test runner starts on Windows (`--import` is passed as a file URL).
+
+## [0.34.1] — 2026-10-27
+
+Includes #118.
+
+### Fixed
+
+- Complete session cleanup after Pi invalidates a context, keep outgoing writes in their original project, and settle interrupted completion audits once against the audited goal. A newer unfinished audit no longer shows an older verdict (#113, #109).
+- Accept provider-filled empty `update_goal` arguments and payload-free ready filler alongside lifecycle status. Report real field conflicts as tool errors before flushing pending work (#115, #117).
+- Exclude skipped tasks from pending counts so complete-and-skipped task trees can reach the independent completion auditor (#110, #111).
+- Leave every Goal shortcut to a focused Pi dialog or foreign capturing overlay, including Escape and remapped pause keys (#114, #116).
+
+### Changed
+
+- Hide context-window occupancy in new goal prompt snapshots by default. Enable `showContextUsage` in `/goal-settings` to display it; accounting, budgets, compaction and retained prompt prefixes keep their existing behavior (#112).
+
+## [0.34.0] — 2026-10-24
+
+Includes #107.
+
+### Changed
+
+- Require Pi 1.4 or newer (1.x) and Node 22.19 or newer. Use native prompt preparation and remove older-host compatibility checks.
+
+### Fixed
+
+- Reject stale goal checkpoints without pausing or changing the replacement goal; valid saved work can continue after rejection (#104).
+- Preserve Pi's system prompt and tool deltas from the first request, including across goal context filtering, model changes and compaction (#97).
+- Accept matching redundant task arguments and empty optional task IDs; reject conflicting fields and malformed batches without partial changes (#91, #92).
+- Retry brief Windows sharing failures during atomic file replacement, with bounded delays and cleanup of failed temporary writes (#94).
+
+## [0.33.0] — 2026-10-24
+
+Includes #105 and #106.
+
+### Added
+
+- A Controls screen in `/goal-settings` for command names and aliases, every public goal shortcut, goal-dialog keys and project/global inheritance. Commands can use subcommands such as `/goal edit`; `/goal-settings` stays available for recovery.
+- Configurable pause order: stop goal and turn together (the default), pause the goal first, or stop the turn first and wait for the user. Moving the pause key keeps Pi's interrupt available as a turn-only stop.
+
+### Changed
+
+- Controls keep the saved pause choice selected, show inheritance on narrow screens, and support paging through long lists. Questionnaire hints follow remapped keys while answer editing keeps Pi's text controls.
+- CI uses three jobs for the same seven Pi versions, combines duplicate checks, runs isolated workflows concurrently, and skips runtime work for prose/assets-only changes.
+- Develop and test against Pi 1.4.0. Use its native custom-turn prompt preparation while retaining the fallback for older hosts, honor startup cancellation, and run CLI checks against the repository's SDK.
+- Accept `max` thinking for the completion auditor and blocker Oracle in settings and the selector.
+
+### Fixed
+
+- Skip audit-message settlement callbacks whose Pi context was invalidated by session replacement or reload, preserving replacement-session messages and scheduling intent (#90).
+- Goal execution requests use the current Pi prompt and tool profile from their first request, including direct creation, draft confirmation, resume and reload. This fixes stale or missing prompt guidance on structured-transcript hosts without changing host internals.
+- Restore immediate continuation by default. Enable **slow repeated idle replies (opt-in)** in `/goal-settings` → **Advanced execution** (`idleContinuationBackoff: true`) to slow repeated idle replies (#100). Delays persist and can be disabled live. Set a finite `maxAutonomousRuns` for a hard stop; pacing alone does not guarantee loop termination.
+- Expose the project/global settings scope switch and keep delay timing and resume controls visible in the compact widget.
+
 ## [0.32.3] — 2026-10-02
 
 ### Fixed

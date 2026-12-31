@@ -15,7 +15,6 @@ import (
 
 const (
 	extensionID   = "pi-subagents"
-	loaderName    = "subagents_enable"
 	subagentName  = "subagent"
 	asyncWidget   = "subagent-async"
 	promptSnippet = "For operator-requested delegation, use subagents; compose multi-child work in one workflow call."
@@ -37,45 +36,6 @@ func toolDefs() map[string]toolDef {
 	return defs
 }
 
-// nextSelection is the active tool list after subagents_enable (include) or at session start: the subagent tool added or
-// removed, the loader kept, no duplicates (the original's setSelection).
-func nextSelection(active []string, include bool) []string {
-	var next []string
-	for _, n := range active {
-		if include || n != subagentName {
-			next = append(next, n)
-		}
-	}
-	if include {
-		next = append(next, subagentName)
-	}
-	has := false
-	for _, n := range next {
-		has = has || n == loaderName
-	}
-	if !has {
-		next = append(next, loaderName)
-	}
-	seen := map[string]bool{}
-	uniq := []string{}
-	for _, n := range next {
-		if !seen[n] {
-			seen[n] = true
-			uniq = append(uniq, n)
-		}
-	}
-	return uniq
-}
-
-func setSelection(ctx sdk.Context, include bool) error {
-	active, err := ctx.GetActiveTools()
-	if err != nil {
-		return err
-	}
-	ctx.SetActiveTools(nextSelection(active, include))
-	return nil
-}
-
 func textResult(text string, isError bool) sdk.ToolResult {
 	return sdk.ToolResult{Content: text, IsError: isError}
 }
@@ -88,10 +48,6 @@ func init() {
 		return manageOutcome(getAgent(ctx.Cwd(), params))
 	})
 }
-
-// extensionHooks add what a slice registers (tools, commands, events, flags) to the extension. A slice appends its hook from
-// an init() in its own file, so no slice edits Extension() for another.
-var extensionHooks []func(e *sdk.Extension)
 
 // manageOutcome is the tool result of a management action.
 func manageOutcome(r manageResult) (any, error) {
@@ -106,36 +62,41 @@ func manageOutcome(r manageResult) (any, error) {
 func Extension() *sdk.Extension {
 	e := sdk.New(extensionID)
 	defs := toolDefs()
+	cfg := loadExtensionConfig()
 
-	// The tools the original registers besides subagent: a wait tool and the supervisor channel are declared so the
-	// model sees the same tools, and refuse (refuse.go).
-	e.RegisterTool(sdk.ToolDefinition{Name: "bg_wait", Label: "Wait for Background Work", Description: defs["bg_wait"].Description, Parameters: defs["bg_wait"].Parameters,
-		Execute: refuseTool("waiting for background work (`bg_wait`)")})
+	// Bind the session's event bus on each tool call too: a host that never fired session_start (or a tool test) still
+	// gets the lifecycle and jobs-changed events, and a session_start binding covers commands and restored runs.
+	guard := func(fn sdk.ToolFunc) sdk.ToolFunc {
+		return func(ctx sdk.Context, params map[string]any) (any, error) {
+			bindHostEvents(ctx)
+			if cfg.issue != "" {
+				return nil, sdk.NewToolError(cfg.issue)
+			}
+			return fn(ctx, params)
+		}
+	}
+
+	// The nine v0.91 core tools without subagent_workflow (workflow scripts are refused by the port): subagent starts
+	// children, and the other seven manage them from their own tools. subagent_wait is declared and refused (bg_wait
+	// was never ported). contact_supervisor is the child's question channel (contact.go), declared only in a delegated
+	// child where it works — a top-level session has no supervisor of its own to contact.
+	registerTool := func(name, label string, fn sdk.ToolFunc) {
+		def := defs[name]
+		e.RegisterTool(sdk.ToolDefinition{Name: name, Label: label, Description: def.Description, Parameters: def.Parameters, Execute: guard(fn)})
+	}
 	e.RegisterTool(sdk.ToolDefinition{
-		Name: loaderName, Label: "Enable Subagents", Description: defs[loaderName].Description, Parameters: defs[loaderName].Parameters,
-		PromptSnippet: "pi-subagents is installed. For authorized specialist, independent-review, or parallel work, call subagents_enable, then subagent. Authorization must come from the current request or applicable instructions; complexity alone is not authorization.",
-		Execute: func(ctx sdk.Context, _ map[string]any) (any, error) {
-			if err := setSelection(ctx, true); err != nil {
-				return sdk.ToolResult{Content: "Activation failed: " + err.Error(), IsError: true, Details: map[string]any{"missing": []string{subagentName}}}, nil
-			}
-			active, _ := ctx.GetActiveTools()
-			ok := false
-			for _, n := range active {
-				ok = ok || n == subagentName
-			}
-			if !ok {
-				return sdk.ToolResult{Content: "Activation failed: subagent.", IsError: true, Details: map[string]any{"missing": []string{subagentName}}}, nil
-			}
-			return sdk.ToolResult{
-				Content: "Enabled: subagent. On the next model request, call subagent({action:\"list\",capabilities:true}) for current capabilities. Some providers, such as bridges to another agent SDK, fix the tool list for a whole prompt. With those, subagent appears only after the next user prompt, so do not retry it in this one. The operator can start Pi with --exclude-tools subagents_enable to keep subagent always available.",
-				Details: map[string]any{"enabled": []string{subagentName}},
-			}, nil
-		},
+		Name: subagentName, Label: "Subagent", Description: defs[subagentName].Description, Parameters: defs[subagentName].Parameters,
+		PromptSnippet:    promptSnippet,
+		PromptGuidelines: []string{"Do not invoke subagents unless the operator requested delegation directly or through applicable instructions."},
+		Execute:          guard(executeSubagent),
 	})
-	e.RegisterTool(sdk.ToolDefinition{Name: "subagent_supervisor", Label: "Subagent Supervisor", Description: defs["subagent_supervisor"].Description, Parameters: defs["subagent_supervisor"].Parameters,
-		Execute: refuseTool("the supervisor channel (`subagent_supervisor`)")})
-	// contact_supervisor is the child's question channel (contact.go): declared only in a delegated child, where it
-	// works — a top-level session has no supervisor of its own to contact.
+	registerTool("subagent_agents", "Subagent Agents", executeAgentsTool)
+	registerTool("subagent_status", "Subagent Status", executeStatusTool)
+	registerTool("subagent_steer", "Subagent Steer", executeSteerTool)
+	registerTool("subagent_resume", "Subagent Resume", executeResumeTool)
+	registerTool("subagent_stop", "Subagent Stop", executeStopTool)
+	registerTool("subagent_wait", "Subagent Wait", refuseTool("waiting for background work (`subagent_wait`)"))
+	registerTool("subagent_reply", "Subagent Reply", executeReplyTool)
 	if os.Getenv("PIG_SUBAGENT") == "1" {
 		e.RegisterTool(sdk.ToolDefinition{
 			Name: "contact_supervisor", Label: "Contact Supervisor",
@@ -150,22 +111,17 @@ func Extension() *sdk.Extension {
 			Execute: executeContactSupervisor,
 		})
 	}
-	e.RegisterTool(sdk.ToolDefinition{
-		Name: subagentName, Label: "Subagent", Description: defs[subagentName].Description, Parameters: defs[subagentName].Parameters,
-		PromptSnippet:    promptSnippet,
-		PromptGuidelines: []string{"Do not invoke subagents unless the operator requested delegation directly or through applicable instructions."},
-		Execute:          executeSubagent,
-	})
 
-	e.Command("run-chain", "Run a .chain.md chain: /run-chain <chain> <task> (Go port addition)", runChainCommand)
-	e.Command("subagents-fleet", "Show the subagent fleet inspector (Go port: the original's SubagentFleetComponent; its text view without a UI): /subagents-fleet", fleetCommand)
+	if cfg.issue == "" && cfg.enableSlashCommands {
+		e.Command("run-chain", "Run a .chain.md chain: /run-chain <chain> <task> (Go port addition)", runChainCommand)
+		e.Command("subagents-fleet", "Show the subagent fleet inspector (Go port: the original's SubagentFleetComponent; its text view without a UI): /subagents-fleet", fleetCommand)
+	}
 
 	// completion notices render in the transcript as one compact ● line (notify.go)
 	e.MessageRenderer(subagentNotifyType, notifyRenderer)
 
 	e.OnEvent(sdk.EventSessionStart, func(ctx sdk.Context, _ map[string]any) (any, error) {
-		// the subagent tool stays out of the model's tools until subagents_enable is called
-		_ = setSelection(ctx, false)
+		bindHostEvents(ctx)
 		// The original asks git for the repository root while it starts (recovery of its worktrees); the port probes the
 		// same way and has no worktrees to recover.
 		_, _ = ctx.Exec("git", []string{"-C", ctx.Cwd(), "rev-parse", "--show-toplevel"})
@@ -222,19 +178,6 @@ func Extension() *sdk.Extension {
 		fleet.setSink(func(rows []string) { _ = ctx.SetWidget(asyncWidget, rows) })
 		return nil, nil
 	})
-	e.OnEvent(sdk.EventBeforeAgentStart, func(ctx sdk.Context, _ map[string]any) (any, error) {
-		active, err := ctx.GetActiveTools()
-		if err != nil {
-			return nil, nil
-		}
-		for _, n := range active {
-			if n == loaderName {
-				return nil, nil
-			}
-		}
-		ctx.SetActiveTools(append(active, loaderName))
-		return nil, nil
-	})
 	e.OnEvent(sdk.EventSessionShutdown, func(ctx sdk.Context, _ map[string]any) (any, error) {
 		// the last snapshot of the session's fleet — a run still going is recorded paused — before stopAll cancels
 		// its child; it also silences every later write, so those cancellations cannot rewrite it as `stopped`
@@ -249,32 +192,11 @@ func Extension() *sdk.Extension {
 		releaseBridgeListeners() // the pair this session bound at start
 		closeInspectTempFiles()  // the inspect snapshots' blocking handles close, then the copies are removed
 		fleet.setSink(nil)
+		fleetJobsEventEnabled.Store(false)
 		_ = ctx.SetWidget(asyncWidget, nil)
 		return nil, nil
 	})
-	for _, hook := range extensionHooks {
-		hook(e)
-	}
 	return e
-}
-
-// executeSubagent runs a management action (list, get) or one agent; every other input is refused (refuse.go).
-func executeSubagent(ctx sdk.Context, params map[string]any) (any, error) {
-	action := ""
-	if v := params["action"]; v != nil {
-		s, isString := v.(string)
-		if !isString || jsTrim(s) == "" {
-			return nil, sdk.NewToolError("action must be a non-empty management/control action, or omit action and use workflowScript.")
-		}
-		action = jsTrim(s)
-	}
-	if msg := refuseUnsupported(params, action); msg != "" {
-		return nil, sdk.NewToolError(msg)
-	}
-	if action == "" {
-		return runOne(ctx, params)
-	}
-	return actions[action].run(ctx, params)
 }
 
 // explicitOK is a successful result that says so (the original's tool results carry isError: false).
@@ -343,24 +265,40 @@ func runOne(ctx sdk.Context, params map[string]any) (any, error) {
 	if msg := nestedBlocked(os.Getenv); msg != "" {
 		return nil, sdk.NewToolError(msg)
 	}
+	requested, _ := params["cwd"].(string)
+	requestCwd := resolveRequestedPath(ctx.Cwd(), requested)
+	trusted := ctxProjectTrusted(ctx)
 	scope := ResolveExecutionAgentScope(params["agentScope"])
-	d := DiscoverAgents(ctx.Cwd(), scope)
+	if !trusted && scope == ScopeProject {
+		return nil, sdk.NewToolError(projectScopeTrustMessage(requestCwd))
+	}
+	d := DiscoverAgentsTrusted(requestCwd, scope, trusted)
 	a, msg := ResolveAgentName(name, d.Agents)
 	if a == nil {
 		if diag := blockingDiagnostic(name, nil, d.Diagnostics); diag != nil {
 			msg = fmt.Sprintf("Agent '%s' has invalid configuration: %s", name, diag.Error)
 		} else if msg == "" {
-			msg = fmt.Sprintf("Unknown agent '%s'. Available: %s.", name, strings.Join(sortedNames(d.Agents), ", "))
+			avail := strings.Join(sortedNames(d.Agents), ", ")
+			if avail == "" {
+				avail = "none"
+			}
+			if suggestion := suggestAgentName(name, d.Agents); suggestion != "" {
+				msg = fmt.Sprintf("Unknown agent '%s'. Did you mean '%s'? Available: %s.", name, suggestion, avail)
+			} else {
+				msg = fmt.Sprintf("Unknown agent '%s'. Available: %s.", name, avail)
+			}
 		}
 		return nil, sdk.NewToolError(msg)
 	}
-	defaults, err := subagentSettingsFor(ctx.Cwd(), scope)
+	if msg := assertNoToolModifierEntries(a.Name, a.Tools); msg != "" {
+		return nil, sdk.NewToolError(msg)
+	}
+	defaults, err := subagentSettingsForTrusted(requestCwd, scope, trusted)
 	if err != nil {
 		return nil, sdk.NewToolError(err.Error())
 	}
 	withDefaults := defaults.apply(*a)
 	a = &withDefaults
-	requested, _ := params["cwd"].(string)
 	cwd, err := resolveRunCwd(ctx.Cwd(), requested)
 	if err != nil {
 		return nil, sdk.NewToolError(err.Error())
@@ -408,7 +346,12 @@ func runOne(ctx sdk.Context, params map[string]any) (any, error) {
 			return nil, sdk.NewToolError(ferr.Error())
 		}
 	}
+	label := ""
+	if raw, isString := params["label"].(string); isString {
+		label = jsTrim(raw)
+	}
 	run := fleet.beginRun("single", a.Name, task, cwd)
+	run.setLabel(label)
 	run.setOutputMode(outputMode)
 	if forkID != "" {
 		run.setForkID(forkID)
@@ -461,13 +404,14 @@ func runChainCommand(ctx sdk.Context, args string) error {
 		ctx.Notify(msg, "error")
 		return nil
 	}
-	d := DiscoverAgentsAll(ctx.Cwd())
+	trusted := ctxProjectTrusted(ctx)
+	d := DiscoverAgentsAllTrusted(ctx.Cwd(), trusted)
 	chain := findChain(d.Chains, fields[0])
 	if chain == nil {
 		ctx.Notify(fmt.Sprintf("Unknown chain '%s'.", fields[0]), "error")
 		return nil
 	}
-	defaults, err := subagentSettingsFor(ctx.Cwd(), ScopeBoth)
+	defaults, err := subagentSettingsForTrusted(ctx.Cwd(), ScopeBoth, trusted)
 	if err != nil {
 		ctx.Notify(err.Error(), "error")
 		return nil
@@ -478,6 +422,10 @@ func runChainCommand(ctx sdk.Context, args string) error {
 	}
 	for _, s := range chain.Steps {
 		if a, _ := ResolveAgentName(s.Agent, agents); a != nil {
+			if msg := assertNoToolModifierEntries(a.Name, a.Tools); msg != "" {
+				ctx.Notify(msg, "error")
+				return nil
+			}
 			if w := noExtensionsWarning(a); w != "" {
 				ctx.Notify(w, "warning")
 			}

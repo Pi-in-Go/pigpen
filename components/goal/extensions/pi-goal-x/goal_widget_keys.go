@@ -55,6 +55,7 @@ type goalWidgetCore interface {
 	goalDebugCore
 	goalModalDepth() int
 	auditProgress() *auditorWidgetProgress
+	cancelVerifyCommand() bool
 	pauseActiveGoal(ctx goalDialogContext)
 	abortAudit(ctx goalDialogContext)
 	isDashboardExpanded() bool
@@ -118,6 +119,10 @@ func syncTerminalInputPause(core goalWidgetCore, ctx goalDialogContext) {
 				return consume
 			}
 			return nil
+		}
+		// Escape cancels a running verify command; the goal stays active.
+		if pitui.MatchesKey(data, "escape") && core.cancelVerifyCommand() {
+			return consume
 		}
 		// If an audit is running, Escape aborts the audit instead of pausing.
 		if pitui.MatchesKey(data, "escape") && core.auditProgress() != nil {

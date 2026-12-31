@@ -1,16 +1,61 @@
 ---
-status: accepted
+status: superseded
 date: 2026-07-24
-amended: 2026-10-03
+amended: 2026-12-22
 ---
 
 # 0009 — The bash path projection is a completeness contract, not a best-effort heuristic
 
 ## Status
 
-Accepted, as amended 2026-10-03.
+Superseded 2026-12-30 by [ADR 0017](0017-bash-path-reading-is-best-effort.md).
+What follows is no longer a promise: a path in one of the listed forms may still be missed, and a gap inside the list is not by itself a bug.
+The mechanisms described below still describe the code, and ADR 0017 §4 names the decisions that stay in force.
+
+Before that it was accepted, as amended 2026-12-22.
 This decision states the contract the bash path projection upholds, and settles how a "the gate missed my path" report is triaged.
 It is the framing for [#645], which closes two gaps the contract names as in-scope; it composes with `docs/decisions/0003-git-bash-posix-path-semantics.md` (win32 token shapes) and `docs/decisions/0007-model-judge-authorizer-chain-adr.md` (the judge that absorbs false positives).
+
+### Amendment, 2026-12-22: a `cd` to the home directory moves the effective directory
+
+The effective-directory guarantee below folded a literal `cd` only, so `cd ~/work && cat ../notes.txt` left the directory unknown and projected `../notes.txt` against the session cwd, while `./x` after it was matched only as typed and a bare name was not projected at all ([#1083]).
+The package already resolved `~` and `$HOME` in path tokens, so this was the inconsistency [#694]'s `$HOME` half closed for path tokens, met this time on a `cd` target.
+
+`cd ~`, `cd ~/x`, `cd $HOME`, `cd $HOME/x` (quoted or not, `${HOME}` included), and a bare `cd` now fold to the startup home.
+The set of resolvable names is unchanged, and the fold follows the rebinding rule of the 2026-09-30 amendment below.
+Beyond a literal, a target folds only when the source and the startup home settle the exact string `cd` receives, so these stay unknown:
+
+- A tilde that is not read from `HOME` (`~user`, `~+`, `~-`), or that bash leaves alone because a quoted part or an expansion follows it (`~"/x"`, `~$HOME`).
+- A home path holding an escape, a glob, or a brace expansion.
+  The shell rewrites it and may leave the directory the text names: with a cwd of `~/dev/proj`, folding `cd ~/dev/proj/\.\./\.\.` as written would place a following `../secret` inside the cwd.
+- `$PWD`, which this projection resolves to a marker rather than to the text the shell receives, and an operator form (`${HOME:-/tmp}/x`).
+- `-`, and a target that leads with `-` once its quotes are removed (`-"P"`).
+  One quoted whole (`"-"`) is a literal and folds as spelled, as it did before.
+- Any home spelling once the scan sees the program rebind `HOME`.
+- A home target, or a bare `cd`, whose arguments the tree does not fully show.
+  The grammar splits some words (`cd "$HOME/x"\/..`) and drops some arguments (`cd {..}`, `cd - 2>/dev/null`, `cd <> /dev/null /etc`), often without an error.
+  So the operand must be a whole word in the source, and only blanks and plain redirects may surround the arguments the tree shows; words after a heredoc on its line are never vouched for.
+- `cd $`, whose operand is a directory named `$`.
+
+The fold takes the `cd` to run and succeed, as it already did for a relative or absolute target.
+With a cwd of `~/dev/proj`, `cd ~/dev/proj/missing; cat ../secret` was flagged under the unknown base and no longer is, although the shell stays where it was and reads `~/dev/secret`.
+A `cd` the shell skips is the same: `true || cd ~/dev/proj/sub; cat ../secret` lost its flag too, as does a `cd` run by path (`/usr/bin/cd ~/x`), which moves only its own process.
+How the walk should treat a `cd` that may not have moved the shell is left to [#1181], which also carries what this amendment does not reach: a `cd` inside a control-flow body, a substitution, a function, or a later pipeline stage, an absolute or relative target the shell rewrites, and the home directory a bare `cd` enters, which no argument names.
+Two shapes there fold a `cd` that runs in a subshell, for a home target as they already did for a literal one: a pipeline's first stage holding a heredoc (`cd ~ <<E 2>&1 | :`), and a backgrounded `cd` beside a parse error (`cd ~ {..} &`).
+
+Two residuals can now cost a flag on a home target, where the unknown base kept it before.
+A rebinding the scan does not see, as the 2026-09-30 amendment lists (`command export HOME=…`, `read "$n"`), leaves a later `cd ~/x` folding to the startup home.
+An unquoted `$HOME` whose value holds a space folds whole, where bash splits it into two words.
+
+A redirect on a `cd`, or on a group holding one, is now resolved where the shell opens it, before the `cd` runs.
+It was resolved after the `cd` for every target, so `cd sub > ../f` projected a write inside the cwd that the shell makes outside it; the unknown base hid the same mistake for a home target.
+Over 19,232 generated commands run through `/bin/bash`, the commands whose redirect is projected somewhere other than where the shell wrote it fall from 3627 to 180, and none is newly wrong.
+A redirect after a `cd` the walk does not fold (`! cd a; cd a > ../../f`, or one behind `time`) can be newly wrong, where two mistakes used to cancel.
+In the 180 left, a pipeline whose first stage moves the directory sits inside another pipeline.
+Both are [#1181]'s.
+
+Measured over 11,557 distinct commands of a real review log, 457 change their external paths: 453 gain one, and 7 lose one that was a guess against the cwd.
+It shipped as a breaking change, because a command that ran silently can now ask.
 
 ### Amendment, 2026-10-03: the command-pattern surface reads the same `HOME`
 
@@ -276,10 +321,8 @@ The projection resolves *unknown* with the filesystem rather than with the rules
 > A promoted candidate is then gated by explicit `path`/`external_directory` rules, or by resolving outside the working tree — never by the universal fallback.
 
 Candidacy and decision are separate concerns with separate sources.
-Candidacy asks "is this a file?"
-and the filesystem answers authoritatively.
-Decision asks "may it be touched?"
-and the composed ruleset answers.
+Candidacy asks "is this a file?" and the filesystem answers authoritatively.
+Decision asks "may it be touched?" and the composed ruleset answers.
 The classifier therefore needs no knowledge of policy, and policy needs no knowledge of token spelling.
 
 The universal-fallback exclusion is what keeps this from becoming a prompt firehose, and it needs no new mechanism: `describeBashPathGate` already treats a check whose `matchedPattern` is `undefined` — only the synthesized universal default matched — as unrestricted ([#58]), and `permission-manager.ts` sets `matchedPattern` only for `config`/`session`-layer rules.
@@ -299,7 +342,9 @@ A path reaches the `path` and `external_directory` surfaces when it appears as:
   A `case` *pattern* is not one: it is matched against the subject string rather than naming a path.
 - A **plain `$HOME` / `${HOME}` / `$PWD` / `${PWD}` reference**, resolved at token collection before classification ([#694]), unless the program rebinds the name ([#995]).
   `$HOME/x` is therefore gated exactly as `~/x` and as the literal absolute spelling, independent of whether the target exists; `$PWD/x` is gated exactly as `./x`.
-- Any of the above resolved against the **effective working directory** after literal current-shell `cd` folding; a non-literal `cd` renders the base unknown and keeps tokens literal-only ([#393]).
+  Note, 2026-12-23: a `~` token keeps its typed spelling in prompts and logs, because it is classified by shape and never needed expanding at collection.
+  A `$HOME` token displays expanded, which is what makes the prompt agree with the session-approval pattern, always derived from the expanded `AccessPath.value()`.
+- Any of the above resolved against the **effective working directory** after current-shell `cd` folding, for a target that is literal or spells the home directory, and for a bare `cd` ([#1083]); any other `cd` renders the base unknown and keeps tokens literal-only ([#393]).
 
 These guarantees are **positional-invariant**: they hold for a command's own operands wherever that command appears.
 A command nested in a substitution is itself gated ([#306]), so its operands are projected whether the substitution sits in argument position (`diff <(cat /etc/shadow)`), in a redirect destination (`echo hi > $(cat /etc/shadow)`), in an interpolating heredoc body ([#741]), in command-name position (`$(cat /etc/shadow)`, `while $(cat /etc/shadow); do …`), or in an env-var prefix assignment (`FOO=$(cat /etc/shadow) echo hi`) ([#742]).
@@ -317,8 +362,10 @@ These are **accepted residuals**, not open bugs:
 - **Nonexistent bare write targets** (`touch newfile`, `mv a newfile`) — the probe cannot see a file that does not exist yet.
   A redirect target is not part of this residual: it is guaranteed by its role above, including one the command creates.
   A word the grammar places after a redirect's target (`cmd 2>/dev/null newfile`) is the command's operand and is covered here, not by the role ([#977]).
+
 - **Glued short-option values of a flag no table lists** (`tar -f/tmp/x`) — distinguishing a glued value from a cluster of boolean flags (`-rf`) requires per-command option knowledge.
   A pattern-first command's own listed flags are the bounded exception ([#823]): there the table already names the flag, so `grep -f/tmp/patterns` is read as getopt reads it.
+
 - **A pattern-first flag spelling the table does not name** — an unlisted argument-consuming flag (`rg --pre CMD`), a GNU long-option abbreviation (`grep --reg=x`), a cluster whose argument-taking short flag is not first (`grep -ie pattern`, and for an interpreter `perl -pe 's|a|b|'`), and a token whose flag is quoted *whole* (`grep '-e' pattern f.txt`).
   Each of these spends the pattern positional on the wrong token, or leaves a consumed value unclaimed, which **over-surfaces** — the last operand still reaches the surfaces — so all of them sit on the recoverable side of the layering principle below.
   Widening flag detection to quoted tokens *wholesale* is deliberately declined: it would reclassify a quoted leading-`-` *pattern* as a flag and drop the operand instead, trading a recoverable failure for an unrecoverable one.
@@ -326,10 +373,12 @@ These are **accepted residuals**, not open bugs:
   The distinction is load-bearing rather than stylistic: admitting *every* `-`-leading token of any node type reads ADR's own `sd '-old' '-new' file.txt` example as `-o` then `-n`, spends no positional for the second, and drops `file.txt` (`["file.txt"]` under the adopted rule, `[]` under the wider one).
   The interpreter cluster instance resolves the same way as `grep -ie`: the glued rule reads `text.slice(0, 2)`, so `perl -pe` is looked up as `-p`, and listing `-p` would consume the following word on the separated spelling too and drop a real operand.
   Measured after the 2026-09-20 amendment, 9 of the corpus's 188 `perl` command nodes still surface their script this way.
+
 - **An interpreter's inline script, as a payload** — once a `script`-role flag swallows it the program text reaches neither path surface, so a path written *inside* the script is invisible to them (2026-09-20 amendment).
   This is the same opacity a shell payload has, and nothing actionable is lost relative to the behavior it replaces: the token previously projected was the whole program, which was not an `external_directory` candidate and matched no `path` rule but the universal fallback.
   The command **enumerator** is unaffected, so `bash:` rules still govern the invocation and a substitution inside the script still enumerates as its own unit and projects its own operands.
   Whether the payload should additionally floor to `ask`, as `bash -c` does, is deferred to [#886].
+
 - **An optional-argument flag's separated spelling.**
   BSD `sed -i bak` accepts a separate non-empty suffix that the `suffix` role declines, so the suffix spends the pattern positional and the script over-surfaces as a candidate.
   The file operand survives, so this one sits on the recoverable side.
@@ -349,18 +398,23 @@ These are **accepted residuals**, not open bugs:
 
   So the rule's test is not "does this tool document the long form" but "does this tool's parser take a separate argument for it", and a shared table row asserts that of every command that inherits it — including every implementation a *name* may resolve to.
   Where no single answer holds, the table is allowed to decline the question rather than guess, which is the option the first two instances of this defect did not have.
+
 - **Glob-filter option values** (`--include=`, `--exclude=`, `--exclude-dir=`) — their values are split like any unrecognized option's and reach the surfaces on their own shape, so `grep --exclude-dir=node_modules` contributes a `node_modules` candidate.
   This over-surfaces and is left alone rather than given table entries ([#823]); an unmatched candidate is unrestricted by the universal-fallback exclusion above.
+
 - **Computed paths** other than the plain `HOME`/`PWD` references above — a reference to a `HOME`/`PWD` the program rebinds, any other `$VAR`, a command substitution (`$(cmd)`), an operator-bearing expansion (`${HOME:-/tmp}`, `${#HOME}`), and a variable reached through an assignment (`CURRENT="$HOME"; ls "$CURRENT"`).
   The residual here is the **value the substitution evaluates to** — the filename `> $(cmd)` ultimately writes to is not knowable without running `cmd`.
   It is **not** the nested command's own literal operands, which the positional-invariance guarantee above covers.
   Reading this bullet as sanctioning the latter is what let [#741] persist.
   Where a computed value affects the working directory, the unknown-base machinery already degrades conservatively.
   Two ways to close the assignment case were considered and declined during [#694], measured over 2767 deduplicated real bash commands from the permission review log: same-program literal-assignment dataflow, which reaches **45 (1.6%)** of commands but adds stateful dataflow to the AST walk; and flooring any command carrying an unresolved-expansion path operand to `ask`, which would newly prompt on **194 (7.0%)** — the prompt-firehose outcome this ADR rejects for the bare-token case below.
+
 - **Glob expansion** — a glob-bearing token is gated by its literal text, never by the set of paths the shell will expand it into.
   The containment boundary still sees it, because the literal resolves against the effective working directory; an **explicit rule pattern** does not, because it is matched against the token's spelling — `path: {".env": "deny"}` does not match the token `[.]env` ([#822]).
+
 - **Per-command argument semantics** — which positional argument of `grep`/`git`/`kubectl` is a file.
   `PATTERN_FIRST_COMMANDS` encodes a deliberately small exception for pattern-first commands; generalizing it means shipping and maintaining an option table per tool.
+
 - **A relative or bare operand inside a region the parse could not resolve** — the salvaged fragment carries no record of the `cd` in force where it sat, so it is walked under the unknown base and only its absolute and `~` tokens project ([#875]).
   A region whose own re-parse also fails projects nothing at all, and the command surface's floor prompts for it naming the whole command line.
 
@@ -474,3 +528,5 @@ Cost is ~0.04 ms p95 per command, ~19% of the already-paid tree-sitter parse.
 [#977]: https://github.com/gotgenes/pi-packages/issues/977
 [#979]: https://github.com/gotgenes/pi-packages/issues/979
 [#985]: https://github.com/gotgenes/pi-packages/issues/985
+[#1083]: https://github.com/gotgenes/pi-packages/issues/1083
+[#1181]: https://github.com/gotgenes/pi-packages/issues/1181

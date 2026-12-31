@@ -30,18 +30,20 @@ export const ARG_NODE_TYPES = new Set([
 /**
  * One argument as the program receives it, and whether that is knowable.
  *
- * A capability proof must read the value after quote removal, since `'-o'` and
- * `-o` reach `sort` identically, and must know when the value is computed,
- * since a word only the shell decides can spell any option at all.
+ * Constraint: a capability proof must read the value after quote removal, since
+ * `'-o'` and `-o` reach `sort` identically, and must know when the value is
+ * computed, since a word only the shell decides can spell any option at all.
  */
 export interface ArgWord {
   /** The string the shell passes after quote removal ({@link resolveText}). */
   readonly value: string;
   /**
-   * Whether `value` may differ from what the program receives: a part only
-   * running the command decides ({@link computedPart}), or a spelling the
-   * shell rewrites before the program sees it — an escape, a glob, a brace
-   * expansion, an ANSI-C string — which {@link resolveText} passes through as written.
+   * Constraint: true whenever `value` may differ from what the program
+   * receives, so a capability proof never reads a value the program does not
+   * get: a part only running the command decides ({@link computedPart}), or a
+   * spelling the shell rewrites before the program sees it — an escape, a glob,
+   * a brace expansion, an ANSI-C string — which {@link resolveText} passes
+   * through as written.
    */
   readonly computed: boolean;
   /**
@@ -56,6 +58,11 @@ export interface ArgWord {
 /**
  * Reads argument nodes as one program's shell expands them: the node-text
  * reads bound to the {@link ShellVariables} that program rebinds.
+ *
+ * Constraint: every collector reads words through the program's own reader,
+ * never through one holding startup values (`ShellVariables.UNREBOUND`), so a
+ * rebinding the scan found reaches the path walk and the command enumeration
+ * alike.
  */
 export class WordReader {
   constructor(private readonly variables: ShellVariables) {}
@@ -88,6 +95,26 @@ export class WordReader {
     };
   }
 
+  /**
+   * The string the program receives for an argument, or `undefined` unless the
+   * source and the startup home settle it.
+   *
+   * {@link ArgWord.value} is not that string even when `computed` is false: it
+   * keeps a leading `~` as written and reads `$PWD` as a marker. Here a leading
+   * `~` is spelled as the home directory, and a `~` that reads anything else
+   * (`~user`) or that bash leaves alone (`~"/x"`) gets no value, as `$PWD` does.
+   */
+  exactValue(node: TSNode): string | undefined {
+    const reader = new WordReader(this.variables.withPwdUnresolved());
+    const { value, computed } = reader.argWord(node);
+    if (computed) return undefined;
+    const lead = leadingUnquotedText(node);
+    if (!lead.startsWith("~")) return value;
+    // A lone `~` part is a tilde prefix only when it is the whole word.
+    if (node.text !== "~" && !lead.startsWith("~/")) return undefined;
+    return this.variables.spellHomeAtStart(value);
+  }
+
   /** The string the shell passes after quote removal ({@link resolveText}). */
   text(node: TSNode): string {
     return resolveText(node, this.variables);
@@ -96,6 +123,21 @@ export class WordReader {
   /** Whether the node's value is decided at run time ({@link computedPart}). */
   isComputed(node: TSNode): boolean {
     return computedPart(node, this.variables);
+  }
+
+  /**
+   * Whether the node is an argument whose text a path can be read from: a
+   * literal or quoted word, or a bare reference that resolves (`$HOME`).
+   *
+   * Constraint: a word this answers false for (`$opt`, `$(cmd)`, `3`) is still
+   * an argument the program receives, so a collector that counts words counts
+   * it; there is only no text to read.
+   */
+  isReadableArgument(node: TSNode): boolean {
+    return (
+      ARG_NODE_TYPES.has(node.type) ||
+      (VARIABLE_EXPANSION_TYPES.has(node.type) && !this.isComputed(node))
+    );
   }
 
   /** Whether a collected token is spelled from a rebound `HOME` ({@link ShellVariables.spellsReboundHome}). */
@@ -125,10 +167,12 @@ function leadingUnquotedText(node: TSNode): string {
  * Whether a computed word may reach the program — whole, or as one of the
  * words the shell splits it into — beginning with `-`.
  *
- * Globbing, brace expansion, and escape removal each keep a literal prefix, so
- * a word whose leading character is a literal other than `-` cannot become an
- * option; an expansion that can split into several words decides nothing,
- * since only the first of them carries the prefix.
+ * Constraint: `false` only for a word that no expansion can split and whose
+ * leading character cannot be `-`. Globbing, brace expansion, and escape
+ * removal each keep a literal prefix, so a word whose leading character is a
+ * literal other than `-` cannot become an option; an expansion that can split
+ * into several words decides nothing, since only the first of them carries the
+ * prefix.
  */
 function mayExpandToDashWord(node: TSNode): boolean {
   return (
@@ -158,12 +202,14 @@ const UNSPLIT_TYPES: ReadonlySet<string> = new Set([
 /**
  * Whether any expansion in the word may produce more than one word.
  *
- * Unquoted, every expansion splits. Inside double quotes a command
- * substitution or arithmetic expansion is one word, but a parameter expansion
- * may not be: `$@` and `${arr[@]}` expand to one word per element, an indirect
- * `${!name}` may name either, and any variable may be a nameref
- * (`declare -n s='arr[@]'`), with nothing in its own spelling to show it. So
- * every quoted parameter expansion counts, over-counting a joined `$*`.
+ * Unquoted, every expansion splits. Inside double quotes a command substitution
+ * or arithmetic expansion is one word, but a parameter expansion may not be:
+ * `$@` and `${arr[@]}` expand to one word per element, an indirect `${!name}`
+ * may name either, and any variable may be a nameref (`declare -n s='arr[@]'`),
+ * with nothing in its own spelling to show it.
+ *
+ * Constraint: every quoted parameter expansion counts, over-counting a joined
+ * `$*`.
  */
 function maySplitIntoWords(node: TSNode, quoted: boolean): boolean {
   if (WORD_SPLITTING_TYPES.has(node.type)) {

@@ -67,7 +67,8 @@ func forkParentSession(ctx sdk.Context, childDir string) (string, error) {
 		if header == nil {
 			return "", wrap(errors.New("Session manager returned a forked session file that does not exist and cannot be persisted by fallback: " + *branch))
 		}
-		sanitizeUnsafeThinkingBlocks(entries)
+		sanitizeUnsafeThinkingBlocks(entries, false)
+		entries, _ = dropUnansweredTrailingToolCalls(entries)
 		var b strings.Builder
 		writeLine(&b, header)
 		for _, e := range entries {
@@ -94,14 +95,16 @@ func forkParentSession(ctx sdk.Context, childDir string) (string, error) {
 	return id, nil
 }
 
-// rewriteForkSanitized drops the thinking blocks a branch may not carry from the written file (the original reads the
-// created file back, sanitizes, and rewrites it only when something changed).
+// rewriteForkSanitized drops the unsafe thinking blocks and unanswered trailing tool calls a branch may not carry
+// from the written file (the original reads the created file back, sanitizes, and rewrites it only when something
+// changed).
 func rewriteForkSanitized(path string) error {
 	entries, changed, err := readForkEntries(path)
 	if err != nil {
 		return err
 	}
-	if !changed {
+	entries, dropped := dropUnansweredTrailingToolCalls(entries)
+	if !changed && !dropped {
 		return nil
 	}
 	var b strings.Builder
@@ -131,7 +134,7 @@ func readForkEntries(path string) ([]map[string]any, bool, error) {
 		}
 		entries = append(entries, entry)
 	}
-	changed := sanitizeUnsafeThinkingBlocks(entries)
+	changed := sanitizeUnsafeThinkingBlocks(entries, false)
 	return entries, changed, nil
 }
 
@@ -143,10 +146,71 @@ func writeLine(b *strings.Builder, entry map[string]any) {
 	}
 }
 
-// sanitizeUnsafeThinkingBlocks is the original's: a thinking signature is bound to the session that produced it and
-// cannot be replayed into a branch, so signed and redacted Anthropic thinking blocks are dropped (the child keeps its
-// thinking level and reasons fresh from its first turn). It reports whether any entry changed.
-func sanitizeUnsafeThinkingBlocks(entries []map[string]any) bool {
+// dropUnansweredTrailingToolCalls ends a fork at its last fully answered assistant message: the parent's leaf is
+// normally its in-flight `subagent` tool call, so a fork can inherit an assistant message whose tool calls have no
+// results (fork-context.ts: dropUnansweredTrailingToolCalls). Notices, labels and usage entries between the message
+// and its results chain from it, so they go with it.
+func dropUnansweredTrailingToolCalls(entries []map[string]any) ([]map[string]any, bool) {
+	dropped := false
+	for len(entries) > 0 {
+		answered := map[string]bool{}
+		droppedHere := false
+		for index := len(entries) - 1; index >= 0; index-- {
+			entry := entries[index]
+			if entry["type"] != "message" {
+				continue
+			}
+			message, _ := entry["message"].(map[string]any)
+			role, _ := message["role"].(string)
+			if role == "toolResult" {
+				if id, ok := message["toolCallId"].(string); ok && id != "" {
+					answered[id] = true
+				}
+				continue
+			}
+			if role != "assistant" {
+				return entries, dropped
+			}
+			content, ok := message["content"].([]any)
+			if !ok {
+				return entries, dropped
+			}
+			var callIDs []string
+			for _, raw := range content {
+				block, ok := raw.(map[string]any)
+				if !ok || block["type"] != "toolCall" {
+					continue
+				}
+				if id, ok := block["id"].(string); ok {
+					callIDs = append(callIDs, id)
+				}
+			}
+			allAnswered := true
+			for _, id := range callIDs {
+				if !answered[id] {
+					allAnswered = false
+					break
+				}
+			}
+			if allAnswered {
+				return entries, dropped
+			}
+			entries = entries[:index]
+			dropped, droppedHere = true, true
+			break
+		}
+		if !droppedHere {
+			return entries, dropped
+		}
+	}
+	return entries, dropped
+}
+
+// sanitizeUnsafeThinkingBlocks is the original's: a verbatim fork (no pruning) keeps signed Anthropic thinking, whose
+// signature is bound to its content and lets the child reuse the parent's prompt cache; raw redacted_thinking blocks
+// are still dropped, and a context_edit replacement (whose content changed) drops signed and redacted blocks too. A
+// pruned fork (rewritten) drops every signed or redacted Anthropic thinking block. It reports whether any entry changed.
+func sanitizeUnsafeThinkingBlocks(entries []map[string]any, rewritten bool) bool {
 	byID := map[string]map[string]any{}
 	for _, e := range entries {
 		if id, ok := e["id"].(string); ok && id != "" {
@@ -156,6 +220,7 @@ func sanitizeUnsafeThinkingBlocks(entries []map[string]any) bool {
 	changed := false
 	for _, entry := range entries {
 		isContextEdit := entry["type"] == "context_edit"
+		verbatim := !rewritten && !isContextEdit
 		var target map[string]any
 		if isContextEdit {
 			if tid, ok := entry["targetId"].(string); ok && tid != "" {
@@ -184,7 +249,7 @@ func sanitizeUnsafeThinkingBlocks(entries []map[string]any) bool {
 		kept := make([]any, 0, len(content))
 		for _, raw := range content {
 			block, ok := raw.(map[string]any)
-			if ok && unsafeThinkingBlock(targetMessage, block) {
+			if ok && unsafeThinkingBlock(targetMessage, block, verbatim) {
 				changed = true
 				continue
 			}
@@ -197,10 +262,14 @@ func sanitizeUnsafeThinkingBlocks(entries []map[string]any) bool {
 	return changed
 }
 
-// unsafeThinkingBlock is the original's isUnsafeAnthropicThinkingBlock.
-func unsafeThinkingBlock(message, block map[string]any) bool {
+// unsafeThinkingBlock is the original's isUnsafeAnthropicThinkingBlock: a verbatim message drops only raw
+// redacted_thinking blocks; a rewritten message (a context edit, or a pruned fork) also drops signed thinking.
+func unsafeThinkingBlock(message, block map[string]any, verbatim bool) bool {
 	if message == nil || block == nil {
 		return false
+	}
+	if verbatim {
+		return block["type"] == "redacted_thinking"
 	}
 	provider, _ := message["provider"].(string)
 	api, _ := message["api"].(string)

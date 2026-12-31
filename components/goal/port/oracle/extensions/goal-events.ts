@@ -1,3 +1,6 @@
+import { goalStorageContext, type GoalStorageContext } from "./storage/goal-root.ts";
+import { commandHint, commandInstructions } from "./goal-controls.ts";
+import { FIVE_GOAL_TOOLS, registerGoalRpc } from "./goal-startup.ts";
 import { cacheGoalHistory } from "./goal-prompt-cache.ts";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
@@ -7,50 +10,159 @@ import {
 	goalEventMessageId,
 	hasAbortedAssistantMessage,
 	hasErrorAssistantMessage,
+	providerErrorText,
 	hasNetworkErrorAssistantMessage,
 	isAbortedAssistantMessage,
 	isErrorAssistantMessage,
 	isMeaningfulProgressToolCall,
 } from "./goal-format.ts";
-import { buildCompactionSummary, buildPostCompactionGoalDelta } from "./goal-compaction.ts";
-import { latestAuditorResultForGoal, readGoalLedger, goalRuntimeEvents, invalidateGoalLedgerCache } from "./goal-ledger.ts";
-import { shouldArmPostCompactReminder, shouldInjectPostCompactReminder } from "./goal-policy.ts";
-import { formatTokenValue } from "./goal-core.ts";
-import { loadGoalSettings, invalidateGoalSettingsCache } from "./goal-settings.ts";
-import { modelBudgetLine, budgetRemaining } from "./goal-accounting.ts";
+import { invalidateGoalLedgerCache, type GoalLedgerEvent } from "./goal-ledger.ts";
+import { shouldArmPostCompactReminder } from "./goal-policy.ts";
+import { invalidateGoalSettingsCache } from "./settings/files.ts";
+import { loadGoalSettings } from "./settings/resolve.ts";
+import { configureLocale, setTextOverrides } from "./i18n/index.ts";
+import { onGoalLedgerEvents } from "./goal-ledger-sink.ts";
 import { asRecord, nowIso, type AssistantMessageLike, type GoalRecord } from "./goal-record.ts";
 import { goalSelectorLabel, otherOpenGoalCount } from "./goal-pool.ts";
 import { invalidateGoalPoolCache } from "./storage/goal-files.ts";
 import { checkpointTriggerPrompt } from "./prompts/goal-prompts.ts";
-import { consumeOracleFollowupMarker, hasPendingOracleAdviceForFocusedGoal } from "./goal-oracle.ts";
-import { LiveTailRetention } from "./goal-live-retention.ts";
-import {
-	goalPromptParts,
-	staleContinuationPrompt,
-	unfocusedOpenGoalsPrompt,
-	untrustedObjectiveBlock,
-} from "./prompts/goal-prompts.ts";
-import { hasActiveDraft, rehydrateDraft } from "./goal-drafting.ts";
-import { syncTerminalInputPause } from "./goal-widget.ts";
-import type { GoalCore } from "./goal-state.ts";
-import { filterGoalSessionContext } from "./goal-session-safety.ts";
+import { consumeOracleFollowupMarker, hasPendingOracleAdviceForFocusedGoal } from "./goal-oracle-marker.ts";
+import { sharedLiveRetention } from "./goal-live-retention.ts";
+import { sharedRequestTrace } from "./goal-request-trace.ts";
+import { goalContextParts } from "./goal-context-parts.ts";
+import { restoreLiveTails, saveLiveTails } from "./goal-live-persist.ts";
+import { clearGoalDrafting, hasActiveDraft, rehydrateDraft } from "./goal-drafting.ts";
+import { syncTerminalInputPause } from "./goal-terminal-input.ts";
+import type { GoalContextCore } from "./goal-context-parts.ts";
+import type {
+	FocusSlice,
+	GoalAuditQueue,
+	GoalContinuationControl,
+	GoalControlWarnings,
+	GoalDiskSync,
+	GoalLoadedCommands,
+	GoalModalAccess,
+	GoalRunControl,
+	GoalSessionHandles,
+	GoalToolProfile,
+	GoalToolLoader,
+	GoalUiRefresh,
+	HostSlice,
+	InterruptionSlice,
+	LifecycleSlice,
+	ProgressSlice,
+	RuntimeSlice,
+	SchedulerSlice,
+	ServiceSlice,
+	StateSlice,
+	ViewSlice,
+	WatchSlice,
+} from "./goal-core-types.ts";
+import type { TerminalInputCore } from "./goal-terminal-input.ts";
+
+/** What the host event handlers read and change. */
+export type GoalEventsCore = GoalContextCore &
+	TerminalInputCore &
+	GoalAuditQueue &
+	GoalContinuationControl &
+	GoalControlWarnings &
+	GoalDiskSync &
+	GoalLoadedCommands &
+	GoalModalAccess &
+	GoalRunControl &
+	GoalSessionHandles &
+	GoalToolProfile &
+	GoalToolLoader &
+	GoalUiRefresh &
+	HostSlice<"on" | "appendEntry" | "sendMessage"> &
+	StateSlice<"assignFocusedGoalId" | "cacheStats" | "goalWorkToolCalledThisTurn" | "hasExplicitSessionFocus" | "invalidate"> &
+	FocusSlice<"appendEntry" | "load" | "setFocus"> &
+	ServiceSlice<"appendEvents" | "apply" | "beginTurn" | "endSession" | "endTurn" | "flushTurn" | "persist"> &
+	InterruptionSlice<"continueWithUser" | "finishTurn" | "ignoreAbort" | "isHeld" | "reset" | "settled"> &
+	LifecycleSlice<"persist" | "refreshDisplayFromDisk"> &
+	ProgressSlice<"begin" | "charge"> &
+	RuntimeSlice<
+		| "advanceTurn"
+		| "armPostCompactReminder"
+		| "clearContinuationState"
+		| "clearNetworkErrorBackoff"
+		| "currentTurnStoppedGoalId"
+		| "isStaleCheckpointBlocked"
+		| "scheduleNetworkErrorRetry"
+		| "setCheckpoint"
+	> &
+	SchedulerSlice<"begin" | "isDenied" | "message" | "noteTool" | "pauseForError" | "recordWork" | "rejectCheckpoint" | "restore" | "resume" | "schedule" | "settled" | "shutdown" | "turn"> &
+	ViewSlice<"clear" | "clearAuditResult" | "stopAuditAnimation"> &
+	WatchSlice<"touchActivity">;
+import { filterGoalSessionContext, isStaleExtensionContextError } from "./goal-session-safety.ts";
+import { registerGoalContext } from "./goal-context.ts";
 import type { GoalMutationOutcome } from "./goal-service.ts";
+import { t } from "./i18n/index.ts";
+import type { GoalCore } from "./goal-state.ts";
 
 /** Normalize checkpoints independently: deleting old markers shifts the cached prefix. */
 export function compactGoalCheckpointContext(
- messages: readonly unknown[],
- _currentGoal: GoalRecord | null,
+	messages: readonly unknown[],
+	_currentGoal: GoalRecord | null,
 ): unknown[] | null {
- let output: unknown[] | null = null;
- for (let i = 0; i < messages.length; i++) {
-  const message = messages[i] as { customType?: string; details?: unknown; content?: unknown };
-  const id = goalEventMessageId(message);
-  if (id === null) { output?.push(message); continue; }
-  output ??= messages.slice(0, i);
-  output.push({ ...message, content: checkpointTriggerPrompt(id), display: false,
-   details: { version: 2, kind: "checkpoint", goalId: id } });
- }
- return output;
+	let output: unknown[] | null = null;
+	for (let i = 0; i < messages.length; i++) {
+		const message = messages[i] as { customType?: string; details?: unknown; content?: unknown };
+		const id = goalEventMessageId(message);
+		if (id === null) { output?.push(message); continue; }
+		output ??= messages.slice(0, i);
+		output.push({ ...message, content: checkpointTriggerPrompt(id), display: false,
+			details: { version: 2, kind: "checkpoint", goalId: id } });
+	}
+	return output;
+}
+
+/** Archive a goal marked complete whose archival was deferred, reporting success or failure to the user and ledger. */
+function archiveCompletedGoal(core: GoalEventsCore, ctx: ExtensionContext, completedGoal: GoalRecord): void {
+	let archiveResult: GoalMutationOutcome;
+	try {
+		archiveResult = core.goalService.apply(ctx, {
+			reconcile: false,
+			archive: true,
+			commitFocused: false,
+			mutate: () => completedGoal,
+			ledger: (written) => [{
+				type: "goal_completed",
+				goalId: completedGoal.id,
+				archivePath: written.archivedPath,
+				at: nowIso(),
+			}],
+		});
+	} catch (err) {
+		// The archive write throws on failure (e.g. unwritable archived
+		// directory); surface it as a typed outcome (follow-up Stage 3).
+		archiveResult = { ok: false, message: err instanceof Error ? err.message : String(err) };
+	}
+	if (archiveResult.ok) {
+		core.state.goalsById.delete(completedGoal.id);
+		core.state.assignFocusedGoalId(null);
+		core.focus.appendEntry(null, "completed");
+		const path = archiveResult.goal?.archivedPath ?? "";
+		// Log goal_archived with the real archive path; the completion
+		// transaction still writes goal_completed. Best-effort: the archive
+		// itself already succeeded.
+		appendBestEffort(core, ctx, { type: "goal_archived", goalId: completedGoal.id, archivePath: path, at: nowIso() });
+		ctx.ui.notify(path ? t("Goal archived.\nFile: {path}", { path }) : t("Goal archived."), "info");
+		return;
+	}
+	// Never claim success: the complete record stays at its active path,
+	// and we log a diagnostic event when we can.
+	const remainingPath = completedGoal.activePath ?? "(unknown)";
+	ctx.ui.notify(t("Failed to archive completed goal: {message}. The complete record remains at {path}.", { message: archiveResult.message ?? "", path: remainingPath }), "warning");
+	appendBestEffort(core, ctx, { type: "goal_archive_failed", goalId: completedGoal.id, message: archiveResult.message ?? "archive write failed", at: nowIso() });
+}
+
+function appendBestEffort(core: GoalEventsCore, ctx: ExtensionContext, event: GoalLedgerEvent): void {
+	try {
+		core.goalService.appendEvents(ctx, [event]);
+	} catch {
+		// Diagnostic ledger writes are best-effort.
+	}
 }
 
 /**
@@ -60,52 +172,114 @@ export function compactGoalCheckpointContext(
  * agent_end, agent_settled, session_shutdown). All state flows through the
  * GoalCore.
  */
-export function registerGoalEvents(core: GoalCore): void {
+export function registerGoalEvents(core: GoalEventsCore): void {
 	const { pi } = core;
 	// Transients are keyed per session: the context hook of session B must never
 	// overwrite the set that session A's provider request will consume.
-	const liveRetention = new LiveTailRetention();
-	const sessionKeyFor = (ctx?: ExtensionContext): string =>
-		ctx?.sessionManager?.getSessionId?.() ? JSON.stringify([ctx.sessionManager.getSessionId(), ctx.model?.provider, ctx.model?.id]) : "unidentified";
-	pi.on("before_provider_request", (event, ctx) => cacheGoalHistory(event.payload, liveRetention.contents(sessionKeyFor(ctx as ExtensionContext | undefined))));
+	const liveRetention = sharedLiveRetention();
+	const requestTrace = sharedRequestTrace();
+	const managerNumbers = new WeakMap<object, number>();
+	let managersSeen = 0;
+	/** Conversations already looked up in the session's saved blocks. */
+	const checkedForSaved = new Set<string>();
+	const managerNumber = (manager: object): number => {
+		let number = managerNumbers.get(manager);
+		if (number === undefined) managerNumbers.set(manager, number = ++managersSeen);
+		return number;
+	};
+	const sessionIdFor = (ctx?: ExtensionContext): string | undefined => {
+		const manager = ctx?.sessionManager;
+		// A host that gives no session id still gives the same manager object for
+		// the whole session, so use that rather than retaining nothing.
+		return manager?.getSessionId?.() || (manager && typeof manager === "object" ? `manager-${managerNumber(manager)}` : undefined);
+	};
+	const sessionKeyFor = (ctx?: ExtensionContext): string => {
+		const id = sessionIdFor(ctx);
+		return id ? JSON.stringify([id, ctx?.model?.provider, ctx?.model?.id]) : "unidentified";
+	};
+	/** The start of every key of one conversation, whatever model it is using. */
+	const sessionKeyPrefix = (ctx?: ExtensionContext): string | undefined => {
+		const id = sessionIdFor(ctx);
+		return id ? `${JSON.stringify([id]).slice(0, -1)},` : undefined;
+	};
+	type SessionOwner = {ctx: ExtensionContext; manager: ExtensionContext["sessionManager"]; storage: GoalStorageContext};
+	let session: SessionOwner | undefined;
+	const contexts = new WeakMap<object, SessionOwner>();
+	/** A context already seen under an earlier session owner must not touch its successor. */
+	const isSupersededContext = (ctx: object): boolean => contexts.has(ctx) && contexts.get(ctx) !== session;
+	pi.on("before_provider_request", (event, ctx) => {
+		if (ctx && isSupersededContext(ctx)) return;
+		try {
+			if (session && ctx && ctx.sessionManager !== session.manager) return;
+			const sessionKey = sessionKeyFor(ctx);
+			const changed = cacheGoalHistory(event.payload, liveRetention.contents(sessionKey));
+			requestTrace.observe(sessionKey, changed ?? event.payload);
+			return changed;
+		}
+		catch (error) { if (!isStaleExtensionContextError(error)) throw error; }
+	});
 	let continuationAfterSettleFor: string | null = null;
 	let networkErrorRecoveryAfterSettleFor: string | null = null;
+	let errorPauseAfterSettle: { goalId: string; reason: string } | null = null;
 
-	pi.on("context", async (event, ctx) => {
-		const filtered = filterGoalSessionContext(event.messages);
-		const messages = compactGoalCheckpointContext(filtered ?? event.messages, core.state.goal) ?? filtered;
-		const base = messages ?? event.messages;
+	registerGoalContext(pi, (input, ctx) => {
+		const filtered = filterGoalSessionContext(input);
+		const messages = compactGoalCheckpointContext(filtered ?? input, core.state.goal) ?? filtered;
+		const base = messages ?? input;
+		if (isSupersededContext(ctx)) return messages;
+		try {if (session && ctx.sessionManager !== session.manager) return messages;}
+		catch (error) {if (isStaleExtensionContextError(error)) return messages; throw error;}
+		// Reassert startup rejection only for the current host's provider boundary.
+		if (core.scheduler.isDenied()) ctx.abort?.();
+		if (session) contexts.set(ctx, session);
 		const sessionKey = sessionKeyFor(ctx);
 		if (sessionKey === "unidentified") liveRetention.clear(sessionKey);
-		const parts = currentGoalContextParts(ctx);
+		const identified = sessionKey !== "unidentified";
+		const model = `${ctx.model?.provider}/${ctx.model?.id}`;
+		// First request of a conversation in this process: pick up what the last process saved.
+		if (identified && !checkedForSaved.has(sessionKey)) {
+			checkedForSaved.add(sessionKey);
+			if (!liveRetention.has(sessionKey)) {
+				try { restoreLiveTails(liveRetention, sessionKey, model, ctx.sessionManager.getBranch(), base); } catch { /* start clean */ }
+			}
+		}
+		const done = <R>(result: R): R => {
+			if (identified) {
+				try { saveLiveTails(liveRetention, sessionKey, model, base, (type, data) => pi.appendEntry(type, data)); } catch { /* saving is best effort */ }
+			}
+			return result;
+		};
+		const parts = goalContextParts(core, ctx);
 		if (parts) {
 			// Retain previously sent tails verbatim at their anchors so this
 			// request extends the previous one instead of displacing its tail.
-			// Only genuinely new state/counters content is appended.
-			const { messages: retained } = liveRetention.apply(sessionKey, base, { state: parts.state, counters: parts.counters });
-			return { messages: retained as typeof event.messages };
+			// Only genuinely new policy and task-list content is appended; usage
+			// and notes ride at the end of this request only.
+			return done(liveRetention.apply(sessionKey, base, parts).messages);
 		}
+		// A draft or a hidden reminder leaves no goal text: drop what was sent.
 		liveRetention.clear(sessionKey);
-		return messages === null ? undefined : { messages: messages as typeof event.messages };
+		return done(messages);
 	});
 
 	pi.on("agent_start", async (_event, ctx) => { core.scheduler.begin(ctx); });
 	pi.on("message_start", async (event, ctx) => { core.scheduler.message(ctx, event.message); });
 	pi.on("turn_start", async (_event, ctx) => {
+		if (core.scheduler.isDenied()) return;
 		core.scheduler.turn(ctx);
 		// Per-turn flag resets (#4 + C9 fix).
-		core.advanceTurnSeq();
-		core.goalWorkToolCalledThisTurn = false;
-		core.beginAccounting();
-		core.goalService.beginTurn(ctx, core.focusedGoalId); // P1-3 transaction buffer
-		core.touchGoalActivity(); // F5
+		core.runtime.advanceTurn();
+		core.state.goalWorkToolCalledThisTurn = false;
+		core.progress.begin();
+		core.goalService.beginTurn(ctx, core.state.focusedGoalId); // P1-3 transaction buffer
+		core.watch.touchActivity(); // F5
 		core.updateUI(ctx);
 	});
 
 	// #4 + C9 fix + Phase 5 C3: gate in-turn tool calls based on lifecycle state.
 	pi.on("tool_call", async (event, ctx) => {
-		const stoppedGoalId = core.currentTurnStoppedGoalId();
-		if (core.scheduler.isDenied()) return { block: true, reason: "Stale goal dispatch; use /goal-resume." };
+		const stoppedGoalId = core.runtime.currentTurnStoppedGoalId();
+		if (core.scheduler.isDenied()) return { block: true, reason: `Stale goal dispatch; use ${commandHint("goal-resume", core.loadedCommands)}.` };
 		// Post-stop in-turn block: after update_goal / set_goal_tasks (or a user
 		// lifecycle command) fires in this turn, block all subsequent tool calls
 		// except read-only inspection.
@@ -119,7 +293,7 @@ export function registerGoalEvents(core: GoalCore): void {
 		// Stale checkpoint guard: if the turn was triggered by a queued continuation
 		// for a goal that is no longer active/autoContinue, block work tools.
 		const checkpointGoalId = core.runtime.getCheckpointGoalId();
-		if (checkpointGoalId !== null && !core.isActionableContinuationGoal(checkpointGoalId) && core.isStaleCheckpointBlockedToolCall(event.toolName)) {
+		if (checkpointGoalId !== null && !core.isActionableContinuationGoal(checkpointGoalId) && core.runtime.isStaleCheckpointBlocked(event.toolName)) {
 			// Block the tool call with a stale-checkpoint message.
 			return {
 				block: true,
@@ -128,13 +302,26 @@ export function registerGoalEvents(core: GoalCore): void {
 					`End the turn with a brief summary and yield to the user.`,
 			};
 		}
+		// The goal tools stay advertised during a draft so the cached prompt does
+		// not change. Block them here instead, so nothing touches a goal before
+		// the user confirms the draft.
+		if (hasActiveDraft(core) && (FIVE_GOAL_TOOLS as readonly string[]).includes(event.toolName)) {
+			return {
+				block: true,
+				reason: commandInstructions("A goal draft is in progress. Finish it with propose_goal_draft, or ask the user to run /goal-cancel.", core.loadedCommands),
+			};
+		}
+		if (event.toolName !== "get_goal") core.scheduler.noteTool();
 		// Track Oracle work attempts; this does not authorize scheduling.
-		if (isMeaningfulProgressToolCall(event.toolName, asRecord(event)?.args)) {
-			core.goalWorkToolCalledThisTurn = true;
+		if (isMeaningfulProgressToolCall(event.toolName, event.input)) {
+			core.state.goalWorkToolCalledThisTurn = true;
+			// Goal mutations are measured by content changes at settlement. A
+			// ready declaration or an unchanged task update is only bookkeeping.
+			if (event.toolName !== "update_goal" && event.toolName !== "update_goal_task") core.scheduler.recordWork();
 			// Issue #26: record a meaningful work attempt against armed Oracle
 			// advice. get_goal / echo-only reads are excluded upstream by
 			// isMeaningfulProgressToolCall.
-			const focusedId = core.focusedGoalId;
+			const focusedId = core.state.focusedGoalId;
 			if (focusedId && hasPendingOracleAdviceForFocusedGoal(focusedId)) {
 				const armed = consumeOracleFollowupMarker(focusedId);
 				if (armed) {
@@ -155,21 +342,33 @@ export function registerGoalEvents(core: GoalCore): void {
 	});
 
 	pi.on("tool_execution_end", async (_event, ctx) => {
-		core.touchGoalActivity(); // F5
-		core.accountProgress(ctx);
+		if (core.scheduler.isDenied()) return;
+		core.watch.touchActivity(); // F5
+		core.progress.charge(ctx);
 	});
 
 	pi.on("turn_end", async (event, ctx) => {
+		if (core.scheduler.isDenied()) return;
 		const message = event.message as AssistantMessageLike;
 		const tokens = assistantTurnTokens(message);
-		core.touchGoalActivity(); // F5
-		core.accountProgress(ctx, { completedTurnTokens: tokens });
+		core.watch.touchActivity(); // F5
+		core.progress.charge(ctx, { completedTurnTokens: tokens });
+		if (!isAbortedAssistantMessage(message) && !isErrorAssistantMessage(message)) {
+			const warning = core.state.cacheStats.record((message as { usage?: unknown } | undefined)?.usage, core.state.goal?.id);
+			if (warning) {
+				ctx.ui.notify([warning, liveRetention.restartNote(), requestTrace.note()].filter(Boolean).join(" "), "warning");
+				// The toast scrolls away; keep a record of when the cache broke.
+				const goalId = core.state.goal?.id;
+				if (goalId) appendBestEffort(core, ctx, { type: "goal_cache_warning", goalId, ...core.state.cacheStats.lastMiss(), at: nowIso() });
+			}
+		}
+		core.interruption.finishTurn(ctx);
 
 		if (isAbortedAssistantMessage(message)) {
 			// Pause only on a genuine user abort (signal fired). A provider- or
 			// transport-side abort without the signal routes into recovery via
 			// agent_end instead of stranding the goal.
-			if (ctx.signal?.aborted) core.pauseActiveGoal(ctx);
+			if (ctx.signal?.aborted && !core.interruption.ignoreAbort() && !core.interruption.isHeld()) core.pauseActiveGoal(ctx);
 			return;
 		}
 		// Provider failures are not completed work: do not turn one failed turn
@@ -177,72 +376,17 @@ export function registerGoalEvents(core: GoalCore): void {
 		// reconciled (and accounting already ran above), but never queue a
 		// continuation for an error turn (danim47c pattern).
 		if (isErrorAssistantMessage(message)) {
-			core.refreshGoalDisplayFromDisk(ctx);
+			core.lifecycle.refreshDisplayFromDisk(ctx);
 			core.updateUI(ctx);
 			return;
 		}
-		core.refreshGoalDisplayFromDisk(ctx);
+		core.lifecycle.refreshDisplayFromDisk(ctx);
 
 		// Archive a goal that was marked complete but whose archival was deferred
 		// so the agent could see/recognize the audit result first.
 		// This runs after the agent's turn ends — the agent has now seen the result.
 		if (core.state.goal?.status === "complete" && !core.state.goal?.archivedPath) {
-			const completedGoal = core.state.goal;
-			let archiveResult: GoalMutationOutcome;
-			try {
-				archiveResult = core.goalService.apply(ctx, {
-					reconcile: false,
-					archive: true,
-					commitFocused: false,
-					mutate: () => completedGoal,
-					ledger: (written) => [{
-						type: "goal_completed",
-						goalId: completedGoal.id,
-						archivePath: written.archivedPath,
-						at: nowIso(),
-					}],
-				});
-			} catch (err) {
-				// The archive write throws on failure (e.g. unwritable archived
-				// directory); surface it as a typed outcome (follow-up Stage 3).
-				archiveResult = { ok: false, message: err instanceof Error ? err.message : String(err) };
-			}
-			if (archiveResult.ok) {
-				core.goalsById.delete(completedGoal.id);
-				core.assignFocusedGoalId(null);
-				core.appendFocusEntry(null, "completed");
-				// §16.6: append the dedicated goal_archived event (the completion
-				// transaction keeps goal_completed for compatibility) and emit the
-				// real archive path.
-				try {
-					core.goalService.appendEvents(ctx, [{
-						type: "goal_archived",
-						goalId: completedGoal.id,
-						archivePath: archiveResult.goal?.archivedPath ?? "",
-						at: nowIso(),
-					}]);
-				} catch {
-					// Best-effort; the archive itself already succeeded.
-				}
-				const path = archiveResult.goal?.archivedPath ?? "";
-				ctx.ui.notify(path ? `Goal archived.\nFile: ${path}` : "Goal archived.", "info");
-			} else {
-				// §16.6 failure behavior: never claim success, keep the complete
-				// record recoverable at its active path, and write a diagnostic
-				// ledger event when possible.
-				const remainingPath = completedGoal.activePath ?? "(unknown)";
-				ctx.ui.notify(`Failed to archive completed goal: ${archiveResult.message}. The complete record remains at ${remainingPath}.`, "warning");
-				try {
-					core.goalService.appendEvents(ctx, [{
-						type: "goal_archive_failed",
-						goalId: completedGoal.id,
-						message: archiveResult.message ?? "archive write failed",
-						at: nowIso(),
-					}]);
-				} catch {
-					// Diagnostic write is best-effort.
-				}
-			}
+			archiveCompletedGoal(core, ctx, core.state.goal);
 			core.updateUI(ctx);
 		}
 
@@ -252,106 +396,171 @@ export function registerGoalEvents(core: GoalCore): void {
 	pi.on("message_end", async (event, ctx) => {
 		// Signal-aware: see turn_end — only user aborts pause; provider-side
 		// aborts are handled by agent_end's recovery path.
-		if (isAbortedAssistantMessage(event.message) && ctx.signal?.aborted) core.pauseActiveGoal(ctx);
+		if (!core.scheduler.isDenied() && isAbortedAssistantMessage(event.message) && ctx.signal?.aborted && !core.interruption.ignoreAbort() && !core.interruption.isHeld()) core.pauseActiveGoal(ctx);
 		const raw = asRecord(event.message);
 		if (raw?.role === "custom" && raw.customType === GOAL_EVENT_ENTRY && raw.display !== false) {
 			return { message: { ...event.message, display: false } as typeof event.message };
 		}
 	});
 
-	pi.on("session_start", async (event, ctx) => {
-		core.auditMessages.clear();
-		// NAF: the zero-op read caches are session-scoped — a new session always
-		// re-reads settings/pool/ledger fresh from disk (cross-process and
-		// hand-edited changes are picked up at the session boundary).
-		invalidateGoalSettingsCache();
-		invalidateGoalPoolCache();
-		invalidateGoalLedgerCache();
-		core.goalService.flushTurn(ctx); // P1-3: persist any buffered transaction before reload
-		await core.loadState(ctx);
-		core.installGoalToolProfile(!loadGoalSettings(ctx.cwd).disableTasks);
-		rehydrateDraft(core, ctx);
-		syncTerminalInputPause(core, ctx);
-		if (event.reason === "resume" && !core.state.goal && !core.hasExplicitSessionFocus && otherOpenGoalCount(core.goalsById, null) > 1 && ctx.hasUI) {
-			// Prompt the user to pick which open goal to focus (mirrors /goal-focus).
-			const open = core.openGoals();
-			const labels = open.map((item) => goalSelectorLabel(item, core.focusedGoalId));
-			const byLabel = new Map(labels.map((label, index) => [label, open[index]?.id]));
-			core.enterGoalModal();
-			try {
-				const selected = await ctx.ui.select("Focus open goal", labels);
-				const selectedId = selected ? byLabel.get(selected) : undefined;
-				if (selectedId) {
-					core.setFocusedGoalId(selectedId, ctx, "selected");
-					core.armFocusedContinuation(ctx);
+	/** Detach first; every local cleanup runs even when host or persistence throws. */
+	function teardown(ctx: ExtensionContext): void {
+		const outgoing = session;
+		session = undefined;
+		core.sessionOwner = null;
+		let failure: unknown;
+		const run = (action: () => void) => {
+			try {action();} catch (error) {if (!isStaleExtensionContextError(error)) failure ??= error;}
+		};
+		run(() => core.state.invalidate());
+		continuationAfterSettleFor = null;
+		networkErrorRecoveryAfterSettleFor = null;
+		run(() => core.interruption.settled());
+		run(() => core.interruption.reset());
+		run(() => core.auditMessages.clear());
+		run(() => core.scheduler.shutdown());
+		if (outgoing) run(() => core.progress.charge(outgoing.ctx));
+		run(() => core.goalService.endSession(outgoing?.storage));
+		run(() => core.clearContinuationState());
+		run(() => core.clearActiveAccounting());
+		run(() => core.view.stopAuditAnimation());
+		run(() => core.view.clearAuditResult());
+		core.view.auditProgress = null;
+		core.state.goalModalDepth = 0;
+		const unsubscribe = core.terminalInputUnsubscribe;
+		core.terminalInputUnsubscribe = null;
+		run(() => unsubscribe?.());
+		// Pi keeps one event bus across reloads: a core that stays subscribed would answer "unavailable" beside the new one.
+		const stopRpc = core.rpcUnsubscribe;
+		core.rpcUnsubscribe = null;
+		run(() => stopRpc?.());
+		if (outgoing && core.state.goal) run(() => {core.goalService.persist(outgoing.storage);});
+		run(() => core.view.clear(outgoing?.ctx ?? ctx));
+		if (failure) throw failure;
+	}
+
+	let stopLedgerEvents: (() => void) | undefined;
+	let sending: Promise<typeof import("./goal-outbound.ts")> | undefined;
+	async function startSession(event: {reason?: string}, ctx: ExtensionContext): Promise<void> {
+		teardown(ctx);
+		// Only a reload keeps the retained blocks: it is the same conversation, and the
+		// history check drops them if anything changed. Any other start begins clean.
+		// Only this conversation is forgotten: another session in the same process keeps its blocks.
+		if (event.reason !== "reload") {
+			let prefix: string | undefined;
+			try { prefix = sessionKeyPrefix(ctx); } catch { /* a stale context: forget everything, as before */ }
+			const mine = (key: string) => prefix === undefined || key === "unidentified" || key.startsWith(prefix);
+			liveRetention.clearMatching(mine);
+			for (const key of [...checkedForSaved]) if (mine(key)) checkedForSaved.delete(key);
+		}
+		try {
+			const startSettings = loadGoalSettings(ctx.cwd);
+			configureLocale(startSettings.locale);
+			setTextOverrides(startSettings.texts);
+			// Module, hooks and sinks load only when one is set.
+			const at = goalStorageContext(ctx);
+			const outbound = (events: readonly GoalLedgerEvent[], fresh = false) => { void (sending = import("./goal-outbound.ts")).then(m => m.send(core as never, ctx, events, fresh, at), () => {}); };
+			if (startSettings.module) outbound([], true);
+			stopLedgerEvents?.();
+			stopLedgerEvents = onGoalLedgerEvents(events => {
+				for (const event of events) { try { (core as unknown as GoalCore).pi.events?.emit("pi-goal:event:v1", { v: 1, event: Object.freeze(structuredClone(event)) }); } catch { /* The bus is best effort. */ } }
+				const now = loadGoalSettings(at.cwd);
+				if (now.module || now.hooks || now.sinks) outbound(events);
+			});
+			const owner: SessionOwner = {ctx, manager: ctx.sessionManager, storage: goalStorageContext(ctx)};
+			session = owner;
+			core.sessionOwner = owner;
+			core.rpcUnsubscribe = registerGoalRpc(core as unknown as GoalCore); // the one core every module shares
+			contexts.set(ctx, owner);
+			invalidateGoalSettingsCache();
+			invalidateGoalPoolCache();
+			invalidateGoalLedgerCache();
+			await core.focus.load(ctx);
+			if (session !== owner) return;
+			if (ctx.hasUI) ctx.ui.setStatus("goal-interrupt", undefined);
+			if (core.controlWarnings?.length) ctx.ui.notify(t("Goal command settings were not applied: {warnings} Open /goal-settings controls to correct them.", { warnings: core.controlWarnings.join(" ") }), "warning");
+			rehydrateDraft(core, ctx);
+			if (hasActiveDraft(core)) await core.loadTools?.();
+			core.installGoalToolProfile(!loadGoalSettings(ctx.cwd).disableTasks);
+			syncTerminalInputPause(core, ctx);
+			// Ask resume questions only in the terminal. Over RPC, hasUI is also true,
+			// but the host may never show the dialog and session_start would wait forever.
+			const askOnResume = event.reason === "resume" && ctx.hasUI && ctx.mode === "tui";
+			if (askOnResume && !core.state.goal && !core.state.hasExplicitSessionFocus && otherOpenGoalCount(core.state.goalsById, null) > 1) {
+				// Prompt the user to pick which open goal to focus (mirrors /goal-focus).
+				const open = core.state.openGoals();
+				const labels = open.map((item) => goalSelectorLabel(item, core.state.focusedGoalId));
+				const byLabel = new Map(labels.map((label, index) => [label, open[index]?.id]));
+				core.state.enterModal();
+				try {
+					const selected = await ctx.ui.select(t("Focus open goal"), labels);
+					const selectedId = selected ? byLabel.get(selected) : undefined;
+					if (selectedId && session === owner) {
+						core.focus.setFocus(selectedId, ctx, "selected");
+						core.armFocusedContinuation(ctx);
+					}
+				} finally {
+					if (session === owner) core.state.exitModal();
 				}
-			} finally {
-				core.exitGoalModal();
 			}
-		}
-		// Codex behavior: prompt before reactivating a paused goal on resume.
-		if (event.reason === "resume" && core.state.goal?.status === "paused" && ctx.hasUI) {
-			const current = core.state.goal;
-			const shouldResume = await ctx.ui.confirm("Resume paused goal?", `Goal: ${current.objective}`);
-			if (shouldResume) {
-				core.scheduler.resume(ctx);
+			if (session !== owner) return;
+			// Codex behavior: prompt before reactivating a paused goal on resume.
+			if (askOnResume && core.state.goal?.status === "paused") {
+				const current = core.state.goal;
+				const shouldResume = await ctx.ui.confirm(t("Resume paused goal?"), t("Goal: {objective}", { objective: current.objective }));
+				if (shouldResume && session === owner) {
+					clearGoalDrafting(core, ctx);
+					core.scheduler.resume(ctx);
+				}
 			}
-		}
-		core.beginAccounting();
-		core.scheduler.restore(ctx);
-	});
+			if (session !== owner) return;
+			core.progress.begin();
+			core.scheduler.restore(ctx);
+		} catch (error) {if (!isStaleExtensionContextError(error)) throw error;}
+	}
+	pi.on("session_start", startSession);
 
 	pi.on("session_before_compact", async (_event, ctx) => {
-		core.accountProgress(ctx);
+		core.progress.charge(ctx);
 	});
 
 	pi.on("session_compact", async (_event, ctx) => {
 		core.goalService.flushTurn(ctx); // P1-3: persist any buffered transaction before reload
-		if (core.state.goal) core.persist(ctx);
-		core.beginAccounting();
+		if (core.state.goal) core.lifecycle.persist(ctx);
+		core.progress.begin();
 		// Arm a deterministic compaction summary for the next agent turn.
 		// This replaces the generic reminder with artifact-backed state.
 		if (shouldArmPostCompactReminder(core.state.goal)) {
 			core.runtime.armPostCompactReminder();
 		}
-		core.queueContinuation(ctx, true);
+		core.scheduler.schedule(ctx);
 	});
 
-	type SessionCompactFailed = { reason: "manual" | "threshold" | "overflow"; errorMessage?: string; aborted: boolean; willRetry: boolean; fromExtension: boolean };
-	// session_compact_failed is new in pi 1.0.0. The supported peer range also
-	// includes 0.83 through 0.87, where this event does not exist and is never
-	// emitted, so the registration is typed loosely enough to compile against
-	// every supported host. On those hosts the handler is simply never called.
-	type CompactFailedOn = (event: "session_compact_failed", handler: (event: SessionCompactFailed, ctx: ExtensionContext) => unknown) => unknown;
-	(pi.on as unknown as CompactFailedOn)("session_compact_failed", async (event, ctx) => {
+	pi.on("session_compact_failed", async (event, ctx) => {
 		// `session_before_compact` already charged progress to the goal, so
 		// flush the buffered transaction and persist first. Otherwise the goal
 		// record and the ledger can disagree about a compaction that never
 		// happened.
 		core.goalService.flushTurn(ctx);
-		if (core.state.goal) core.persist(ctx);
+		if (core.state.goal) core.lifecycle.persist(ctx);
 		if (event.aborted || !core.state.goal) return;
 		const detail = event.errorMessage ? `: ${event.errorMessage}` : "";
 		ctx.ui.notify(
-			`Goal context compaction failed (${event.reason})${detail}. The goal stays active; retry with /compact or keep working.`,
+			detail
+				? t("Goal context compaction failed ({reason}): {error}. The goal stays active; retry with /compact or keep working.", { reason: event.reason, error: event.errorMessage ?? "" })
+				: t("Goal context compaction failed ({reason}). The goal stays active; retry with /compact or keep working.", { reason: event.reason }),
 			"warning",
 		);
 	});
 
-	pi.on("session_tree", async (_event, ctx) => {
-		core.auditMessages.clear();
-		core.goalService.flushTurn(ctx); // P1-3: persist any buffered transaction before reload
-		await core.loadState(ctx);
-		rehydrateDraft(core, ctx);
-		syncTerminalInputPause(core, ctx);
-		core.beginAccounting();
-		core.scheduler.restore(ctx);
-	});
+	pi.on("session_tree", (_event, ctx) => startSession({}, ctx));
 
 	pi.on("before_agent_start", async (event, ctx) => {
-		core.advanceTurnSeq();
-  if (!hasActiveDraft(core)) core.installGoalToolProfile(!loadGoalSettings(ctx.cwd).disableTasks);
-		const incomingGoalId = extractGoalIdFromInjectedMessage(event.prompt ?? "");
+		core.runtime.advanceTurn();
+		core.installGoalToolProfile(!loadGoalSettings(ctx.cwd).disableTasks);
+		const incomingGoalId = event.messageType === "custom"
+			? goalEventMessageId(event.message) : extractGoalIdFromInjectedMessage(event.prompt ?? "");
+		if (event.messageType !== "custom" && !incomingGoalId) core.interruption.continueWithUser(ctx);
 
 		// If this turn was triggered by a hidden goal checkpoint that no longer
 		// matches the active goal, abort the whole turn instead of letting the
@@ -367,7 +576,7 @@ export function registerGoalEvents(core: GoalCore): void {
 			core.clearContinuationState(false);
 			if (!core.isActionableContinuationGoal(incomingGoalId)) {
 				try {
-					ctx.abort?.();
+					core.scheduler.rejectCheckpoint(ctx);
 				} catch {}
 				core.updateUI(ctx);
 				return;
@@ -386,115 +595,13 @@ export function registerGoalEvents(core: GoalCore): void {
 		core.runningGoalId = core.state.goal?.status === "active" ? core.state.goal.id : null;
 	});
 
-	/** Request-only state: no live counters, focus, or reminders enter the system prefix. */
-	/** Request-only goal state split into a rarely-changing policy block and per-turn counters. Other branches are stable-only. */
-	function currentGoalContextParts(ctx: ExtensionContext): { state: string; counters?: string } | undefined {
-		const checkpoint = core.runtime.getCheckpointGoalId();
-		if (checkpoint !== null && !core.isActionableContinuationGoal(checkpoint)) {
-			return { state: staleContinuationPrompt(checkpoint, core.state.goal) };
-		}
-		// Several prompt enrichments may need the same ledger snapshot. Keep one
-		// local read for this hook instead of repeatedly traversing the cached
-		// ledger when rejection and post-compaction steering overlap.
-		let promptLedger: ReturnType<typeof readGoalLedger> | undefined;
-		const getPromptLedger = () => promptLedger ??= { events: core.state.goal ? goalRuntimeEvents(ctx, core.state.goal.id) : [], malformed: 0 };
-
-		if (!core.state.goal) {
-			// Issue #72: hideUnfocusedPrompt opts out of the model-facing
-			// unfocused reminder only. The stale-checkpoint guard above and
-			// all focused-goal context below are unaffected.
-			if (loadGoalSettings(ctx.cwd).hideUnfocusedPrompt === true) return;
-			const openCount = otherOpenGoalCount(core.goalsById, null);
-			if (openCount > 0) {
-				return { state: unfocusedOpenGoalsPrompt(openCount) };
-			}
-			return;
-		}
-		if (core.state.goal.status === "complete") return;
-		if (core.state.goal.status === "paused") {
-			const current = core.state.goal;
-			const pauseExtras: string[] = [];
-			if (current.stopReason === "agent") {
-				pauseExtras.push("");
-				pauseExtras.push(`Pause reason: ${current.pauseReason ?? "(unknown)"}`);
-				if (current.pauseSuggestedAction) pauseExtras.push(`Suggested action: ${current.pauseSuggestedAction}`);
-			}
-				// Inject durable auditor feedback if available
-				let auditorExtra = "";
-				try {
-					const ledger = getPromptLedger();
-				const auditorResult = latestAuditorResultForGoal(ledger.events, current.id);
-				if (auditorResult && auditorResult.verdict === "disapproved") {
-					auditorExtra = `\n\n[AUDITOR REJECTION] An independent auditor previously rejected a completion request for this goal. Reason: ${auditorResult.report.slice(0, 300)}\nAddress the auditor's objections before requesting completion again.`;
-				}
-			} catch {
-				// Ledger read failure should not break the prompt
-			}
-		return { state: `[PI GOAL PAUSED goalId=${current.id}]\n${untrustedObjectiveBlock(current)}${pauseExtras.join("\n")}${auditorExtra}\n\nThe goal is paused. Do not autonomously continue substantive work unless the user resumes it with /goal-resume. If the user explicitly asks to finish the paused goal and the objective is already satisfied based on available evidence, you may call update_goal({status: "complete"}). To abandon a goal, the user runs /goal-clear. Do not report the goal blocked in response to a pause.` };
-		}
-		// Token-budget-limited goals get one-time wrap-up steering: summarize,
-		// do not start new substantive work, never claim completion unless real.
-		if (core.state.goal?.status === "budget_limited") {
-			const limitedGoal = core.state.goal;
-			const budgetText = modelBudgetLine(limitedGoal);
-			// E4: surface the remaining-vs-overshoot fact in the wrap-up steering.
-			const remaining = budgetRemaining(limitedGoal);
-			const balanceText = typeof remaining === "number"
-				? remaining < 0
-					? ` — ${formatTokenValue(-remaining)} over the budget`
-					: ` — ${formatTokenValue(remaining)} remaining`
-				: "";
-			const reminder = core.runtime.consumePostBudgetReminder()
-				? `\n\n[TOKEN BUDGET REACHED goalId=${limitedGoal.id}]\nThe goal's lifetime token-spending cap (not context capacity) has been reached${budgetText ? ` (${budgetText}${balanceText})` : ""}. Wrap up the current work in one final response: summarize what was accomplished and what remains, do not start new substantive work, and do not claim the goal is complete unless it actually is. To continue, the user can use /goal-tweak to raise or remove the token budget.`
-				: "";
-		return { state: `[PI GOAL BUDGET LIMITED goalId=${limitedGoal.id}]\n${untrustedObjectiveBlock(limitedGoal)}${budgetText ? `\n${budgetText}` : ""}${reminder}` };
-		}
-  if (core.state.goal.status === "blocked") {
-   const blocked = core.state.goal;
-   return { state: `[PI GOAL BLOCKED goalId=${blocked.id}]\n${untrustedObjectiveBlock(blocked)}\nBlocker: ${blocked.pauseReason ?? "unspecified"}\nThe goal is blocked; the user must run /goal-resume before goal work continues.` };
-  }
-		const activeGoal = core.state.goal;
-		const settings = loadGoalSettings(ctx.cwd);
-		const { state: policy, counters } = goalPromptParts(activeGoal, settings, ctx.getContextUsage?.());
-		// Rare transitional steering rides in the stable block; per-turn usage and
-		// scheduling counters stay in the volatile block so retention grows slowly.
-		let state = policy;
-		// F5: [GOAL STALLED] steering note when the detector fired.
-		const stalledNote = core.checkStall(ctx);
-		if (stalledNote) state += stalledNote;
-		// Inject durable auditor feedback if the latest result was a rejection
-		try {
-			const ledger = getPromptLedger();
-			const auditorResult = latestAuditorResultForGoal(ledger.events, activeGoal.id);
-			if (auditorResult && auditorResult.verdict === "disapproved" && ledger.events.some((e) => e.type === "completion_requested" && e.goalId === activeGoal.id)) {
-				state = `${state}\n\n[AUDITOR REJECTION goalId=${activeGoal.id}]\nAn independent auditor previously rejected a completion request for this goal. Reason: ${auditorResult.report.slice(0, 300)}\nAddress the auditor's objections before requesting completion again.`;
-			}
-		} catch {
-			// Ledger read failure should not break the prompt
-		}
-		if (core.runtime.isPostCompactReminderPending() && shouldInjectPostCompactReminder({ pending: true, goal: activeGoal })) {
-			core.runtime.clearPostCompactReminder();
-			// PR E §62: post-compaction DELTA — the current goal block already
-			// carries objective/policy/task gate/contract; inject only what
-			// compaction may have lost. Falls back to a generic note on ledger
-			// read failure.
-			try {
-				const ledger = getPromptLedger();
-				const otherOpenCount = core.openGoals().filter((g) => g.id !== activeGoal.id).length;
-				const delta = buildPostCompactionGoalDelta({ goal: activeGoal, ledgerEvents: ledger.events, otherOpenCount });
-				state = `${state}\n\n${delta}`;
-			} catch {
-				state = `${state}\n\n[POST-COMPACTION RESYNC goalId=${core.state.goal.id}]\nThe conversation was just compacted. Re-read the objective and continue from the actual artifacts/state; do not rely on memory of the prior chat.`;
-			}
-		}
-		return { state, counters };
-	}
-
 	pi.on("agent_end", async (event, ctx) => {
 		const endedGoalId = core.runningGoalId;
 		core.runningGoalId = null;
 		continuationAfterSettleFor = null;
 		networkErrorRecoveryAfterSettleFor = null;
+		errorPauseAfterSettle = null;
+		if (core.scheduler.isDenied()) return;
 
 		// Account for any tokens from aborted in-flight assistant messages so
 		// they are not silently lost (but charge them to the original goal).
@@ -502,7 +609,7 @@ export function registerGoalEvents(core: GoalCore): void {
 			.filter(isAbortedAssistantMessage)
 			.reduce((sum, message) => sum + assistantTurnTokens(message), 0);
 		if (abortedTokens > 0 && endedGoalId && core.state.goal?.id === endedGoalId) {
-			core.accountProgress(ctx, { completedTurnTokens: abortedTokens });
+			core.progress.charge(ctx, { completedTurnTokens: abortedTokens });
 		}
 
 		// Keep any prior recovery attempt while Pi finishes its own automatic
@@ -516,43 +623,73 @@ export function registerGoalEvents(core: GoalCore): void {
 		// transport-side termination (e.g. after Pi exhausts its retries) —
 		// pausing there stranded goals during outages, so it routes into the
 		// same bounded recovery as classified transient errors instead.
+		if (core.interruption.isHeld() || core.interruption.ignoreAbort()) return;
 		if (ctx.signal?.aborted) {
-			core.pauseActiveGoal(ctx);
+			if (!core.interruption.ignoreAbort() && !core.interruption.isHeld()) core.pauseActiveGoal(ctx);
 			return;
 		}
 		// Provider failures are not completed work: persist and refresh the
 		// display, but never queue a continuation for a run whose messages
 		// include an assistant error (danim47c pattern).
 		if (hasNetworkErrorAssistantMessage(event.messages) || hasAbortedAssistantMessage(event.messages)) {
-			core.persist(ctx);
+			core.lifecycle.persist(ctx);
 			core.updateUI(ctx);
 			networkErrorRecoveryAfterSettleFor = core.state.goal.id;
 			return;
 		}
+		// Any other provider error cannot be retried automatically. Pause once Pi
+		// settles (it may still retry by itself) so the goal does not sit there
+		// looking "running" with nothing scheduled.
 		if (hasErrorAssistantMessage(event.messages)) {
-			core.persist(ctx);
+			core.lifecycle.persist(ctx);
 			core.updateUI(ctx);
+			const detail = providerErrorText(event.messages);
+			errorPauseAfterSettle = { goalId: core.state.goal.id, reason: `The provider returned an error${detail ? `: ${detail}` : ""}.` };
 			return;
 		}
 		core.runtime.clearNetworkErrorBackoff();
-		core.persist(ctx);
+		core.lifecycle.persist(ctx);
 		core.updateUI(ctx);
 		// agent_end runs before pi finishes retries, compaction, terminating-tool
 		// settlement, and queued messages. Starting the continuation timer here
-		// can poll a stale busy context for minutes on pi 0.84. agent_settled is
-		// available in both supported SDK lines (0.83 and 0.84) and is the first
-		// point where pi guarantees no automatic work remains.
+		// can poll a stale busy context. agent_settled is the first point where
+		// Pi guarantees no automatic work remains.
 		continuationAfterSettleFor = core.state.goal.id;
 	});
 
-	pi.on("agent_settled", async (_event, ctx) => {
-		core.auditMessages.flush(ctx, pi);
+	pi.on("agent_settled", async (event, ctx) => {
+		if (!core.auditMessages.flush(ctx, pi)) return;
 		const goalId = continuationAfterSettleFor;
 		continuationAfterSettleFor = null;
 		const networkErrorGoalId = networkErrorRecoveryAfterSettleFor;
 		networkErrorRecoveryAfterSettleFor = null;
+		const errorPause = errorPauseAfterSettle;
+		errorPauseAfterSettle = null;
+		if (core.scheduler.isDenied()) {
+			core.runningGoalId = null;
+			core.runtime.setCheckpoint(null);
+			core.scheduler.settled(ctx, false);
+			return;
+		}
+		const resumedInterruptedTurn = core.interruption.ignoreAbort() && !core.interruption.isHeld();
+		// Startup cancellation may leave no assistant message or request signal.
+		if (event.aborted) {
+			const abortedGoalId = goalId ?? networkErrorGoalId ?? core.runningGoalId;
+			core.runningGoalId = null;
+			if (abortedGoalId && !core.interruption.ignoreAbort(abortedGoalId) && !core.interruption.isHeld(abortedGoalId) && core.state.goal?.id === abortedGoalId && core.state.goal.status === "active") core.pauseActiveGoal(ctx);
+			core.scheduler.settled(ctx, false);
+			core.interruption.settled();
+			if (resumedInterruptedTurn) core.scheduler.schedule(ctx);
+			return;
+		}
+		core.interruption.settled();
 		core.scheduler.settled(ctx, !!goalId && core.isActionableContinuationGoal(goalId));
+		if (resumedInterruptedTurn) core.scheduler.schedule(ctx);
 		if (goalId && core.isActionableContinuationGoal(goalId)) return;
+		if (errorPause && core.isActionableContinuationGoal(errorPause.goalId)) {
+			core.scheduler.pauseForError(ctx, commandInstructions(`${errorPause.reason} Goal paused. Use /goal-resume to try again.`, core.loadedCommands));
+			return;
+		}
 		if (!networkErrorGoalId || !core.isActionableContinuationGoal(networkErrorGoalId)) return;
 		const recovery = loadGoalSettings(ctx.cwd).networkRecovery;
 		const policy = recovery
@@ -562,29 +699,28 @@ export function registerGoalEvents(core: GoalCore): void {
 		if (plan) {
 			const cap = plan.maxAttempts > 0 ? `/${plan.maxAttempts}` : ", unbounded";
 			ctx.ui.notify(
-				`Provider network error. Retrying the goal in ${Math.round(plan.delayMs / 1000)}s (recovery ${plan.attempt}${cap}).`,
+				t("Provider network error. Retrying the goal in {seconds}s (recovery {attempt}{cap}).", { seconds: Math.round(plan.delayMs / 1000), attempt: plan.attempt, cap }),
 				"warning",
 			);
 			return;
 		}
 		// Only reachable under a configured bounded cap (maxAttempts > 0).
-		ctx.ui.notify(
-			"Provider network errors persisted after all recovery attempts. The goal remains active; resume it when the provider is healthy.",
-			"warning",
-		);
+		core.scheduler.pauseForError(ctx, commandInstructions("Provider network errors persisted after all recovery attempts. Goal paused. Use /goal-resume when the provider works again.", core.loadedCommands), commandInstructions(t("Provider network errors persisted after all recovery attempts. Goal paused. Use /goal-resume when the provider works again."), core.loadedCommands));
 	});
 
 	pi.on("session_shutdown", async (_event, ctx) => {
-		core.auditMessages.clear();
-		core.scheduler.shutdown();
-		continuationAfterSettleFor = null;
-		networkErrorRecoveryAfterSettleFor = null;
-		core.accountProgress(ctx);
-		core.clearContinuationState();
-		core.terminalInputUnsubscribe?.();
-		core.terminalInputUnsubscribe = null;
-		if (core.state.goal) core.persist(ctx);
-		core.clearGoalWidget(ctx); // Cancel UI work queued by final accounting before ctx is invalidated.
-		liveRetention.clear(sessionKeyFor(ctx));
+		// A delayed shutdown of a previously observed owner cannot touch its successor.
+		if (isSupersededContext(ctx)) return;
+		try {if (session && ctx.sessionManager !== session.manager) return;}
+		catch (error) {
+			if (!isStaleExtensionContextError(error)) throw error;
+			if (session && contexts.get(ctx) !== session) {
+				// An unseen stale callback cannot retire an owner whose host is still live.
+				try {session.ctx.sessionManager; return;}
+				catch (ownerError) {if (!isStaleExtensionContextError(ownerError)) throw ownerError;}
+			}
+		}
+		teardown(ctx);
+		if (sending) await (await sending).flushOutbound();
 	});
 }

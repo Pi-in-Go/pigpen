@@ -2,14 +2,16 @@ import type { AccessPath } from "#src/access-intent/access-path";
 import type { BashProgram } from "#src/access-intent/bash/program";
 import type { TokenEffect } from "#src/access-intent/effect";
 import { capabilitySurfaceForEffect } from "#src/access-intent/path-surfaces";
-import type { PathNormalizer } from "#src/path/path-normalizer";
 import type { ScopedPermissionResolver } from "#src/policy/permission-resolver";
 import { pickMostRestrictive } from "#src/policy/restrictiveness";
 import { buildPathAskPayload } from "#src/presentation/path-ask-payload";
-import { SessionApproval } from "#src/session/session-approval";
-import type { PermissionCheckResult } from "#src/types";
+import { isSessionGrant, type PermissionCheckResult } from "#src/types";
 import type { GateResult } from "./descriptor";
 import { accessFactsFromPath } from "./helpers";
+import {
+  coveredDeniesFact,
+  type PathSessionSuggester,
+} from "./path-session-suggester";
 import type { ToolCallContext } from "./types";
 
 /**
@@ -19,15 +21,16 @@ import type { ToolCallContext } from "./types";
  * `path`-rule filter, accepting dot-files and relative paths). Each candidate
  * pairs the raw token with cd-aware policy values and the effect its position
  * proved; the gate evaluates those values against the narrowest `path`-family
- * surface that effect names and returns the most restrictive result, while
- * prompts, logs, and session approvals use the raw token.
+ * surface that effect names and returns the most restrictive result. Prompts
+ * and logs show the raw token; a session approval is derived from the resolved
+ * path.
  *
  * A proven read resolves on `path_read`, a proven write on `path_write`, and
  * an unproven token on the bare family, whose two members the resolver folds
- * most-restrictive (ADR 0013 §10). The deciding token's surface is the one the
- * descriptor, the payload, the access facts, the decision, and the session
- * approval all carry — a session grant is never wider than what the gate
- * proved.
+ * most-restrictive (ADR 0013 §10). Constraint: the deciding token's surface is
+ * the one the descriptor, the payload, the access facts, the decision, and the
+ * session approval all carry — a session grant is never wider than what the
+ * gate proved.
  *
  * Returns `null` when the gate does not apply (not a shell invocation, no
  * command, no tokens extracted, or all tokens evaluate to `allow`).
@@ -42,7 +45,7 @@ export function describeBashPathGate(
   tcc: ToolCallContext,
   bashProgram: BashProgram | null,
   resolver: ScopedPermissionResolver,
-  normalizer: PathNormalizer,
+  suggester: PathSessionSuggester,
 ): GateResult {
   if (!bashProgram) return null;
   const command = bashProgram.commandText();
@@ -80,7 +83,9 @@ export function describeBashPathGate(
       continue;
     }
 
-    if (check.source !== "session") {
+    // Constraint: see constraints.md, "Only an allowing session rule is a
+    // grant".
+    if (!isSessionGrant(check)) {
       allSessionCovered = false;
     }
 
@@ -130,24 +135,27 @@ export function describeBashPathGate(
   // All tokens evaluate to allow — no restriction.
   if (!worstCheck || !worstToken || !worstEntry) return null;
 
-  // Derive the patterns from the lexical absolute form (the cd-aware resolved
-  // path), so they match the values a later call produces. For an unknown base
-  // (`forLiteral`) `value()` is the raw token.
-  const patterns = normalizer.approvalPatternsFor(worstEntry.path);
+  // Constraint: the grant is derived from the lexical absolute form (the
+  // cd-aware resolved path), so it matches the values a later call produces.
+  // For an unknown base (`forLiteral`) `value()` is the raw token.
   const surface = worstEntry.surface;
+  const { approval, coveredDenies } = suggester.suggest([
+    { surface, path: worstEntry.path },
+  ]);
   const payload = buildPathAskPayload({
     toolName: tcc.toolName,
     pathValue: worstToken,
     agentName: tcc.agentName,
     matchedPattern: worstCheck.matchedPattern,
     surface,
+    decidingEffect: worstEntry.effect,
   });
 
   return {
     surface,
     input: { path: worstToken },
     payload,
-    sessionApproval: SessionApproval.forPatterns(surface, patterns),
+    sessionApproval: approval,
     promptDetails: {
       source: "tool_call",
       agentName: tcc.agentName,
@@ -155,6 +163,7 @@ export function describeBashPathGate(
       toolName: tcc.toolName,
       command,
       accessIntent: accessFactsFromPath(surface, worstEntry.path),
+      ...coveredDeniesFact(coveredDenies),
     },
     logContext: {
       source: "tool_call",
@@ -163,10 +172,6 @@ export function describeBashPathGate(
       agentName: tcc.agentName,
       command,
       path: worstToken,
-      // The blame line ADR 0013 §7 asks for: `request.surface` already records
-      // the direction, and these two record what established it.
-      effect: worstEntry.effect.effect,
-      effectSource: worstEntry.effect.source,
     },
     decision: {
       surface,

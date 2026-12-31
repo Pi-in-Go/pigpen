@@ -87,10 +87,11 @@ func TestEvaluate(t *testing.T) {
 		eq(t, ev("bash", "git status", Ruleset{withLayer, withDefault}, px), withDefault, "default last")
 	})
 	tw(t, f, "evaluate() preserves origin on a matched rule", func(t *testing.T) {
-		eq(t, ev("bash", "git status", Ruleset{rule("bash", "git *", "allow", "config", "project")}, px).Origin, "project", "origin")
+		eq(t, ev("bash", "git status", Ruleset{rule("bash", "git *", "allow", "config", "project")}, px).Origin,
+			RuleOrigin{Layer: "config", Scope: "project"}, "origin")
 	})
-	tw(t, f, "evaluate() synthetic fallback rule has origin 'builtin'", func(t *testing.T) {
-		eq(t, ev("bash", "npm install", nil, px).Origin, "builtin", "origin")
+	tw(t, f, "evaluate() synthetic fallback rule has default layer origin", func(t *testing.T) {
+		eq(t, ev("bash", "npm install", nil, px).Origin, RuleOrigin{Layer: "default"}, "origin")
 	})
 	tw(t, f, "evaluate() propagates reason from the matched deny rule", func(t *testing.T) {
 		r := rule("bash", "npm *", "deny", "config", "global")
@@ -119,9 +120,14 @@ func TestEvaluate(t *testing.T) {
 		eq(t, ev("bash", "npm install", nil, px).Reason == nil, true, "reason")
 	})
 	tw(t, f, "RuleOrigin covers all seven provenance values", func(t *testing.T) {
-		for _, o := range []string{"global", "project", "agent", "project-agent", "builtin", "baseline", "session"} {
-			eq(t, ev("read", "*", Ruleset{rule("read", "*", "allow", "config", o)}, px).Origin, o, o)
+		for _, o := range []string{"global", "project", "agent", "project-agent"} {
+			eq(t, ev("read", "*", Ruleset{rule("read", "*", "allow", "config", o)}, px).Origin, RuleOrigin{Layer: "config", Scope: o}, o)
 		}
+		eq(t, ev("read", "*", Ruleset{rule("read", "*", "allow", "session", "prompt")}, px).Origin,
+			RuleOrigin{Layer: "session", GrantedBy: "prompt"}, "session")
+		eq(t, ev("read", "*", nil, px).Origin, RuleOrigin{Layer: "default"}, "default")
+		eq(t, ev("read", "*", Ruleset{rule("read", "*", "allow", "baseline", "")}, px).Origin,
+			RuleOrigin{Layer: "baseline"}, "baseline")
 	})
 
 	denyExt := rule("external_directory", "*", "deny", "config", "global")
@@ -168,7 +174,7 @@ func TestEvaluate(t *testing.T) {
 	tw(t, f, "falls back to the first value when only the synthesized default matches", func(t *testing.T) {
 		u := rule("*", "*", "ask", "default", "builtin")
 		got := EvaluateAnyValue("path", []string{"a", "b", "c"}, Ruleset{u}, px)
-		eq(t, got.Rule.Layer, "default", "layer")
+		eq(t, got.Rule.Origin.Layer, "default", "layer")
 		eq(t, got.Value, "a", "value")
 	})
 	tw(t, f, "falls back to the first value's default when no rule matches", func(t *testing.T) {
@@ -218,47 +224,21 @@ func TestEvaluate(t *testing.T) {
 	overlayDenyEnv := rule("path", ".env", "deny", "config", "project")
 	overlayAllowRead := rule("read", "*", "allow", "config", "agent")
 	overlayAskDefault := rule("*", "*", "ask", "default", "builtin")
-	actions := func(r Ruleset) (a, o []string) {
+	floorOf := func(r Ruleset) (a, f []string) {
 		for _, x := range r {
-			a, o = append(a, x.Action), append(o, x.Origin)
+			a, f = append(a, x.Action), append(f, x.Floor)
 		}
 		return
 	}
-	tw(t, f, "rewrites an ask rule to allow tagged origin 'yolo'", func(t *testing.T) {
-		eq(t, RewriteAsksToYolo(Ruleset{overlayAskBash}), Ruleset{rule("bash", "*", "allow", "config", "yolo")}, "result")
+	tw(t, f, "floors an allow rule to ask marked floor 'fail-closed', keeping its origin", func(t *testing.T) {
+		want := rule("read", "*", "ask", "config", "agent")
+		want.Floor = "fail-closed"
+		eq(t, FloorAllowsToAsk(Ruleset{overlayAllowRead}), Ruleset{want}, "result")
 	})
-	tw(t, f, "preserves surface, pattern, and layer while flipping ask", func(t *testing.T) {
-		r := RewriteAsksToYolo(Ruleset{overlayAskBash})[0]
-		eq(t, []string{r.Surface, r.Pattern, r.Layer, r.Action, r.Origin}, []string{"bash", "*", "config", "allow", "yolo"}, "fields")
-	})
-	tw(t, f, "rewrites the synthesized universal default ask rule", func(t *testing.T) {
-		r := RewriteAsksToYolo(Ruleset{overlayAskDefault})[0]
-		eq(t, []string{r.Action, r.Origin, r.Layer}, []string{"allow", "yolo", "default"}, "fields")
-	})
-	tw(t, f, "passes deny rules through untouched (preserves hard denies)", func(t *testing.T) {
-		eq(t, RewriteAsksToYolo(Ruleset{overlayDenyEnv}), Ruleset{overlayDenyEnv}, "deny")
-	})
-	tw(t, f, "passes allow rules through untouched", func(t *testing.T) {
-		eq(t, RewriteAsksToYolo(Ruleset{overlayAllowRead}), Ruleset{overlayAllowRead}, "allow")
-	})
-	tw(t, f, "rewrites only ask rules in a mixed ruleset, preserving order", func(t *testing.T) {
-		a, o := actions(RewriteAsksToYolo(Ruleset{overlayAskDefault, overlayAllowRead, overlayAskBash, overlayDenyEnv}))
-		eq(t, a, []string{"allow", "allow", "allow", "deny"}, "actions")
-		eq(t, o, []string{"yolo", "agent", "yolo", "project"}, "origins")
-	})
-	tw(t, f, "does not mutate the input ruleset", func(t *testing.T) {
-		in := Ruleset{overlayAskBash}
-		RewriteAsksToYolo(in)
-		eq(t, []string{in[0].Action, in[0].Origin}, []string{"ask", "global"}, "input")
-	})
-	tw(t, f, "'yolo' is a valid RuleOrigin", func(t *testing.T) { eq(t, rule("a", "b", "ask", "", "yolo").Origin, "yolo", "origin") })
-
-	tw(t, f, "floors an allow rule to ask tagged origin 'fail-closed'", func(t *testing.T) {
-		eq(t, FloorAllowsToAsk(Ruleset{overlayAllowRead}), Ruleset{rule("read", "*", "ask", "config", "fail-closed")}, "result")
-	})
-	tw(t, f, "preserves surface, pattern, and layer while flooring allow", func(t *testing.T) {
+	tw(t, f, "preserves surface, pattern, and origin while flooring allow", func(t *testing.T) {
 		r := FloorAllowsToAsk(Ruleset{overlayAllowRead})[0]
-		eq(t, []string{r.Surface, r.Pattern, r.Layer, r.Action, r.Origin}, []string{"read", "*", "config", "ask", "fail-closed"}, "fields")
+		eq(t, []any{r.Surface, r.Pattern, r.Origin, r.Action, r.Floor},
+			[]any{"read", "*", RuleOrigin{Layer: "config", Scope: "agent"}, "ask", "fail-closed"}, "fields")
 	})
 	tw(t, f, "passes deny rules through untouched (preserves hard denies)", func(t *testing.T) {
 		eq(t, FloorAllowsToAsk(Ruleset{overlayDenyEnv}), Ruleset{overlayDenyEnv}, "deny")
@@ -267,16 +247,19 @@ func TestEvaluate(t *testing.T) {
 		eq(t, FloorAllowsToAsk(Ruleset{overlayAskBash}), Ruleset{overlayAskBash}, "ask")
 	})
 	tw(t, f, "floors only allow rules in a mixed ruleset, preserving order", func(t *testing.T) {
-		a, o := actions(FloorAllowsToAsk(Ruleset{overlayAskDefault, overlayAllowRead, overlayAskBash, overlayDenyEnv}))
+		a, f := floorOf(FloorAllowsToAsk(Ruleset{overlayAskDefault, overlayAllowRead, overlayAskBash, overlayDenyEnv}))
 		eq(t, a, []string{"ask", "ask", "ask", "deny"}, "actions")
-		eq(t, o, []string{"builtin", "fail-closed", "global", "project"}, "origins")
+		eq(t, f, []string{"", "fail-closed", "", ""}, "floors")
 	})
 	tw(t, f, "does not mutate the input ruleset", func(t *testing.T) {
 		in := Ruleset{overlayAllowRead}
 		FloorAllowsToAsk(in)
-		eq(t, []string{in[0].Action, in[0].Origin}, []string{"allow", "agent"}, "input")
+		eq(t, []any{in[0].Action, in[0].Origin}, []any{"allow", RuleOrigin{Layer: "config", Scope: "agent"}}, "input")
 	})
-	tw(t, f, "'fail-closed' is a valid RuleOrigin", func(t *testing.T) { eq(t, rule("a", "b", "ask", "", "fail-closed").Origin, "fail-closed", "origin") })
+	tw(t, f, "'fail-closed' is a valid RuleFloor", func(t *testing.T) {
+		r := FloorAllowsToAsk(Ruleset{rule("a", "b", "allow", "config", "global")})[0]
+		eq(t, r.Floor, "fail-closed", "floor")
+	})
 
 	denyBashAll := rule("bash", "*", "deny", "", "global")
 	askBashGit := rule("bash", "git *", "ask", "", "global")

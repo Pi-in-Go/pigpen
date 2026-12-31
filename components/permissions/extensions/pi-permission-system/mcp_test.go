@@ -368,7 +368,7 @@ func TestDecideMcp(t *testing.T) {
 	// The dialog's session grant allows the next call without asking (session/session-rules.ts).
 	grant := v.Ask.sessionGrants()
 	eq(t, len(grant), 1, "one grant, on the mcp surface")
-	eq(t, grant[0], Rule{Surface: "mcp", Pattern: "mcp__mcp_dap__start_session", Action: "allow", Layer: "session", Origin: "session"}, "the grant")
+	eq(t, grant[0], rule("mcp", "mcp__mcp_dap__start_session", "allow", "session", "prompt"), "the grant")
 	eq(t, p.DecideIn("mcp__mcp_dap__start_session", nil, grant, cwd, true), Verdict{}, "the session grant allows")
 
 	// A top-level `mcp__…` key is relocated onto the mcp surface (RelocateMcpToolKeyRules) and names the call.
@@ -386,9 +386,9 @@ func TestDecideMcp(t *testing.T) {
 	eq(t, dv.Block, true, "deny blocks")
 	eq(t, dv.Reason, "[pi-permission-system] Denied by policy: 'mcp' (rule 'mcp_dap*'). Reason: no dap.", "reason")
 
-	// yoloMode grants the ask, as it grants every ask.
-	y := policyOf(t, `{"yoloMode":true,"permission":{"*":"ask"}}`)
-	eq(t, y.DecideIn("mcp__mcp_dap__start_session", nil, nil, cwd, true), Verdict{}, "yolo grants the ask")
+	// session auto-approve grants the ask, as it grants every ask.
+	y := policyOf(t, `{"permission":{"*":"ask"}}`).SetAutoApprove(true)
+	eq(t, y.DecideIn("mcp__mcp_dap__start_session", nil, nil, cwd, true), Verdict{}, "auto-approve grants the ask")
 
 	// The mcp proxy: its input names the call, its candidates decide on the same surface, and its session
 	// option is the pattern the target suggests (suggestMcpPattern).

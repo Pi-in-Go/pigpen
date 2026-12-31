@@ -34,7 +34,7 @@ func TestAuth(t *testing.T) {
 			t.Fatalf("state = %+v", s)
 		}
 		r := mustDescribe(t, s)
-		if r.Level != LevelError || !strings.Contains(r.Text, "every Jev judgment is skipped") {
+		if r.Level != LevelError || !strings.Contains(r.Text, "every Jev judgment will fail") {
 			t.Fatalf("report = %+v", r)
 		}
 	})
@@ -49,7 +49,7 @@ func TestAuth(t *testing.T) {
 			t.Fatalf("missing = %+v", missing)
 		}
 		r := mustDescribe(t, missing)
-		if r.Level != LevelError || !strings.HasPrefix(r.Text, "OpenRouter key: missing") || !strings.Contains(r.Text, "OPENROUTER_API_KEY is set") || strings.Contains(r.Text, "/typesafe login") {
+		if r.Level != LevelError || !strings.HasPrefix(r.Text, "OpenRouter key: missing") || !strings.Contains(r.Text, "OPENROUTER_API_KEY") || !strings.Contains(r.Text, "/typesafe login openrouter") {
 			t.Fatalf("report = %+v", r)
 		}
 		t.Setenv("OPENROUTER_API_KEY", "sk-or-0123456789abcdef")
@@ -79,9 +79,10 @@ func TestAuth(t *testing.T) {
 		_, _ = StoreAPIKey("stored-key-0123456789abcdef")
 		RecordAuthVerified(time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC))
 		msg := "TypeSafe returned HTTP 401. Check TYPESAFE_API_KEY. No automatic retry was made."
-		RecordAuthFailure(&IntegrationError{Code: CodeHTTP, Message: msg, Status: 401}, time.Date(2026, 1, 2, 1, 0, 0, 0, time.UTC))
+		rejectedAt := time.Now().Add(-time.Minute)
+		RecordAuthFailure(&IntegrationError{Code: CodeHTTP, Message: msg, Status: 401}, rejectedAt)
 		d := mustAuth(t, nil)
-		want := AuthFailure{Code: CodeHTTP, Status: 401, Message: msg, At: "2026-01-02T01:00:00.000Z"}
+		want := AuthFailure{Code: CodeHTTP, Status: 401, Message: msg, At: isoTime(rejectedAt)}
 		if d.Kind != KeyStored || d.Usable || d.Verified || d.LastFailure == nil || *d.LastFailure != want {
 			t.Fatalf("degraded = %+v", d)
 		}

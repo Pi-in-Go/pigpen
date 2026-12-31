@@ -54,8 +54,8 @@ func TestGoalIntegrationSettings(t *testing.T) {
 				lines = append(lines, o)
 			}
 		}
-		if len(lines) != 20 {
-			t.Errorf("all twenty rows rendered, got: %s", strings.Join(lines, " | "))
+		if len(lines) != 27 {
+			t.Errorf("all twenty-seven rows rendered, got: %s", strings.Join(lines, " | "))
 		}
 		for _, want := range []string{
 			"  show autonomous runs line: true (default)", "  auditor disabled: true (project override)", "  provider: anthropic (project override)",

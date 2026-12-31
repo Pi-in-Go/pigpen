@@ -1,5 +1,6 @@
 import {
   describeBashCommandContext,
+  describeDecidingPath,
   flaggedElements,
   valueLabel,
 } from "./fact-vocabulary";
@@ -157,10 +158,11 @@ function capField(fact: Fact, fieldMaxWidth: number): CappedFact {
 /**
  * Fit the rendered blocks into the row budget.
  *
- * The core is exempt and the evidence is what gives way: §3 outranks §5, so a
- * core that alone overruns the budget still renders whole — the field cap is
- * what bounds it, and the row budget is what bounds the evidence. A drop costs
- * one row for its marker, taken only when there is something to mark.
+ * Constraint: the core is exempt and the evidence is what gives way: §3
+ * outranks §5, so a core that alone overruns the budget still renders whole —
+ * the field cap is what bounds it, and the row budget is what bounds the
+ * evidence. A drop costs one row for its marker, taken only when there is
+ * something to mark.
  */
 function fitToRows(
   core: readonly string[],
@@ -199,8 +201,8 @@ const ELISION_MARKER_ROWS = 1;
 
 /**
  * The invariant core (ADR 0011 §3), in reading order: who is asking, what they
- * called, what gated it, the decision-relevant value, and what will actually
- * run.
+ * called, what gated it, the decision-relevant value, why a path ask landed on
+ * its direction, and what will actually run.
  */
 function coreFacts(payload: PromptPayload): Fact[] {
   const { request } = payload;
@@ -222,8 +224,23 @@ function coreFacts(payload: PromptPayload): Fact[] {
   if (request.matchedPattern !== null) {
     facts.push({ label: "rule", text: request.matchedPattern });
   }
+  if (request.matchedSpelling !== null) {
+    facts.push({ label: "matched as", text: request.matchedSpelling });
+  }
   if (request.value !== "" && request.value !== request.toolName) {
     facts.push({ label, text: request.value });
+  }
+  // Constraint: the answer covers every unit of a chain still asking, so each
+  // is core: a budget that dropped one would hide part of what is being
+  // approved.
+  for (const unit of request.otherAskingUnits ?? []) {
+    facts.push({ label: "also asks", text: unit });
+  }
+  // Constraint: the deciding path's line is core rather than evidence, so a row
+  // budget never drops why a path ask landed on its direction.
+  const why = describeDecidingPath(payload);
+  if (why !== undefined) {
+    facts.push({ label: "why", text: why });
   }
   if (request.executedUnit !== null) {
     facts.push({ label: "runs", text: request.executedUnit });
@@ -239,7 +256,9 @@ function coreFacts(payload: PromptPayload): Fact[] {
  * The decision evidence, in payload order.
  *
  * An entry's `detail` rides its own line rather than becoming a second entry,
- * so an elision can never show a path while dropping what it resolves to.
+ * so the row budget drops a path and what it resolves to together. The field
+ * width can still cut the end of that line, and a tool ask's `resolves to` is an
+ * entry of its own; either cut is marked, and the complete view shows both.
  */
 function evidenceFacts(payload: PromptPayload): Fact[] {
   return payload.evidence.map((entry) => ({

@@ -96,6 +96,14 @@ func probabilitiesText(v any) string {
 	return "{" + strings.Join(parts, ",") + "}"
 }
 
+// formatNumber renders a token count; 0.7.0 reports a count it did not measure as null, named "not reported".
+func formatNumber(v any) string {
+	if v == nil {
+		return "not reported"
+	}
+	return strconv.FormatFloat(number(v), 'f', -1, 64)
+}
+
 // format renders an evaluation (the tool's details) as the original's text block.
 func format(details map[string]any, expanded bool) string {
 	model, _ := details["model"].(string)
@@ -110,15 +118,18 @@ func format(details map[string]any, expanded bool) string {
 		case "choice":
 			choice, _ := answer["choice"].(string)
 			lines = append(lines, fmt.Sprintf("%s: %s · confidence %s", label, jsonString(choice), toFixed3(number(answer["confidence"]))))
-		default:
+		case "score":
 			lines = append(lines, fmt.Sprintf("%s: %s · confidence %s", label, toFixed3(number(answer["score"])), toFixed3(number(answer["confidence"]))))
+		default:
+			box, _ := json.Marshal(answer["box"])
+			lines = append(lines, fmt.Sprintf("%s: box %s · confidence %s", label, string(box), formatNumber(answer["confidence"])))
 		}
-		if expanded && answer["type"] != "noul" {
+		if expanded && (answer["type"] == "choice" || answer["type"] == "score") {
 			lines = append(lines, "  "+probabilitiesText(answer["probabilities"]))
 		}
 	}
 	usage, _ := details["usage"].(map[string]any)
-	lines = append(lines, fmt.Sprintf("%s input / %s output tokens", strconv.FormatFloat(number(usage["input_tokens"]), 'f', -1, 64), strconv.FormatFloat(number(usage["output_tokens"]), 'f', -1, 64)))
+	lines = append(lines, fmt.Sprintf("%s input / %s output tokens", formatNumber(usage["input_tokens"]), formatNumber(usage["output_tokens"])))
 	lines = append(lines, "Confidence is distribution concentration, not proof of correctness.")
 	return strings.Join(lines, "\n")
 }

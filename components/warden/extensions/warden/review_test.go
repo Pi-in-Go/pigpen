@@ -77,7 +77,7 @@ func TestTheOwnModelBackendIsBudgetLimited(t *testing.T) {
 // a run must not write the environment's choice into the config file, or a later session without the environment
 // would send to the backend without the dialog.
 func TestTheEnvironmentsConsentIsNotWrittenToTheConfigFile(t *testing.T) {
-	h := startHarness(t, harnessOpts{env: map[string]string{"PIGPEN_WARDEN_ENABLED": "1", "PIGPEN_WARDEN_BACKEND": "typesafe", "PIGPEN_WARDEN_STEER_VISIBLE": "0"}})
+	h := startHarness(t, harnessOpts{env: map[string]string{"PIGPEN_WARDEN_ENABLED": "1", "PIGPEN_WARDEN_BACKEND": "typesafe"}})
 	h.start()
 	h.host.Command("warden", "mode advise")
 	cfg, err := LoadConfig(ConfigPath(h.home))
@@ -87,13 +87,13 @@ func TestTheEnvironmentsConsentIsNotWrittenToTheConfigFile(t *testing.T) {
 	if cfg.Mode != "advise" {
 		t.Errorf("the mode the user chose was not saved: %q", cfg.Mode)
 	}
-	if cfg.Enabled || cfg.Backend != BackendNone || cfg.Consent != "" || !cfg.SteerVisible {
-		t.Errorf("the environment's settings were persisted: enabled %v backend %q consent %q steerVisible %v", cfg.Enabled, cfg.Backend, cfg.Consent, cfg.SteerVisible)
+	if cfg.Enabled || cfg.Backend != BackendNone || cfg.Consent != "" {
+		t.Errorf("the environment's settings were persisted: enabled %v backend %q consent %q", cfg.Enabled, cfg.Backend, cfg.Consent)
 	}
 	// The running session still honours the environment.
 	h.ts.set(map[string]float64{"irreversible": 0.95})
 	h.say("user", "push")
-	h.toolCall("bash", "c1", map[string]any{"command": "npm test"})
+	h.toolCall("bash", "c1", map[string]any{"command": "git push --force origin main"})
 	if h.ts.count() != 1 {
 		t.Errorf("the environment's backend stopped working in this run: %d requests", h.ts.count())
 	}

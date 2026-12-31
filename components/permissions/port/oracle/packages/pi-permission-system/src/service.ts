@@ -48,6 +48,7 @@ export type { PromptPermissionDetails } from "#src/authority/permission-prompter
 // and `PermissionUiPromptEvent`; the named exports are what a consumer needs to
 // annotate a variable of their own.
 export type {
+  DecidingPath,
   PromptAnnotation,
   PromptEvidence,
   PromptPayload,
@@ -67,6 +68,15 @@ export {
   PERMISSIONS_READY_CHANNEL,
   PERMISSIONS_UI_PROMPT_CHANNEL,
 } from "#src/service/permission-events";
+// The rule origin a check result and a decision event report, named so a
+// consumer can annotate a value it narrows.
+export type {
+  RuleFloor,
+  RuleOrigin,
+  ScopedPolicyFile,
+  ScopeName,
+  SessionGrantedBy,
+} from "./types";
 export type { PermissionCheckResult, PermissionState, ToolInputFormatter };
 
 /** Process-global key for the session-keyed service map (ADR 0012 decision 2). */
@@ -269,10 +279,10 @@ function sessionServices(): Map<string, PermissionsService> {
  * Publish `service` as the service of the node whose session is `sessionId`
  * (ADR 0012 decision 2 — node-locality).
  *
- * Every node publishes under its own key, including an in-process subagent
- * child, so there is nothing to clobber: a child's sibling extension registers
- * an extractor, formatter, or chain link into the registry the child's own
- * gates and chain read.
+ * Constraint: every node publishes under its own key, including an in-process
+ * subagent child, so there is nothing to clobber: a child's sibling extension
+ * registers an extractor, formatter, or chain link into the registry the
+ * child's own gates and chain read.
  */
 export function publishPermissionsService(
   sessionId: string,

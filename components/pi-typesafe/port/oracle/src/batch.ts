@@ -1,15 +1,51 @@
 import type { Questions, SystemOneRequest, Usage } from "@typesafe-ai/sdk";
-import type { Evaluation, TypeSafe } from "./client.js";
+import type { Evaluation, EvaluationOptions, TypeSafe } from "./client.js";
 import { TypeSafeIntegrationError } from "./errors.js";
-import { DEFAULT_MAX_QUESTIONS, prepareEvaluationRequest } from "./schema.js";
+import { resolveBackend } from "./backends.js";
+import type { BackendSpec } from "./backends.js";
+import { DEFAULT_BACKEND_LIMITS, prepareEvaluationRequest } from "./schema.js";
 
 /** Default number of requests in flight. TypeSafe answers in isolation, so a small pool is enough. */
 export const DEFAULT_CONCURRENCY = 4;
 
-/** One item's outcome. `skipped` marks work that was never started because of an abort or a stop rule. */
+/** Terminal state of one item in a batch. */
+export type SettledStatus = "succeeded" | "failed" | "skipped";
+
+/** Why an unstarted batch item was skipped. */
+export type SkipReason = "aborted" | "stopped";
+
+/** One item's outcome. `status` discriminates every terminal state while keeping `ok` and `skipped` narrowable. */
 export type Settled<T> =
-  | { readonly ok: true; readonly index: number; readonly value: T }
-  | { readonly ok: false; readonly index: number; readonly error: unknown; readonly skipped: boolean };
+  | { readonly status: "succeeded"; readonly ok: true; readonly index: number; readonly value: T }
+  | { readonly status: "failed"; readonly ok: false; readonly skipped: false; readonly index: number; readonly error: unknown }
+  | { readonly status: "skipped"; readonly ok: false; readonly skipped: true; readonly skipReason: SkipReason; readonly index: number; readonly error: TypeSafeIntegrationError };
+
+type PoolState =
+  | { readonly status: "running" }
+  | { readonly status: "stopping"; readonly reason: SkipReason; readonly cause?: unknown };
+
+// First stop transition wins so a late signal abort during drain cannot overwrite a prior stop cause.
+function transitionPool(state: PoolState, reason: SkipReason, cause?: unknown): PoolState {
+  if (state.status === "stopping") return state;
+  return cause === undefined ? { status: "stopping", reason } : { status: "stopping", reason, cause };
+}
+
+function skippedItem(index: number, reason: SkipReason, cause?: unknown): Extract<Settled<never>, { status: "skipped" }> {
+  if (reason === "aborted") {
+    return {
+      status: "skipped",
+      ok: false,
+      skipped: true,
+      skipReason: "aborted",
+      index,
+      error: new TypeSafeIntegrationError("aborted", "TypeSafe batch cancelled before this request was submitted."),
+    };
+  }
+  const error = cause instanceof TypeSafeIntegrationError && cause.code === "budget"
+    ? new TypeSafeIntegrationError("budget", "TypeSafe batch stopped after a budget limit was reached; this request was not submitted.")
+    : new TypeSafeIntegrationError("aborted", "TypeSafe batch stopped after a failed request; this request was not submitted.");
+  return { status: "skipped", ok: false, skipped: true, skipReason: "stopped", index, error };
+}
 
 export interface FanOutOptions {
   /** Requests in flight at once. Default: DEFAULT_CONCURRENCY. */
@@ -28,35 +64,47 @@ export async function fanOut<I, O>(items: readonly I[], worker: (item: I, index:
   const concurrency = Math.max(1, Math.floor(options.concurrency ?? DEFAULT_CONCURRENCY));
   const results = new Array<Settled<O> | undefined>(items.length);
   let next = 0;
-  let stopped = false;
+  const pool: { state: PoolState } = { state: { status: "running" } };
+  const stopPool = (reason: SkipReason, cause?: unknown): void => {
+    pool.state = transitionPool(pool.state, reason, cause);
+  };
+  const onAbort = (): void => { stopPool("aborted"); };
+  if (options.signal?.aborted) stopPool("aborted");
+  else options.signal?.addEventListener?.("abort", onAbort, { once: true });
+
   const run = async (): Promise<void> => {
-    while (!stopped) {
-      const index = next++;
-      if (index >= items.length) return;
+    while (pool.state.status === "running") {
       if (options.signal?.aborted) {
-        stopped = true;
+        stopPool("aborted");
         return;
       }
+      const index = next++;
+      if (index >= items.length) return;
       try {
-        results[index] = { ok: true, index, value: await worker(items[index] as I, index) };
+        results[index] = { status: "succeeded", ok: true, index, value: await worker(items[index] as I, index) };
       } catch (error) {
-        results[index] = { ok: false, index, error, skipped: false };
-        if (options.stopOn?.(error)) stopped = true;
+        results[index] = { status: "failed", ok: false, skipped: false, index, error };
+        if (options.stopOn?.(error)) stopPool("stopped", error);
       }
     }
   };
-  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, run));
-  const reason = options.signal?.aborted ? "TypeSafe batch cancelled before this request was submitted." : "TypeSafe batch stopped after a failed request; this request was not submitted.";
-  for (let index = 0; index < items.length; index++) {
-    if (!results[index]) results[index] = { ok: false, index, error: new TypeSafeIntegrationError("aborted", reason), skipped: true };
+  try {
+    await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, run));
+  } finally {
+    options.signal?.removeEventListener?.("abort", onAbort);
+  }
+  if (pool.state.status === "stopping") {
+    for (let index = 0; index < items.length; index++) {
+      if (!results[index]) results[index] = skippedItem(index, pool.state.reason, pool.state.cause);
+    }
   }
   return results as Settled<O>[];
 }
 
-export interface BatchOptions {
+/** Pool settings, plus the signal, session, and trace every request in the batch carries. */
+export interface BatchOptions extends EvaluationOptions {
   /** Requests in flight at once. Default: DEFAULT_CONCURRENCY. */
   concurrency?: number;
-  signal?: AbortSignal;
 }
 
 /** Per-request outcomes plus the merged view callers usually want. */
@@ -73,7 +121,7 @@ export interface BatchEvaluation<Q extends Questions = Questions> {
   readonly answers: Partial<Evaluation<Q>["answers"]>;
   /** The model of the first successful request, when there is one. */
   readonly model?: string;
-  /** Usage summed over the requests that succeeded. */
+  /** Usage summed over the requests that succeeded; a token count the API did not report adds nothing. */
   readonly usage: Usage;
   /** Wall-clock time for the whole batch. */
   readonly elapsedMs: number;
@@ -87,15 +135,20 @@ function summarize<Q extends Questions>(results: readonly Settled<Evaluation<Q>>
   let skipped = 0;
   let model: string | undefined;
   for (const result of results) {
-    if (!result.ok) {
-      if (result.skipped) skipped++;
-      continue;
+    switch (result.status) {
+      case "succeeded":
+        succeeded++;
+        Object.assign(answers, result.value.answers);
+        inputTokens += result.value.usage.input_tokens ?? 0;
+        outputTokens += result.value.usage.output_tokens ?? 0;
+        model ??= result.value.model;
+        break;
+      case "skipped":
+        skipped++;
+        break;
+      case "failed":
+        break;
     }
-    succeeded++;
-    Object.assign(answers, result.value.answers);
-    inputTokens += result.value.usage.input_tokens;
-    outputTokens += result.value.usage.output_tokens;
-    model ??= result.value.model;
   }
   return {
     ok: succeeded === results.length,
@@ -125,25 +178,36 @@ export async function evaluateMany<Q extends Questions>(
   options: BatchOptions = {},
 ): Promise<BatchEvaluation<Q>> {
   const start = performance.now();
-  const results = await fanOut(requests, (request) => client.evaluate(prepareEvaluationRequest(request) as SystemOneRequest<Q>, options.signal ? { signal: options.signal } : {}), {
-    ...(options.concurrency === undefined ? {} : { concurrency: options.concurrency }),
+  const { concurrency, ...evaluationOptions } = options;
+  const results = await fanOut(requests, (request) => client.evaluate(prepareEvaluationRequest(request) as SystemOneRequest<Q>, evaluationOptions), {
+    ...(concurrency === undefined ? {} : { concurrency }),
     ...(options.signal === undefined ? {} : { signal: options.signal }),
     stopOn: stopsBatch,
   });
   return summarize(results, Math.round(performance.now() - start));
 }
 
+/** A caller's chunk size, capped at the backend's question limit; the limit itself when the caller names none. */
+function chunkSize(maxQuestions: number | undefined, backendMax: number): number {
+  return Math.max(1, Math.min(backendMax, Math.floor(maxQuestions ?? backendMax)));
+}
+
 /**
- * Split a request that asks more questions than one request may carry into chunks of at most `maxQuestions`. Sharing
- * one state across several questions is one request; asking more than the per-request limit is the only reason to fan
- * out, and the state is repeated in each chunk. The order of `questions` is preserved. A pure splitter: admission still
- * happens once per chunk, in `evaluate` or `evaluateMany`, so what one accepts the others accept.
+ * Split a request that asks more questions than one request may carry into chunks of at most `maxQuestions`, capped at
+ * the question limit of `backend` (default: the TypeSafe backend). Sharing one state across several questions is one
+ * request; asking more than the per-request limit is the only reason to fan out, and the state is repeated in each
+ * chunk. The order of `questions` is preserved. A pure splitter: admission still happens once per chunk, in `evaluate`
+ * or `evaluateMany`, so what one accepts the others accept.
  */
 export function chunkEvaluationRequest(
   request: SystemOneRequest<Questions>,
-  options: { maxQuestions?: number } = {},
+  options: { maxQuestions?: number; backend?: BackendSpec } = {},
 ): SystemOneRequest<Questions>[] {
-  const limit = Math.max(1, Math.floor(options.maxQuestions ?? DEFAULT_MAX_QUESTIONS));
+  const limit = chunkSize(options.maxQuestions, resolveBackend(options.backend).limits.maxQuestions);
+  return splitQuestions(request, limit);
+}
+
+function splitQuestions(request: SystemOneRequest<Questions>, limit: number): SystemOneRequest<Questions>[] {
   const questions = request.questions as Record<string, unknown>;
   const entries = questions && typeof questions === "object" && !Array.isArray(questions) ? Object.entries(questions) : undefined;
   // Anything that is not a plain question map, or that already fits, is one chunk and is validated later.
@@ -157,14 +221,17 @@ export function chunkEvaluationRequest(
 }
 
 /**
- * Ask any number of questions about one state: chunk to the per-request limit, fan out, and merge the answers, usage,
- * and model. Use this when one coherent state carries many independent questions; use `evaluate` for one request.
+ * Ask any number of questions about one state: chunk to the client's question limit, or the caller's `maxQuestions`
+ * when smaller, fan out, and merge the answers, usage, and model. Use this when one coherent state carries many
+ * independent questions; use `evaluate` for one request.
  */
 export async function evaluateAll<Q extends Questions>(
   client: TypeSafe,
   request: SystemOneRequest<Q>,
   options: BatchOptions & { maxQuestions?: number } = {},
 ): Promise<BatchEvaluation<Q>> {
-  const chunks = chunkEvaluationRequest(request as SystemOneRequest<Questions>, options.maxQuestions === undefined ? {} : { maxQuestions: options.maxQuestions }) as SystemOneRequest<Q>[];
-  return evaluateMany(client, chunks, options);
+  const { maxQuestions, ...batchOptions } = options;
+  const limit = chunkSize(maxQuestions, (client.limits ?? DEFAULT_BACKEND_LIMITS).maxQuestions);
+  const chunks = splitQuestions(request as SystemOneRequest<Questions>, limit) as SystemOneRequest<Q>[];
+  return evaluateMany(client, chunks, batchOptions);
 }

@@ -1,44 +1,28 @@
+import * as fs from "node:fs";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { runGoalCompletionAuditor } from "./goal-auditor.ts";
-import { registerGoalCommands } from "./goal-commands.ts";
-import { registerGoalEvents } from "./goal-events.ts";
-import {
-	GOAL_AUDIT_ENTRY,
-	GOAL_EVENT_ENTRY,
-	renderGoalAuditEvent,
-	renderGoalEvent,
-	type GoalAuditEventDetails,
-} from "./goal-format.ts";
-import type { GoalEventDetails } from "./goal-record.ts";
-import { createGoalCore } from "./goal-state.ts";
-import { registerGoalTools } from "./goal-tools.ts";
-import { filterGoalSessionContext, isDelegatedGoalSession } from "./goal-session-safety.ts";
+import * as ai from "@earendil-works/pi-ai";
+import * as agent from "@earendil-works/pi-coding-agent";
+import * as tui from "@earendil-works/pi-tui";
+import * as typebox from "typebox";
 
 /**
- * pi-goal thin installer. All state lives in the GoalCore (goal-state.ts);
- * the tool surface, command palette, event handlers, and widget/keybindings
- * are registered from their dedicated modules. No goal-file writes, ledger
- * appends, or prompt construction happen here.
+ * pi-goal entry. A published package has the extension compiled to plain
+ * JavaScript in dist/ (see scripts/build-dist.mjs), which loads without
+ * transpiling. A git checkout has only the TypeScript, so it loads goal-shell.ts.
+ * Either way the code is the same.
  */
-export default function goalExtension(
-	pi: ExtensionAPI,
-	dependencies: { runCompletionAuditor?: typeof runGoalCompletionAuditor } = {},
-): void {
-	if (isDelegatedGoalSession()) {
-		// Inherit conversation without inheriting ownership of the parent's goal.
-		pi.on("context", async event => {
-			const messages = filterGoalSessionContext(event.messages, true);
-			return messages === null ? undefined : { messages };
-		});
-		return;
+export default async function goalExtension(pi: ExtensionAPI, ...rest: unknown[]): Promise<void> {
+	const built = new URL("../dist/shell.js", import.meta.url);
+	let shell: { default: (pi: ExtensionAPI, ...rest: never[]) => unknown };
+	if (fs.existsSync(built)) {
+		// pi's packages are handed to the compiled code, so it shares pi's own copies.
+		(globalThis as Record<symbol, unknown>)[Symbol.for("pi-goal-x.host")] = {
+			"@earendil-works/pi-ai": ai, "@earendil-works/pi-coding-agent": agent, "@earendil-works/pi-tui": tui, typebox,
+		};
+		// The time in the address makes a reload pick up a new build.
+		shell = await import(`${built.href}?${fs.statSync(built).mtimeMs}`);
+	} else {
+		shell = await import("./goal-shell.ts");
 	}
-	pi.registerMessageRenderer<GoalEventDetails>(GOAL_EVENT_ENTRY, renderGoalEvent);
-	pi.registerMessageRenderer<GoalAuditEventDetails>(GOAL_AUDIT_ENTRY, renderGoalAuditEvent);
-
-	const core = createGoalCore(pi, dependencies);
-	// Test/debug hook: expose the core for harness introspection (no behavior).
-	(pi as unknown as { _goalCore?: typeof core })._goalCore = core;
-	registerGoalCommands(core);
-	registerGoalTools(core);
-	registerGoalEvents(core);
+	await shell.default(pi, ...(rest as never[]));
 }

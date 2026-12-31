@@ -5,7 +5,7 @@ import (
 	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 
 	"github.com/MichaelKinsy/pigpen/pig-music/internal/keys"
 	"github.com/MichaelKinsy/pigpen/pig-music/ui"

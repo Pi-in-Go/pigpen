@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // Pi 0.87.1 writes a toolCall block's `arguments` as a JSON object (pi-ai types.d.ts:261-265).

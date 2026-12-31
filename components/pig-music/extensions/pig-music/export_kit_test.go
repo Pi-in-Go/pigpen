@@ -4,7 +4,7 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/MichaelKinsy/PiG/extensions/sdk/kit"
+	"github.com/Pi-in-Go/PiG/extensions/sdk/kit"
 
 	"github.com/MichaelKinsy/pigpen/pig-music/music"
 )

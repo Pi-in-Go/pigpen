@@ -1,7 +1,7 @@
 package contextinfo
 
 import (
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // Best-effort host reads for the status footer and the event handlers.

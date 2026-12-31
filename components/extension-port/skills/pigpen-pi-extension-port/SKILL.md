@@ -163,7 +163,7 @@ Go SDK does not fully provide.
   `--surface <PiG>/docs/extension-sdk-surface.md`, and read the table for anything the scanner
   could not see. `--ts` with one file also reads the local modules it imports or re-exports.
 - For Go source (kinds 2 to 4, and your own port before step 7) use `pigeq gaps --go <dir>`:
-  a `MISSING import github.com/MichaelKinsy/PiG/...` is a PiG-internal (non-SDK) import, and
+  a `MISSING import github.com/Pi-in-Go/PiG/...` is a PiG-internal (non-SDK) import, and
   `MISSING os.Exit`, `os.Chdir`, `os.Stdout`, `log.Fatal*`, `fmt.Print*` are what PiG's
   fuse check rejects; `PARTIAL <Type.Member>` is an SDK stand-in whose note says what
   differs. Test files and `package main` companions are not scanned. `run` and `check`
@@ -320,7 +320,7 @@ Run `GOOS=windows`, `darwin` and `linux go vet ./...` on the port. Use `path/fil
 never string paths, and follow the Windows notes in the patterns catalog.
 
 A `go mod tidy` drops the SDK `require` while no file imports the SDK yet: tidy after the first import, or
-re-add `require github.com/MichaelKinsy/PiG/extensions/sdk v0.4.0`. Before you call it done, run `go mod tidy` in each module (with the SDK `replace` of step 0's
+re-add `require github.com/Pi-in-Go/PiG/extensions/sdk v0.9.6`. Before you call it done, run `go mod tidy` in each module (with the SDK `replace` of step 0's
 go.work) and prove the module under the real `pig`: `pig install <extension dir> --validate-only`. A
 stale `go.mod` passes the workspace tests and fails under `pig` (found by pigpen-a2a). While a
 library lane you depend on has not landed, develop against a local `go.work` shim that `use`s its

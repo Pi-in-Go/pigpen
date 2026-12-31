@@ -8,7 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 	"github.com/MichaelKinsy/pigpen/pig-music/internal/keys"
 )
 

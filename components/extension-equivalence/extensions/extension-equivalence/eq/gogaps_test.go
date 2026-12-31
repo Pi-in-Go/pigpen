@@ -46,9 +46,9 @@ import (
 	"log"
 	"os"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
-	"github.com/MichaelKinsy/PiG/coding/internal/pixel"
-	other "github.com/MichaelKinsy/PiG/coding/tui"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
+	"github.com/Pi-in-Go/PiG/coding/internal/pixel"
+	other "github.com/Pi-in-Go/PiG/coding/tui"
 )
 
 func Extension() *sdk.Extension {
@@ -77,8 +77,8 @@ func Extension() *sdk.Extension {
 	}
 	got := symbols(gaps)
 	for _, sym := range []string{
-		"import github.com/MichaelKinsy/PiG/coding/internal/pixel",
-		"import github.com/MichaelKinsy/PiG/coding/tui",
+		"import github.com/Pi-in-Go/PiG/coding/internal/pixel",
+		"import github.com/Pi-in-Go/PiG/coding/tui",
 		"os.Exit", "log.Fatalf", "fmt.Println",
 	} {
 		g, ok := got[sym]
@@ -89,7 +89,7 @@ func Extension() *sdk.Extension {
 	if g := got["os.Exit"]; g.File != "ext.go" || len(g.Lines) != 1 || g.Lines[0] != 19 {
 		t.Errorf("os.Exit location: %+v", g)
 	}
-	if _, ok := got["import github.com/MichaelKinsy/PiG/extensions/sdk"]; ok {
+	if _, ok := got["import github.com/Pi-in-Go/PiG/extensions/sdk"]; ok {
 		t.Error("the public SDK import must not be flagged")
 	}
 	if g, ok := got["Context.SetWidget"]; !ok || g.Severity != "partial" || !strings.Contains(g.Note, "component factory") {
@@ -112,7 +112,7 @@ import (
 	"context"
 	"fmt"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 func Extension() *sdk.Extension {
@@ -176,7 +176,7 @@ func TestOracleSelection(t *testing.T) {
 }
 
 func TestPortGapResultBlocksInternalImportsAndAcceptsApproval(t *testing.T) {
-	dir := writeTree(t, map[string]string{"ext.go": "package x\nimport (\n\t\"os\"\n\tsdk \"github.com/MichaelKinsy/PiG/extensions/sdk\"\n)\nfunc Extension() *sdk.Extension { os.Exit(1); return nil }\n"})
+	dir := writeTree(t, map[string]string{"ext.go": "package x\nimport (\n\t\"os\"\n\tsdk \"github.com/Pi-in-Go/PiG/extensions/sdk\"\n)\nfunc Extension() *sdk.Extension { os.Exit(1); return nil }\n"})
 	r, err := (Config{Go: dir}).portGapResult()
 	if err != nil || r.Pass || r.Scenario != PortGapScenario || !strings.Contains(r.Detail, "os.Exit") {
 		t.Fatalf("hazard must fail: %v %+v", err, r)
@@ -269,7 +269,7 @@ func TestUnitRunMapsTheSDKWithAReplace(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(rec)
-	if !strings.Contains(string(b), "replace github.com/MichaelKinsy/PiG/extensions/sdk => /the/sdk") || strings.Contains(string(b), "\t/the/sdk\n") || !strings.Contains(string(b), "\t"+sibling+"\n") {
+	if !strings.Contains(string(b), "replace github.com/Pi-in-Go/PiG/extensions/sdk => /the/sdk") || strings.Contains(string(b), "\t/the/sdk\n") || !strings.Contains(string(b), "\t"+sibling+"\n") {
 		t.Errorf("go.work:\n%s", b)
 	}
 }

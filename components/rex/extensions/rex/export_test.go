@@ -5,7 +5,7 @@ package rex
 import (
 	"time"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // NewForTest builds the rex extension with injectable environment, PATH lookup,
@@ -29,14 +29,26 @@ func NewForTestWithWait(getenv func(string) string, lookPath func(string) (strin
 	})
 }
 
-// Fallback constants exposed for test assertions.
+// NewForTestWithRetry builds the rex extension with an explicit retry cooldown
+// for testing probe retries after initial failure.
+func NewForTestWithRetry(getenv func(string) string, lookPath func(string) (string, error), timeout, retryCooldown time.Duration) *sdk.Extension {
+	return newExtension(options{
+		getenv:        getenv,
+		lookPath:      lookPath,
+		timeout:       timeout,
+		retryCooldown: retryCooldown,
+	})
+}
+
+// Constants exposed for test assertions.
 const (
+	RexContextSection       = rexContextSection
 	UnknownPaneFallbackLine = unknownPaneFallbackLine
 	NoAnswerFallbackLine    = noAnswerFallbackLine
 )
 
-// AppendContextLineForTest exposes the before_agent_start prompt-append helper
-// so unit tests can exercise GetSystemPrompt errors directly.
-func AppendContextLineForTest(line string, getSystemPrompt func() (string, error)) (any, error) {
-	return appendContextLine(line, getSystemPrompt)
+// SetContextSectionForTest exposes the before_agent_start section helper so
+// unit tests can exercise missing/malformed systemPromptOptions directly.
+func SetContextSectionForTest(line string, data map[string]any) (any, error) {
+	return setContextSection(line, data)
 }

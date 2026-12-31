@@ -33,7 +33,7 @@ concurrency:
 
 env:
   # The PiG release these jobs build with: scripts/pig-requirement.json (`release`); scripts/check-workflows.mjs keeps it equal.
-  PIG_COMMIT: '3a5a35ae8ae17f89288fbcc2fc5ed3397357e7ee' # PiG v0.9.0
+  PIG_COMMIT: '6815f23d4601e255972e07a11c15347d7f618311' # PiG v0.9.6
 
 jobs:
   plan:
@@ -73,7 +73,7 @@ jobs:
       - name: Check out the PiG SDK the modules build against
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          repository: MichaelKinsy/PiG
+          repository: Pi-in-Go/PiG
           ref: ${{ env.PIG_COMMIT }}
           path: .pig-src
           persist-credentials: false
@@ -112,7 +112,7 @@ jobs:
       - name: Check out PiG
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          repository: MichaelKinsy/PiG
+          repository: Pi-in-Go/PiG
           ref: ${{ env.PIG_COMMIT }}
           path: .pig-src
           persist-credentials: false
@@ -209,7 +209,7 @@ jobs:
       - name: Check out PiG
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          repository: MichaelKinsy/PiG
+          repository: Pi-in-Go/PiG
           ref: ${{ env.PIG_COMMIT }}
           path: .pig-src
           persist-credentials: false

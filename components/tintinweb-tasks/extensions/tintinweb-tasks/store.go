@@ -14,7 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	sdkjson "github.com/MichaelKinsy/PiG/extensions/sdk/json"
+	sdkjson "github.com/Pi-in-Go/PiG/extensions/sdk/json"
 )
 
 // File-backed task store with CRUD, dependency management and file locking. upstream: task-store.ts.

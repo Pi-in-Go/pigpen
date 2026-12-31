@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // The two focused components the original opens with ctx.ui.custom: the

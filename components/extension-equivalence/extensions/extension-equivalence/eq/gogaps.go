@@ -24,7 +24,7 @@ import (
 // Test files and `package main` files (companion executables) are not part of the fused
 // extension and are not scanned.
 
-const publicSDK = "github.com/MichaelKinsy/PiG/extensions/sdk"
+const publicSDK = "github.com/Pi-in-Go/PiG/extensions/sdk"
 
 var hazards = map[string]map[string]bool{
 	"os":  {"Exit": true, "Chdir": true, "Stdout": true},
@@ -126,7 +126,7 @@ func ScanGoPath(path, surfaceMarkdown string) ([]Gap, error) {
 			names[name] = ip
 			if ip == publicSDK || strings.HasPrefix(ip, publicSDK+"/") {
 				usesSDK = true
-			} else if strings.HasPrefix(ip, "github.com/MichaelKinsy/PiG/") {
+			} else if strings.HasPrefix(ip, "github.com/Pi-in-Go/PiG/") {
 				add("import "+ip, "missing", "not the public extension SDK: a Package may import only "+publicSDK+"; copy or re-derive what it needs and keep the credit", rel, fset.Position(imp.Pos()).Line)
 			}
 		}

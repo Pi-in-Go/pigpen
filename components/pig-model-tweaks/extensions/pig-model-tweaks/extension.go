@@ -20,7 +20,7 @@
 package pigmodeltweaks
 
 import (
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // extensionName must match the identity PiG resolves for this directory.

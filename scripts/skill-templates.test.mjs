@@ -144,7 +144,7 @@ describe('go.work for the repository tests', () => {
   it('uses every module and gives each a versioned replace, with the SDK replaced', () => {
     const tmp = mkdtempSync(join(tmpdir(), 'gowork-'));
     const mod = (name, body) => { const dir = join(tmp, name); mkdirSync(dir); writeFileSync(join(dir, 'go.mod'), body); return dir; };
-    const sdk = mod('sdk', 'module github.com/MichaelKinsy/PiG/extensions/sdk\n\ngo 1.26\n');
+    const sdk = mod('sdk', 'module github.com/Pi-in-Go/PiG/extensions/sdk\n\ngo 1.26\n');
     const lib = mod('lib', 'module example.org/lib\n\ngo 1.26.0\n');
     const ext = mod('ext', 'module example.org/ext\n\ngo 1.26\n\nrequire example.org/lib v0.0.0\n');
     const bare = join(tmp, 'no-go-mod');
@@ -153,7 +153,7 @@ describe('go.work for the repository tests', () => {
     assert.match(text, /^go 1\.26\.0\n/);
     assert.ok(text.includes(`use (\n\t${ext}\n\t${lib}\n\t${bare}\n)`), text);
     assert.ok(text.includes(`replace example.org/lib v0.0.0 => ${lib}\n`) && text.includes(`replace example.org/ext v0.0.0 => ${ext}\n`), text);
-    assert.ok(text.includes(`replace github.com/MichaelKinsy/PiG/extensions/sdk => ${sdk}\n`), text);
+    assert.ok(text.includes(`replace github.com/Pi-in-Go/PiG/extensions/sdk => ${sdk}\n`), text);
     assert.equal(text.split('replace ').length - 1, 3, 'a directory without go.mod gets no replace');
   });
 });

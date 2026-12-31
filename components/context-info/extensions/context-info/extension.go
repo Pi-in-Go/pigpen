@@ -31,7 +31,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // ── ANSI color helpers ────────────────────────────────────────────────────────

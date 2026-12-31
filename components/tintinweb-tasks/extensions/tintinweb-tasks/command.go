@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"slices"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // tasksCommand is the interactive /tasks menu: view, create, clear, settings. A cancelled dialog ends the

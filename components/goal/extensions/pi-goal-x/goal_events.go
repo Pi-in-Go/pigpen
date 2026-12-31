@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // The events (goal-events.ts): the extension's lifecycle handlers. All state flows through the core; the handlers run under the

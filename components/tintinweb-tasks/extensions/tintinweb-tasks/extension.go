@@ -14,9 +14,9 @@ import (
 	"time"
 	"unicode/utf16"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
-	sdkjson "github.com/MichaelKinsy/PiG/extensions/sdk/json"
-	"github.com/MichaelKinsy/PiG/extensions/sdk/kit"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
+	sdkjson "github.com/Pi-in-Go/PiG/extensions/sdk/json"
+	"github.com/Pi-in-Go/PiG/extensions/sdk/kit"
 )
 
 // RPC timeouts of the subagents integration. upstream: index.ts spawnSubagent (30 s) and stopSubagent (10 s).

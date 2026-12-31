@@ -98,7 +98,7 @@ func DiscoverToolchain() (EnvSpec, error) {
 }
 
 // sdkModule is the module path of PiG's public extension SDK.
-const sdkModule = "github.com/MichaelKinsy/PiG/extensions/sdk"
+const sdkModule = "github.com/Pi-in-Go/PiG/extensions/sdk"
 
 // GoWork returns a go.work that maps PiG's SDK and the given modules. PiG substitutes its staged
 // SDK for a port's SDK requirement at build time, and a port without a published version (an older port,

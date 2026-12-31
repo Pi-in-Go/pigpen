@@ -3,7 +3,7 @@ module github.com/MichaelKinsy/pigpen/pi-subagents
 go 1.26.0
 
 // PiG resolves this requirement to the version-matched staged SDK at build time.
-require github.com/MichaelKinsy/PiG/extensions/sdk v0.9.0
+require github.com/Pi-in-Go/PiG/extensions/sdk v0.9.6
 
 // The shared pi-tui subset (components/pitui), found through go.work in this directory; the replace resolves it
 // from the working tree so the v0.0.0 requirement never reaches the proxy.

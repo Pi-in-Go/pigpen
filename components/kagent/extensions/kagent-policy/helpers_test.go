@@ -8,7 +8,7 @@ import (
 	"os"
 	"testing"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 
 	kp "github.com/MichaelKinsy/pigpen/kagent-policy"
 )

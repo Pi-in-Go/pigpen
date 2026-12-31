@@ -1,7 +1,7 @@
 package pigmodeltweaks
 
 import (
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // availableModels is `ctx.modelRegistry.getAvailable()`: the models the host

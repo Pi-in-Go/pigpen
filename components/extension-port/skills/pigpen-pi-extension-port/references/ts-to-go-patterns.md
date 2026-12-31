@@ -3,7 +3,7 @@
 Patterns for step 3 and 4 of the porting Skill. Each entry says what to preserve and
 what the Go SDK gives you. Signatures are from PiG 0.4.1 (`extensions/sdk`, Pi 1.0.1); confirm them
 against the SDK of the PiG you target. `sdk` is
-`github.com/MichaelKinsy/PiG/extensions/sdk`.
+`github.com/Pi-in-Go/PiG/extensions/sdk`.
 
 ## Registration shape
 

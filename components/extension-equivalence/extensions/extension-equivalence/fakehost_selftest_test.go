@@ -3,7 +3,7 @@ package extension_equivalence_test
 import (
 	"testing"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // The fake-host template is what every port's layer-1 tests stand on, so its wire shapes are

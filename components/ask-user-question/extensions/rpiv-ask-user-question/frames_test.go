@@ -24,7 +24,7 @@ import (
 	"strings"
 	"testing"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 	"github.com/MichaelKinsy/pigpen/ask-user-question/internal/ui"
 	tui "github.com/MichaelKinsy/pigpen/components/pitui"
 )

@@ -16,7 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // stream dispatches one model turn to Zen's Chat Completions or Responses

@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 	pitui "github.com/MichaelKinsy/pigpen/components/pitui"
 )
 

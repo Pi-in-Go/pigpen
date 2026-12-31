@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strings"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // optionDisposition says what the provider does with each key the host puts in

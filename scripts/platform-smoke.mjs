@@ -70,7 +70,7 @@ export function hangReport(stderr, maxLines = 220) {
     out.push('no goroutine dump (the process did not dump on SIGQUIT)');
   } else {
     const blocks = text.slice(at).split(/\r?\n(?=goroutine \d+ )/).slice(1);
-    const mine = blocks.filter((block) => /github\.com\/MichaelKinsy\//.test(block));
+    const mine = blocks.filter((block) => /github\.com\/(?:Pi-in-Go|MichaelKinsy)\//.test(block));
     out.push(`goroutines in PiG or Pigpen code: ${mine.length} of ${blocks.length}`);
     for (const block of mine) {
       const lines = block.split(/\r?\n/).filter((line) => !/^(runtime|internal\/sync|sync)[./]/.test(line) && !/^\t(runtime|internal\/sync|sync)\//.test(line) && !/^created by /.test(line));

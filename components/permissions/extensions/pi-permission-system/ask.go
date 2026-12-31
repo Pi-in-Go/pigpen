@@ -3,7 +3,7 @@ package pi_permission_system
 import (
 	"strings"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // The ask flow: the approval dialog (the original's authority/permission-prompt-component.ts and

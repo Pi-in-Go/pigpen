@@ -10,5 +10,5 @@ trap 'rm -rf "$tmp"' EXIT
 cp "$here/sdkcheck.go" "$tmp/"
 sed "s|=> ../..|=> $root|" "$here/go.mod" > "$tmp/go.mod"
 cd "$tmp"
-go mod edit -replace "github.com/MichaelKinsy/PiG/extensions/sdk=$PIG_SDK_DIR"
+go mod edit -replace "github.com/Pi-in-Go/PiG/extensions/sdk=$PIG_SDK_DIR"
 GOFLAGS=-mod=mod go vet ./... && echo "sdkcheck: sdk.ModelRegistry satisfies pigmodel.Registry"

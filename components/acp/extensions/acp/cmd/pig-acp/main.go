@@ -155,7 +155,7 @@ func terminalLoginRun(pigCmd string, extra []string, in io.Reader, out, errw io.
 			return 1
 		}
 		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
-			fmt.Fprintf(errw, "pig-acp: could not start pig (command not found: %s). Install PiG (https://github.com/MichaelKinsy/PiG) or ensure `pig` is on your PATH, or pass --pig <path>.\n", cmd)
+			fmt.Fprintf(errw, "pig-acp: could not start pig (command not found: %s). Install PiG (https://github.com/Pi-in-Go/PiG) or ensure `pig` is on your PATH, or pass --pig <path>.\n", cmd)
 			return 1
 		}
 		fmt.Fprintf(errw, "pig-acp: could not start pig (%s): %v\n", cmd, err)

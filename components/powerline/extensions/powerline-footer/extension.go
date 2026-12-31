@@ -4,7 +4,7 @@ import (
 	"slices"
 	"sync"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // The SDK wiring: sdkHost adapts a Context to the core's hostAPI.

@@ -20,12 +20,66 @@ a form still being written (end of text inside it) is left for that call."
         (setf end next)))
     (values (nreverse forms) end)))
 
+(defun read-data-forms-resilient (text start)
+  "Like READ-DATA-FORMS, returning (values forms end err).
+On READER-ERROR, returns any already-parsed complete forms, END at the start of
+the bad form, and the condition as ERR instead of discarding the batch."
+  (let ((*read-eval* nil) (*package* (find-package "autolith-bridge-data")) (forms '()) (end start))
+    (loop
+      (multiple-value-bind (form next)
+          (handler-case (read-from-string text nil '%eof :start end)
+            (end-of-file () (return (values (nreverse forms) end nil)))
+            (reader-error (e) (return (values (nreverse forms) end e))))
+        (when (eq form '%eof) (return (values (nreverse forms) end nil)))
+        (push form forms)
+        (setf end next)))))
+
 (defun slurp (path)
   (with-open-file (in path :if-does-not-exist nil :external-format :utf-8)
     (if in
         (let* ((text (make-string (file-length in))) (n (read-sequence text in))) (subseq text 0 n))
         "")))
 
+(defun %utf8-complete-length (octets count)
+  "Return the largest prefix length <= COUNT of OCTETS that ends on a complete UTF-8 codepoint boundary."
+  (if (zerop count)
+      0
+      (let ((i (1- count)))
+        ;; Walk back past trailing continuation bytes (10xxxxxx).
+        (loop while (and (plusp i) (= (logand (aref octets i) #xC0) #x80))
+              do (decf i))
+        (let* ((lead (aref octets i))
+               (needed (cond ((< lead #x80) 1)
+                             ((= (logand lead #xE0) #xC0) 2)
+                             ((= (logand lead #xF0) #xE0) 3)
+                             ((= (logand lead #xF8) #xF0) 4)
+                             (t 1))))
+          (if (>= (- count i) needed) count i)))))
+
+(defun slurp-from (path byte-offset)
+  "Read UTF-8 text from PATH starting at BYTE-OFFSET.
+Returns (values text new-byte-offset reset-p). If the file shrank below
+BYTE-OFFSET, reads from byte 0 with RESET-P true. If the file does not exist
+or has no new bytes, returns \"\", BYTE-OFFSET, NIL. Leaves any trailing partial
+UTF-8 sequence unread for the next poll."
+  (with-open-file (in path :if-does-not-exist nil :element-type '(unsigned-byte 8))
+    (if (not in)
+        (values "" byte-offset nil)
+        (let* ((size (file-length in))
+               (reset-p (< size byte-offset))
+               (start (if reset-p 0 byte-offset)))
+          (if (>= start size)
+              (values "" start reset-p)
+              (let* ((len (- size start))
+                     (buf (make-array len :element-type '(unsigned-byte 8))))
+                (file-position in start)
+                (let* ((n (read-sequence buf in))
+                       (valid (%utf8-complete-length buf n)))
+                  (values (if (plusp valid)
+                              (sb-ext:octets-to-string buf :external-format :utf-8 :end valid)
+                              "")
+                          (+ start valid)
+                          reset-p))))))))
 (defun label (x) (if (stringp x) x (string-downcase (princ-to-string x))))
 
 ;;; Run state, folded from the event stream.
@@ -88,30 +142,83 @@ a form still being written (end of text inside it) is left for that call."
   (pig:ctx-set-widget ctx "autolith" (widget-lines run))
   (show-status ctx run))
 
+(defun safe-show (ctx run)
+  "Update the host widget and status for RUN, ignoring host-call errors (e.g. host-call-cancelled on Esc)."
+  (handler-case (show ctx run)
+    (pig:host-call-cancelled () nil)
+    (error () nil)))
+
+(defun %advance-past-malformed (text pos)
+  "Return the index to resume after a malformed form starting at POS in TEXT.
+If a newline appears after POS, advance just past it so later records can be read;
+otherwise stay at POS (line may still be incomplete or trailing)."
+  (let ((nl (position #\Newline text :start pos)))
+    (if nl (1+ nl) pos)))
+
 (defun file-poller (read-text apply &optional on-error)
   "A function that passes each new complete top-level form of the text READ-TEXT returns to APPLY."
   (let ((pos 0))
     (lambda ()
       (let ((text (funcall read-text)))
-        (handler-case (multiple-value-bind (forms end) (read-data-forms text pos)
-                        (setf pos end)
-                        (dolist (form forms)
-                          (handler-case (funcall apply form)
-                            (error (e) (when on-error (funcall on-error e))))))
-          (reader-error () (setf pos (length text))))))))
+        (when (< (length text) pos) (setf pos 0))
+        (loop
+          (multiple-value-bind (forms end err) (read-data-forms-resilient text pos)
+            (setf pos end)
+            (dolist (form forms)
+              (handler-case (funcall apply form)
+                (error (e) (when on-error (funcall on-error e)))))
+            (unless err (return))
+            (when on-error (funcall on-error err))
+            (let ((next (%advance-past-malformed text pos)))
+              (when (= next pos) (return))
+              (setf pos next))))))))
+
+(defun incremental-file-poller (path apply &optional on-error)
+  "Like FILE-POLLER, but reads PATH incrementally by byte offset instead of re-reading from byte 0 every poll.
+Falls back to byte 0 if PATH is truncated/shrunk. On a malformed line, preserves already-parsed forms and stops
+at the last complete newline rather than discarding the batch."
+  (let ((byte-offset 0) (pending ""))
+    (lambda ()
+      (multiple-value-bind (chunk new-offset reset-p) (slurp-from path byte-offset)
+        (setf byte-offset new-offset)
+        (when reset-p (setf pending ""))
+        (when (plusp (length chunk))
+          (setf pending (if (zerop (length pending))
+                            chunk
+                            (concatenate 'string pending chunk))))
+        (when (plusp (length pending))
+          (let ((pos 0))
+            (loop
+              (multiple-value-bind (forms end err) (read-data-forms-resilient pending pos)
+                (setf pos end)
+                (dolist (form forms)
+                  (handler-case (funcall apply form)
+                    (error (e) (when on-error (funcall on-error e)))))
+                (unless err (return))
+                (when on-error (funcall on-error err))
+                (let ((next (%advance-past-malformed pending pos)))
+                  (when (= next pos) (return))
+                  (setf pos next))))
+            (setf pending (if (< pos (length pending))
+                              (subseq pending pos)
+                              ""))))))))
 
 (defun spawn-watch (ctx run stop poll)
   "A thread that calls POLL, which folds new data into RUN, every quarter second and shows RUN, until (car STOP) is true; then once more."
   (sb-thread:make-thread
    (lambda ()
-     (let ((shown nil))
-       (loop
-         (let ((done (car stop)))
-           (handler-case (funcall poll) (error () (incf (run-warnings run))))
-           (let ((lines (widget-lines run)))
-             (unless (equal lines shown) (setf shown lines) (show ctx run)))
-           (when done (return))
-           (sleep 0.25)))))
+     (handler-case
+         (let ((shown nil))
+           (loop
+             (let ((done (car stop)))
+               (handler-case (funcall poll) (error () (incf (run-warnings run))))
+               (let ((lines (widget-lines run)))
+                 (unless (equal lines shown)
+                   (setf shown lines)
+                   (safe-show ctx run)))
+               (when done (return))
+               (sleep 0.25))))
+       (error () nil)))
    :name "autolith-watch"))
 
 ;;; The job file and its result.
@@ -167,7 +274,7 @@ keeps its SBCL child and sandboxed shell commands running when it alone is signa
     (unwind-protect
          (progn
            (write-job job id role prompt timeout)
-           (setf watcher (spawn-watch ctx run stop (file-poller (lambda () (slurp events)) (lambda (event) (apply-event run event)) (lambda (e) (declare (ignore e)) (incf (run-warnings run))))))
+          (setf watcher (spawn-watch ctx run stop (incremental-file-poller events (lambda (event) (apply-event run event)) (lambda (e) (declare (ignore e)) (incf (run-warnings run))))))
            ;; exec returns the output when the process ends, so the events go to a file and the watcher reads them as they come
           (let* ((exec (pig:ctx-exec ctx "bash"
                                      :args (append (list "-c" *launcher* "bash" events diag "autolith")
@@ -178,12 +285,14 @@ keeps its SBCL child and sandboxed shell commands running when it alone is signa
              (sb-thread:join-thread watcher :default nil)
              (setf watcher nil)
              (outcome run exec result (slurp diag) (pig:ctx-cancelled-p ctx))))
-      (setf (car stop) t)
-      (when watcher (sb-thread:join-thread watcher :default nil))
-      (when (member (run-state run) '("starting" "running") :test #'string=)   ; no :run-finished arrived: the process was killed
-        (setf (run-state run) (if (pig:ctx-cancelled-p ctx) "cancelled" "stopped") (run-tool run) nil)
-        (ignore-errors (pig:ctx-set-widget ctx "autolith" (widget-lines run))))   ; a cancelled request can no longer set the status; :agent-end does
-      (ignore-errors (sb-ext:delete-directory dir :recursive t)))))
+      (unwind-protect
+           (progn
+             (setf (car stop) t)
+             (when watcher (ignore-errors (sb-thread:join-thread watcher :default nil)))
+             (when (member (run-state run) '("starting" "running") :test #'string=)   ; no :run-finished arrived: the process was killed
+               (setf (run-state run) (if (ignore-errors (pig:ctx-cancelled-p ctx)) "cancelled" "stopped") (run-tool run) nil)
+               (ignore-errors (pig:ctx-set-widget ctx "autolith" (widget-lines run)))))   ; a cancelled request can no longer set the status; :agent-end does
+        (ignore-errors (sb-ext:delete-directory dir :recursive t))))))
 
 (defun outcome (run exec result diag cancelled)
   (let* ((plist (rest result)) (status (getf plist :status)) (failure (getf plist :failure))
@@ -318,9 +427,10 @@ and the last assistant message with text is the answer."
       (let* ((from (+ start 13)) (end (or (position-if (lambda (c) (member c '(#\Space #\Newline))) text :start from) (length text))))
         (remove #\- (subseq text from end))))))
 
-(defun session-state (ctx id)
+(defun session-state (ctx id &key (timeout 15000))
   "The :STATE of session ID from `autolith localgroup status --sexp` as a lower-case string, or NIL."
-  (let ((status (pig:exec-result-stdout (pig:ctx-exec ctx "autolith" :args (status-args)))))
+  (let* ((res (pig:ctx-exec ctx "autolith" :args (status-args) :timeout timeout))
+         (status (pig:exec-result-stdout res)))
     (dolist (form (ignore-errors (read-data-forms status 0)))
       (when (and (consp form) (equal (getf (rest form) :session-id) id))
         (return (label (getf (rest form) :state)))))))
@@ -398,13 +508,16 @@ starts with `/` (`input-message` in src/application/input-work.lisp), so such a 
                       (pig:tool-result (format nil "Autolith session exited with status ~D.~@[ Diagnostics:~%~A~]"
                                                (pig:exec-result-exit-code exec) (and (plusp (length d)) d))
                                        :is-error t :details details))))))
-      (when (member (run-state run) '("starting" "running") :test #'string=)
-        (setf (run-state run) (if (pig:ctx-cancelled-p ctx) "cancelled" "done") (run-tool run) nil))
-      (ignore-errors (pig:ctx-set-widget ctx "autolith" (widget-lines run)))
-      (ignore-errors (sb-ext:delete-directory dir :recursive t)))))
+      (unwind-protect
+           (progn
+             (when (member (run-state run) '("starting" "running") :test #'string=)
+               (setf (run-state run) (if (ignore-errors (pig:ctx-cancelled-p ctx)) "cancelled" "done") (run-tool run) nil))
+             (ignore-errors (pig:ctx-set-widget ctx "autolith" (widget-lines run))))
+        (ignore-errors (sb-ext:delete-directory dir :recursive t))))))
 
 (defun run-autolith-session-legacy (ctx prompt model timeout)
-  (let* ((started-exec (pig:ctx-exec ctx "autolith" :args (detached-args model)))
+  (let* ((exec-timeout (* 1000 (max 30 (min timeout 120))))
+         (started-exec (pig:ctx-exec ctx "autolith" :args (detached-args model) :timeout exec-timeout))
          (started (pig:exec-result-stdout started-exec))
          (id (or (session-id started)
                  (error "autolith --detached printed no conversation id (exit ~D): ~A~@[~%~A~]"
@@ -415,17 +528,22 @@ starts with `/` (`input-message` in src/application/input-work.lisp), so such a 
     (unwind-protect
          (progn
            (setf watcher (spawn-watch ctx run stop (file-poller (lambda () (conversation-text id)) (lambda (record) (apply-record run record)) (lambda (e) (declare (ignore e)) (incf (run-warnings run))))))
-           (let ((tell-exec (pig:ctx-exec ctx "autolith" :args (tell-args id prompt))))
+           (let ((tell-exec (pig:ctx-exec ctx "autolith" :args (tell-args id prompt) :timeout exec-timeout)))
              (unless (zerop (pig:exec-result-exit-code tell-exec))
                (error "autolith tell failed (exit ~D): ~A"
                       (pig:exec-result-exit-code tell-exec)
                       (string-trim '(#\Newline #\Space) (concatenate 'string (pig:exec-result-stdout tell-exec) " " (pig:exec-result-stderr tell-exec))))))
            (let ((busy nil) (deadline (+ (get-internal-real-time) (* timeout internal-time-units-per-second))))
              (loop
-               (let ((state (session-state ctx id)))
+               (let ((state (session-state ctx id :timeout (min 15000 (* 1000 (max 1 timeout))))))
                  (when state (setf (run-state run) state))
                  (when (and state (string/= state "idle")) (setf busy t))
-                 (when (and busy (equal state "idle")) (return))
+                 (when (and (equal state "idle")
+                            (or busy
+                                (run-answer run)
+                                (plusp (run-tools-finished run))
+                                (plusp (run-total run 2))))
+                   (return))
                  (when (> (get-internal-real-time) deadline) (setf (run-state run) "timed-out") (return))
                  (sleep 1.5))))
            (setf (car stop) t)
@@ -438,12 +556,14 @@ starts with `/` (`input-message` in src/application/input-work.lisp), so such a 
                    ((run-answer run)
                     (pig:tool-result (format nil "~A~%~%Tool results:~%~{~A~^~%~}" (run-answer run) (run-notes run)) :details details))
                    (t (pig:tool-result (format nil "Autolith session ~A went idle without an answer." id) :is-error t :details details)))))
-      (setf (car stop) t)
-      (when watcher (sb-thread:join-thread watcher :default nil))
-      (when (member (run-state run) '("starting" "working" "active" "idle") :test #'string=)
-        (setf (run-state run) (if (pig:ctx-cancelled-p ctx) "cancelled" "done") (run-tool run) nil)
-        (ignore-errors (pig:ctx-set-widget ctx "autolith" (widget-lines run))))
-      (stop-session id))))
+      (unwind-protect
+           (progn
+             (setf (car stop) t)
+             (when watcher (ignore-errors (sb-thread:join-thread watcher :default nil)))
+             (when (member (run-state run) '("starting" "working" "active" "idle") :test #'string=)
+               (setf (run-state run) (if (ignore-errors (pig:ctx-cancelled-p ctx)) "cancelled" "done") (run-tool run) nil)
+               (ignore-errors (pig:ctx-set-widget ctx "autolith" (widget-lines run)))))
+        (stop-session id)))))
 
 (defun run-autolith-session (ctx prompt model timeout)
   (if (eq (autolith-cli-style ctx) :localgroup)

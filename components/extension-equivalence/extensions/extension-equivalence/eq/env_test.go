@@ -79,7 +79,7 @@ func TestWriteGoWorkMapsTheSDKAndModules(t *testing.T) {
 	}
 	// The SDK is a replace, not a use: with a third-party dependency in a module, a go.work that
 	// only `use`s the SDK fails 'sdk@v0.0.0: unknown revision' (pigpen-a2a, websearch, ahp).
-	for _, want := range []string{"use (", "\t/a/ext\n", "\t/a/ext/cmd/x\n", "replace github.com/MichaelKinsy/PiG/extensions/sdk => /sdk\n"} {
+	for _, want := range []string{"use (", "\t/a/ext\n", "\t/a/ext/cmd/x\n", "replace github.com/Pi-in-Go/PiG/extensions/sdk => /sdk\n"} {
 		if !strings.Contains(string(b), want) {
 			t.Errorf("go.work lacks %q:\n%s", want, b)
 		}

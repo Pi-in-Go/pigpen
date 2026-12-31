@@ -40,7 +40,7 @@ func TestOnlyPublicSDKImports(t *testing.T) {
 	for name, src := range goSources(t) {
 		for _, line := range strings.Split(src, "\n") {
 			l := strings.TrimSpace(line)
-			if strings.HasPrefix(l, `"github.com/MichaelKinsy/PiG/`) && !strings.HasPrefix(l, `"github.com/MichaelKinsy/PiG/extensions/sdk`) {
+			if strings.HasPrefix(l, `"github.com/Pi-in-Go/PiG/`) && !strings.HasPrefix(l, `"github.com/Pi-in-Go/PiG/extensions/sdk`) {
 				t.Errorf("%s imports %s", name, l)
 			}
 			if strings.Contains(l, "os/exec") {

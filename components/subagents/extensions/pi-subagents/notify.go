@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // subagentNotifyType is the custom message type every completion notice is delivered as (extension.go's sendMessage).

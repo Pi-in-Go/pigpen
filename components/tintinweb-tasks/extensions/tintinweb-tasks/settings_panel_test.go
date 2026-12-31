@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/MichaelKinsy/PiG/extensions/sdk/kit"
+	"github.com/Pi-in-Go/PiG/extensions/sdk/kit"
 	tintinweb_tasks "github.com/MichaelKinsy/pigpen/tintinweb-tasks"
 )
 

@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 func run(t *testing.T, c *client, model, transcript map[string]any, opts sdk.ProviderStreamOptions) streamed {

@@ -9,7 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // bootstrapSkillName is the shipped Skill the bootstrap is built from; the original's directory is

@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // ported from goal-task-tools.ts. The task-tool support: flat parent-linked `set_goal_tasks` input -> recursive task tree (with the

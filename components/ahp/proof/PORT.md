@@ -7,9 +7,9 @@ scenarios and the mutation list `proof/mutations.json`.)
 
 | Input | Identity |
 |---|---|
-| Original | pi-ahp (`src/`, `test/`), https://github.com/Qusic/pi-ahp, commit `4065e98309b03c1d2d916300856c3c21a9c10674`, MIT (Bang Lee) |
-| Protocol | Microsoft Agent Host Protocol 0.9.0, https://github.com/microsoft/agent-host-protocol, commit `296b25e7b698a4a84a0ee5a28d9573e70048a0bf`, MIT. Types and reducers vendored byte for byte (`extensions/ahp/third_party/agent-host-protocol-go`) |
-| Oracle | pi-ahp under Node 24 with Pi 0.87.1: 420 of its 430 leaf cases pass here; the 10 `resource-watch` "lifetime" cases time out in this environment (they mock `setTimeout`) and are red upstream too |
+| Original | pi-ahp (`src/`, `test/`), https://github.com/Qusic/pi-ahp, commit `fe1bde9d5b1845efc0b354fe38709252e537d8e8` (v0.10.0), MIT (Bang Lee) |
+| Protocol | Microsoft Agent Host Protocol, https://github.com/microsoft/agent-host-protocol, pinned types at commit `296b25e7b698a4a84a0ee5a28d9573e70048a0bf`, with the AHP 1.1 additions ported from pi-ahp v0.10.0 (`@microsoft/agent-host-protocol` 1.1.0). Types and reducers live in `extensions/ahp/third_party/agent-host-protocol-go` |
+| Oracle | The carried twin mapping has 431 leaf cases (411 run, 20 named skips). |
 | Target | PiG 0.3.0 + Pi 0.87.1 (a pre-release build, `63c6ba456`), go1.27.1, public Go SDK only |
 
 ## What kind of port this is
@@ -20,9 +20,9 @@ protocol host, the mapping from Pi events to AHP actions, the catalogue and the 
 faithfully, and the agent side is an adapter over the Go SDK that serves exactly the running
 session. The equivalence method is therefore three layers, not the scenario harness alone:
 
-1. **Twins.** Every one of the 430 upstream test cases has a Go test named after it
+1. **Twins.** Every one of the 431 mapped test cases has a Go test named after it
    (`internal/twin`; the gate `extensions/ahp/twins_test.go` fails when a case has neither a test nor
-   a named skip). **410 run, 20 are named skips** (below). Upstream inputs and expectations are kept;
+   a named skip). **411 run, 20 are named skips** (below). Upstream inputs and expectations are kept;
    where the Go form had to differ the test says why.
 2. **Real host.** `extensions/ahp/realpig_test.go` builds the extension with a real `pig`, serves a real PiG
    session backed by a scripted local model (`tools/fakellm`), and drives it with a WebSocket AHP
@@ -52,6 +52,36 @@ session. The equivalence method is therefore three layers, not the scenario harn
    Not covered: turns driven by a Pi agent (the 15 pi-replay skips), resources, terminals, reconnect; the Go reducers and the npm client library
    are not compared with each other.
 
+## Synced from pi-ahp v0.10.0 (fe1bde9)
+
+Ported deltas, with the AHP 1.1 wire additions they need:
+
+- **Protocol negotiation.** `1.x` (caret range of 1.0.0) and `0.9.x` (caret range of 0.9.0) are
+  accepted, the highest compatible offer is selected, malformed versions are `InvalidParams`, no
+  overlap is `UnsupportedProtocolVersion` with `supportedVersions: ["1.0.0","0.9.0"]`, and the host
+  closes the connection after that response.
+- **Reasoning and activity.** Reasoning is one timed run across blocks/assistant messages with
+  `startedAt` on the part and `duration` when an answer or tool call begins (or when a non-cancelled
+  turn ends); reasoning keeps `Thinking` activity, markdown switches to `Responding`, compaction
+  shows `Compacting conversation` and emits the compaction system notification. Usage counts cached
+  input (`input + cacheRead + cacheWrite`) and aborted/failed/zero replies do not overwrite counted
+  usage.
+- **Steering and queued messages per AHP 1.1.** Pending messages live in `queuedMessages` with
+  `kind`; steering is handed to Pi once, mirrors Pi's queue shrink, starts its own turn from the
+  client's message with `queuedMessageId` when injected, and is taken back when a run ends; leading
+  pending input starts only after a completed turn. `/compact [instructions]` runs Pi's compaction
+  instead of a model prompt.
+- **Session metadata.** Read/archive flags persist under `<PI_AHP_DIR or settings dir>/metadata`,
+  drive catalogue and hydration status, mirror between the session and its one chat, mark a read
+  session unread after a completed turn, and can archive a cold session without materializing it.
+  `PI_AHP_DIR` selects the host settings/metadata root (absolute path required).
+- **Security and transport.** A tokenless listener rejects a browser `Origin` (unless the origin is
+  explicitly allowed; a valid connection token permits browser origins); non-TTY listening notices
+  omit the token and point at the settings file; every `devtunnel` command is bounded by 30 s.
+
+The remaining v0.10.0 additions (webhooks, customizations, shell terminals, parcel watchers, the
+relay/tunnel supervisor, slash-command completions) are outside this sync slice.
+
 ## Mapping
 
 | Upstream | Go | Twins |
@@ -59,6 +89,7 @@ session. The equivalence method is therefore three layers, not the scenario harn
 | `src/protocol/*`, `core/channels.ts`, `core/uri.ts` | `internal/wire` | handshake, uri, protocol-surface |
 | `core/host.ts`, `sequencer.ts`, `client-workarounds.ts` | `internal/host` (+ `internal/ws`, an RFC 6455 server on `net/http` Hijack) | handshake 14, subscriptions 9, reconnect 9, client-workarounds 14, schema 4, upstream-workarounds 2 |
 | `pi/event-mapper.ts`, `activity.ts`, `user-message.ts`, `message-input.ts`, `session-title.ts` | `internal/mapper` | event-mapper 27, activity 14, message-input 12, mapper-fixtures 25 |
+| `pi/pi-output.ts`, `compact-command.ts`, `metadata-store.ts` | `internal/mapper`, `internal/pi` (`compact.go`, `metadata.go`) | event-mapper, chat-driver, cold archive/metadata tests |
 | `channels/*` | `internal/channels` | session-summary 13 |
 | `pi/chat-driver.ts` | `internal/pi/chatdriver.go` | chat-driver 13 |
 | `pi/session-registry.ts`, `session-catalogue.ts`, `session-hydrator.ts`, `history.ts`, `turn-paging`, `delete-session.ts` | `internal/pi` | session-lifecycle 17, disposal 6, client-actions 6, catalogue 11, hydration 8, hydrated lifecycle 9, fetch-turns 4, truncate 5, delete-session 6, active-turn-reconnect 3, session-storage 1, reconnect-after-restart 1 |
@@ -104,11 +135,13 @@ session. The equivalence method is therefore three layers, not the scenario harn
    lifts that. Terminals and session deletion are opt-in settings. Non-loopback needs a token.
 4. **Foreign turns.** A prompt typed into the session locally is mirrored into the chat
    (`AdoptForeignTurns`); upstream owns its agent and never sees one.
-5. **Steering.** PiG has no `queue_update` event; the adapter synthesises it from the delivered user
-   message so pending-steering reconciliation works.
-6. **Newer spec, older client library.** The pinned spec has `chat/isArchivedChanged` and
-   `session/mcpServerBackgroundRequested`, which npm 0.9.0 lacks; both are refused and the
-   client-actions twin expects that. The spec has no `Conflict` error code; -32011 is kept from npm 0.9.0.
+5. **Steering.** PiG has no `queue_update` event; the adapter synthesises it (ahead of the delivered
+   user message) so the AHP 1.1 pending-steering reconciliation works. Steering is never merged into
+   the running turn's text; injected steering starts its own turn from the client's pending entry.
+6. **Newer spec, older client library.** The vendored Go types/reducers are extended with the AHP
+   1.1 additions (`chat/isReadChanged`, pending-message kind, reasoning timing); the remaining
+   client-dispatchable `session/mcpServerBackgroundRequested` is still refused. The pinned spec has
+   no `Conflict` error code; -32011 is kept from npm 0.9.0.
 7. **Polling watches.** No portable file notification exists in the standard library, so a resource
    watch diffs a snapshot (default every second, excluded directories pruned) where chokidar uses
    native events. Batching, filters, grace and disposal are upstream's.
@@ -135,7 +168,8 @@ session. The equivalence method is therefore three layers, not the scenario harn
     agent host (the AHP reference host, `src/vs/platform/agentHost/node/webSocketTransport.ts`) answers a bad `tkn`; pi-ahp
     writes 401. The AHP spec leaves endpoint access to the transport, upstream's twin only asserts the refusal, and no
     client tells the two apart (a browser WebSocket reports either as one error); a 401 would also owe a `WWW-Authenticate`
-    challenge that a query token has no scheme for. A browser `Origin` that is not allowed is 403 as before.
+    challenge that a query token has no scheme for. A tokenless listener refuses a browser `Origin` unless listed in
+    `allowedOrigins`; a valid token allows any browser `Origin`.
 
 16. **Changesets.** Ported from `changeset-uri.ts`, `git-changes.ts` and `changeset-service.ts`; git is run with the same
     argument lists, environment scrubbing, limits and parsers. (a) The watcher polls a snapshot (default every second) where
@@ -147,14 +181,15 @@ session. The equivalence method is therefore three layers, not the scenario harn
     upstream's `authorizeResource` does. (c) File ordering uses the same approximated `localeCompare` as the other services
     (deviation 12). (d) The MIME type of a blob comes from the same table as deviation 10.
 17. **Dev tunnel.** `pi-ahp-tunnel` is a program with its own `main`; here it is the command `/ahp tunnel [name]`. The `devtunnel` CLI
-    is run exactly as upstream runs it (same argument lists, same decoders and messages; `exec:devtunnel`, and only that program).
-    Differences: the CLI runs with the command's context and setup happens in the background with notices instead of lines on
-    standard error; `devtunnel host` has its output captured and shown as notices (upstream inherits the terminal); `--cwd`
-    and `--verbose` do not exist (the session's directory is served, and the extension logs to standard error); `name` may be
-    the rest of the line, where the program takes only the next argument. Like upstream, the listener is on `127.0.0.1:31546`
-    without a token, and an exiting `devtunnel host` shuts the listener down. On Windows `devtunnel host` is stopped with Kill, as
-    Windows has no polite signal for a child. The sequence "login, list, create, port" and the stop order are proven by unit tests with a
-    scripted CLI and a substituted host process, not against Microsoft's service (no account was used).
+    is run exactly as upstream runs it (same argument lists, same decoders and messages; `exec:devtunnel`, and only that program),
+    with upstream's 30 s command timeout reported as `devtunnel <command> did not finish within 30s`. Differences: the CLI runs
+    with the command's context and setup happens in the background with notices instead of lines on standard error;
+    `devtunnel host` has its output captured and shown as notices (upstream inherits the terminal); `--cwd` and `--verbose` do not
+    exist (the session's directory is served, and the extension logs to standard error); `name` may be the rest of the line, where
+    the program takes only the next argument. Like upstream, the listener is on `127.0.0.1:31546` without a token, and an exiting
+    `devtunnel host` shuts the listener down. On Windows `devtunnel host` is stopped with Kill, as Windows has no polite signal for
+    a child. The sequence "login, list, create, port" and the stop order are proven by unit tests with a scripted CLI and a
+    substituted host process, not against Microsoft's service (no account was used).
 
 ## Build notes
 

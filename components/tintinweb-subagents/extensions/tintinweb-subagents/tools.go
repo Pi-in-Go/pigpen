@@ -16,6 +16,9 @@ import (
 )
 
 func textResult(s string) sdk.ToolResult { return sdk.ToolResult{Content: s} }
+func textDetails(s string, details any) sdk.ToolResult {
+	return sdk.ToolResult{Content: s, Details: details}
+}
 
 //go:embed agent_description.txt
 var agentDescriptionTemplate string
@@ -200,6 +203,7 @@ func (a *app) agentTool(ctx sdk.Context, p map[string]any) (any, error) {
 	name, _ := p["name"].(string)
 	model, _ := p["model"].(string)
 	thinking, _ := p["thinking"].(string)
+	isolation, _ := p["isolation"].(string)
 	maxTurns := 0
 	if f, ok := p["max_turns"].(float64); ok {
 		maxTurns = int(f)
@@ -214,10 +218,18 @@ func (a *app) agentTool(ctx sdk.Context, p map[string]any) (any, error) {
 			return notFound(resume), nil
 		}
 		a.mgr.mu.Lock()
-		status, result := prev.Status, prev.Result
+		status, result, prevMaxTurns := prev.Status, prev.Result, prev.spec.MaxTurns
 		a.mgr.mu.Unlock()
 		if status == statusRunning || status == statusQueued {
 			return textResult(fmt.Sprintf("Agent %s is still running; use steer_subagent to reach it, or wait for it to finish before resuming.", prev.ID)), nil
+		}
+		// Resume runs the agent's own type under its current definition, with a fresh turn counter. The previous
+		// run's max_turns budget still applies when neither the agent file nor this call sets one (#368).
+		typ = prev.Type
+		if maxTurns == 0 && prevMaxTurns > 0 {
+			if cfg := getAgentConfig(prev.Type); cfg == nil || cfg.MaxTurns == nil {
+				maxTurns = prevMaxTurns
+			}
 		}
 		// A child's session is not kept, so a resumed agent starts afresh with its earlier answer in the prompt.
 		prompt = fmt.Sprintf("You are continuing earlier work. Your previous run ended with this answer:\n\n%s\n\nContinue with this: %s", strings.TrimSpace(result), prompt)
@@ -241,7 +253,7 @@ func (a *app) agentTool(ctx sdk.Context, p map[string]any) (any, error) {
 	if b, ok := p["run_in_background"].(bool); ok {
 		background = b
 	}
-	r, err := a.start(ctx, resolved, prompt, description, name, model, thinking, maxTurns, background, isolated)
+	r, err := a.start(ctx, resolved, prompt, description, name, model, thinking, isolation, maxTurns, background, isolated)
 	if err != nil {
 		return nil, err
 	}
@@ -254,7 +266,9 @@ func (a *app) agentTool(ctx sdk.Context, p map[string]any) (any, error) {
 		if queued {
 			pos = fmt.Sprintf("Position: queued (max %d concurrent)\n", limit)
 		}
-		_ = ctx.Events().Emit("subagents:created", map[string]any{"id": r.ID, "type": resolved, "description": description, "isBackground": true})
+		created := a.mgr.info(r)
+		created["isBackground"] = true
+		_ = ctx.Events().Emit("subagents:created", created)
 		state := "started"
 		if queued {
 			state = "queued"
@@ -283,7 +297,7 @@ func (a *app) agentTool(ctx sdk.Context, p map[string]any) (any, error) {
 	if out == "" {
 		out = "No output."
 	}
-	return textResult(fmt.Sprintf("%sAgent completed in %s (%s)%s.\n\n%s", fallbackNote, formatMs(dur), strings.Join(stats, ", "), foregroundOutcomeNote(status), out)), nil
+	return textResult(fmt.Sprintf("%sAgent completed in %s (%s)%s.\n\n%s", fallbackNote, formatElapsed(dur), strings.Join(stats, ", "), foregroundOutcomeNote(status), out)), nil
 }
 
 // getResultTool upstream: index.ts get_subagent_result execute.
@@ -291,6 +305,10 @@ func (a *app) getResultTool(ctx sdk.Context, p map[string]any) (any, error) {
 	id, _ := p["agent_id"].(string)
 	r := a.mgr.resolve(id)
 	if r == nil {
+		// Evicted, or lost to a reload: answer from the record the session saved.
+		if saved, ok := findSavedRecord(ctx, id, true); ok {
+			return textDetails(formatSavedAgentRecord(a, saved, time.Now().UnixMilli()), a.savedRecordDetails(saved)), nil
+		}
 		return notFound(id), nil
 	}
 	if wait, _ := p["wait"].(bool); wait {
@@ -301,21 +319,21 @@ func (a *app) getResultTool(ctx sdk.Context, p map[string]any) (any, error) {
 		}
 	}
 	a.mgr.mu.Lock()
-	status, result, errText := r.Status, r.Result, r.Error
+	status, result, errText, stopReason := r.Status, r.Result, r.Error, r.StopReason
 	uses, tokens := r.ToolUses, r.Tokens
 	start, end := r.StartedAt, r.CompletedAt
 	a.mgr.mu.Unlock()
-	// upstream: ui/agent-widget.ts formatDuration (a running agent's time so far, marked).
-	duration := formatMs(end.Sub(start).Milliseconds())
+	// Human-readable duration: a running agent's time so far, marked.
+	duration := formatElapsed(end.Sub(start).Milliseconds())
 	if end.IsZero() {
-		duration = formatMs(time.Since(start).Milliseconds()) + " (running)"
+		duration = formatElapsed(time.Since(start).Milliseconds()) + " (running)"
 	}
 	stats := []string{fmt.Sprintf("Tool uses: %d", uses)}
 	if t := formatTokens(tokens); t != "" {
 		stats = append(stats, t)
 	}
 	stats = append(stats, "Duration: "+duration)
-	out := fmt.Sprintf("Agent: %s\nType: %s | Status: %s%s | %s\nDescription: %s\n\n", r.ID, displayName(a, r.Type), status, statusNote(status), strings.Join(stats, " | "), r.Description)
+	out := fmt.Sprintf("Agent: %s\nType: %s | Status: %s%s | %s\nDescription: %s\n\n", r.ID, displayName(a, r.Type), status, statusNote(status, stopReason), strings.Join(stats, " | "), r.Description)
 	switch status {
 	case statusRunning, statusQueued:
 		out += "Agent is still running. Use wait: true or check back later."
@@ -331,15 +349,11 @@ func (a *app) getResultTool(ctx sdk.Context, p map[string]any) (any, error) {
 	if status != statusRunning && status != statusQueued {
 		a.mgr.mu.Lock()
 		r.Consumed = true
+		r.NotificationPending = false
 		a.mgr.mu.Unlock()
-		a.mu.Lock()
-		if t := a.timers[r.ID]; t != nil {
-			t.Stop()
-			delete(a.timers, r.ID)
-		}
-		a.mu.Unlock()
+		a.stopNotificationTimer(r.ID)
 	}
-	return textResult(out), nil
+	return textDetails(out, a.liveRecordDetails(r)), nil
 }
 
 // steerTool upstream: index.ts steer_subagent execute.
@@ -359,7 +373,9 @@ func (a *app) steerTool(ctx sdk.Context, p map[string]any) (any, error) {
 	if err := a.mgr.steer(r, msg); err != nil {
 		return textResult("Failed to steer agent: " + err.Error()), nil
 	}
-	_ = ctx.Events().Emit("subagents:steered", map[string]any{"id": r.ID, "message": msg})
+	info := a.mgr.info(r)
+	info["message"] = msg
+	_ = ctx.Events().Emit("subagents:steered", info)
 	a.mgr.mu.Lock()
 	uses, tokens := r.ToolUses, r.Tokens
 	a.mgr.mu.Unlock()

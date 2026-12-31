@@ -43,6 +43,16 @@ type Truncater interface {
 	Truncate(ctx context.Context, entryID string) (bool, error)
 }
 
+// Compactor runs Pi's manual compaction, following optional summary instructions.
+type Compactor interface {
+	Compact(ctx context.Context, instructions string) error
+}
+
+// QueueClearer drops input Pi queued but has not delivered yet.
+type QueueClearer interface {
+	ClearQueue() error
+}
+
 // messageInput converts a typed AHP message to Pi's prompt shape.
 func messageInput(message ahptypes.Message) (mapper.MessageInput, error) {
 	raw, err := json.Marshal(message)

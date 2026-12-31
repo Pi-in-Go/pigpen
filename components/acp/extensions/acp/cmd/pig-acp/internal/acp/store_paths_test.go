@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
-	"time"
 	"testing"
+	"time"
 )
 
 func TestFileStore(t *testing.T) {
@@ -403,7 +403,15 @@ func TestBuildStartupInfo(t *testing.T) {
 		write(t, filepath.Join(agent, "prompts", "review.md"), "x")
 		write(t, filepath.Join(agent, "extensions", "mine.ts"), "x")
 		write(t, filepath.Join(agent, "settings.json"), `{"packages":["npm:pkg","/local/pkg"]}`)
-		got := BuildStartupInfo(project, "no-such-pig-binary", "")
+		path := func(p string) *string { return &p }
+		commands := []PiCommand{
+			{Name: "skill:one", Source: "skill", Path: path(filepath.Join(agent, "skills", "one", "SKILL.md"))},
+			{Name: "skill:flat", Source: "skill", Path: path(filepath.Join(agent, "skills", "flat.md"))},
+			{Name: "skill:two", Source: "skill", Path: path(filepath.Join(project, ".pig", "skills", "two", "SKILL.md"))},
+			{Name: "skill:three", Source: "skill", Path: path(filepath.Join(home, ".agents", "skills", "three", "SKILL.md"))},
+			{Name: "review", Source: "prompt", Path: path(filepath.Join(agent, "prompts", "review.md"))},
+		}
+		got := BuildStartupInfo(project, commands, "", "")
 		for _, want := range []string{
 			"## Context\n- " + filepath.Join(project, "AGENTS.md"),
 			"## Skills", filepath.Join(agent, "skills", "one", "SKILL.md"), filepath.Join(agent, "skills", "flat.md"),
@@ -421,7 +429,7 @@ func TestBuildStartupInfo(t *testing.T) {
 	t.Run("is a single newline when there is nothing to report", func(t *testing.T) {
 		withAgentDir(t, t.TempDir())
 		t.Setenv("HOME", t.TempDir())
-		if got := BuildStartupInfo(t.TempDir(), "no-such-pig-binary", ""); got != "\n" {
+		if got := BuildStartupInfo(t.TempDir(), nil, "", ""); got != "\n" {
 			t.Errorf("got %q", got)
 		}
 	})
@@ -433,8 +441,8 @@ func TestBuildStartupInfo(t *testing.T) {
 		if err := os.Chmod(script, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if got := BuildStartupInfo(t.TempDir(), script, ""); !strings.HasPrefix(got, "pig v0.8.0\n---\n") {
-			t.Errorf("got %q, want prefix pig v0.8.0", got)
+		if got := pigVersionHeader(script); got != "0.8.0" {
+			t.Errorf("pigVersionHeader = %q, want 0.8.0", got)
 		}
 	})
 	t.Run("falls back to --version for a pig older than the version command", func(t *testing.T) {
@@ -445,15 +453,15 @@ func TestBuildStartupInfo(t *testing.T) {
 		if err := os.Chmod(script, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if got := BuildStartupInfo(t.TempDir(), script, ""); !strings.HasPrefix(got, "pig v0.5.3\n---\n") {
-			t.Errorf("got %q, want prefix pig v0.5.3", got)
+		if got := pigVersionHeader(script); got != "0.5.3" {
+			t.Errorf("pigVersionHeader = %q, want 0.5.3", got)
 		}
 	})
 	t.Run("version probe closes stdin, sets offline env, and falls back to --version when `version` stalls", func(t *testing.T) {
 		withAgentDir(t, t.TempDir())
 		t.Setenv("HOME", t.TempDir())
 		oldTimeout := pigVersionProbeTimeout
-		pigVersionProbeTimeout = 150 * time.Millisecond
+		pigVersionProbeTimeout = 500 * time.Millisecond
 		t.Cleanup(func() { pigVersionProbeTimeout = oldTimeout })
 
 		// 1. Verify stdin is closed (EOF immediately) and PIG_OFFLINE/PI_OFFLINE are set on `version`.
@@ -464,10 +472,10 @@ func TestBuildStartupInfo(t *testing.T) {
 			t.Fatal(err)
 		}
 		start := time.Now()
-		got := BuildStartupInfo(t.TempDir(), script, "")
+		got := pigVersionHeader(script)
 		elapsed := time.Since(start)
-		if !strings.HasPrefix(got, "pig v0.1.9\n---\n") {
-			t.Errorf("got %q, want fallback prefix pig v0.1.9", got)
+		if got != "0.1.9" {
+			t.Errorf("pigVersionHeader = %q, want fallback 0.1.9", got)
 		}
 		if elapsed > 2*time.Second {
 			t.Errorf("probe took %v, expected bounded fallback", elapsed)
@@ -501,10 +509,10 @@ func TestSessionEditHelpers(t *testing.T) {
 		if p, ok := getToolPath(map[string]any{"file_path": "x"}); !ok || p != "x" {
 			t.Errorf("file_path: %q %v", p, ok)
 		}
-		locs := toToolCallLocations(map[string]any{"path": "a/b"}, "/w", 7)
+		locs := toToolCallLocations("read", map[string]any{"path": "a/b"}, "/w", 7)
 		jsonEqual(t, locs, []any{map[string]any{"path": "/w/a/b", "line": 7}})
-		jsonEqual(t, toToolCallLocations(map[string]any{"path": "/abs"}, "/w", 0), []any{map[string]any{"path": "/abs"}})
-		if toToolCallLocations(map[string]any{}, "/w", 0) != nil {
+		jsonEqual(t, toToolCallLocations("read", map[string]any{"path": "/abs"}, "/w", 0), []any{map[string]any{"path": "/abs"}})
+		if toToolCallLocations("read", map[string]any{}, "/w", 0) != nil {
 			t.Error("locations for a call without a path")
 		}
 	})

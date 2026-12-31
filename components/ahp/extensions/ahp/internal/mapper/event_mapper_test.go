@@ -259,22 +259,32 @@ func TestEventMapperToolCalls(t *testing.T) {
 
 func TestEventMapperUsageAndSchema(t *testing.T) {
 
-	twin.Run(t, "event-mapper", "carries token usage onto the turn", func(t *testing.T) {
+	twin.Run(t, "event-mapper", "counts cached input as input and names the model as the model list does", func(t *testing.T) {
 		r := runTurn(t, []obj{
 			pi.agentStart(), pi.assistantStart(), pi.text(0, "hi"),
-			pi.assistantEnd(obj{"input": 100, "output": 20, "cacheRead": 5}), pi.settled(),
+			pi.assistantEnd(obj{"input": 100, "output": 20, "cacheRead": 5, "cacheWrite": 3}), pi.settled(),
 		})
-		equal(t, get(r.state, "turns", 0, "usage"), obj{"inputTokens": 100, "outputTokens": 20, "cacheReadTokens": 5, "model": "test-model"}, "usage")
+		equal(t, get(r.state, "turns", 0, "usage"), obj{"inputTokens": 108, "outputTokens": 20, "cacheReadTokens": 5, "model": "test/test-model"}, "usage")
 	})
 
-	twin.Run(t, "event-mapper", "keeps the usage fields the protocol has no slot for", func(t *testing.T) {
-		// pi reports cache writes, a reasoning-token breakdown and computed cost; UsageInfo has
-		// fields for none of them. They ride in _meta.
-		r := runTurn(t, []obj{
-			pi.agentStart(), pi.assistantStart(), pi.text(0, "hi"),
-			pi.assistantEnd(obj{"input": 3, "output": 49, "cacheRead": 0, "cacheWrite": 2699, "reasoning": 20, "totalTokens": 2751}), pi.settled(),
-		})
-		equal(t, get(r.state, "turns", 0, "usage", "_meta"), obj{"cacheWriteTokens": 2699, "reasoningTokens": 20, "totalTokens": 2751}, "_meta")
+	twin.Run(t, "event-mapper", "keeps the last counted usage when a reply is aborted, fails or reports no tokens", func(t *testing.T) {
+		for _, c := range []struct {
+			stop  string
+			usage obj
+		}{
+			{"aborted", obj{"input": 50, "output": 5, "cacheRead": 0, "cacheWrite": 0}},
+			{"error", obj{"input": 50, "output": 5, "cacheRead": 0, "cacheWrite": 0}},
+			{"stop", obj{"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}},
+		} {
+			r := runTurn(t, []obj{
+				pi.agentStart(), pi.assistantStart(),
+				pi.assistantEnd(obj{"input": 3, "output": 20, "cacheRead": 2000, "cacheWrite": 100}),
+				pi.assistantStart(),
+				{"type": "message_end", "message": obj{"role": "assistant", "content": []any{}, "stopReason": c.stop, "provider": "test", "model": "test-model", "usage": c.usage}},
+				pi.settled(),
+			})
+			equal(t, get(r.state, "turns", 0, "usage"), obj{"inputTokens": 2103, "outputTokens": 20, "cacheReadTokens": 2000, "model": "test/test-model"}, c.stop)
+		}
 	})
 
 	twin.Run(t, "event-mapper", "emits only schema-conforming actions", func(t *testing.T) {

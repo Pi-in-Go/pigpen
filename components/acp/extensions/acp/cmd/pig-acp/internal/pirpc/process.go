@@ -137,16 +137,24 @@ type Process struct {
 	// built around pipes (NewProcess), which has no child of its own.
 	exited chan struct{}
 
-	writeMu sync.Mutex
+	// stderrDone closes when the child's stderr pipe is drained (nil for NewProcess).
+	stderrDone chan struct{}
 
-	mu       sync.Mutex
-	pending  map[string]*pendingCall
-	handlers map[int]func(map[string]any)
-	nextH    int
-	prelude  []string
-	closed   bool
-	exitErr  error
-	seq      atomic.Uint64
+	writeMu sync.Mutex
+	emitMu  sync.Mutex
+
+	mu           sync.Mutex
+	pending      map[string]*pendingCall
+	handlers     map[int]func(map[string]any)
+	nextH        int
+	earlyEvents  []map[string]any
+	handlingEv   bool
+	prelude      []string
+	stderrTail   []string
+	closed       bool
+	exitErr      error
+	exitHandlers []func(error)
+	seq          atomic.Uint64
 
 	// requestFn replaces the transport in tests.
 	requestFn func(map[string]any, time.Duration) (Response, error)
@@ -165,31 +173,64 @@ func (p *Process) readLoop(stdout io.Reader, wait func() error) {
 	br := bufio.NewReaderSize(stdout, 1<<20)
 	for {
 		line, err := readLine(br)
-		if t := bytes.TrimSpace(line); len(t) > 0 {
+		if t := stripCR(bytes.TrimSpace(line)); len(t) > 0 {
 			p.handleLine(t)
 		}
 		if err != nil {
 			break
 		}
 	}
-	code := "pi process exited"
+	exitReason := "pi process exited"
 	if wait != nil {
 		if werr := wait(); werr != nil {
-			code = fmt.Sprintf("pi process exited (%v)", werr)
+			exitReason = exitMessage(werr)
+		} else {
+			exitReason = "pi process exited (code=0, signal=null)"
+		}
+	}
+	// pi's last stderr lines usually say why it stopped (e.g. an extension failed to load).
+	// 'exit' can beat the stderr reader, so wait briefly for it, then prefer the exit status.
+	if p.stderrDone != nil {
+		select {
+		case <-p.stderrDone:
+		case <-time.After(250 * time.Millisecond):
 		}
 	}
 	p.mu.Lock()
+	msg := exitReason
+	if len(p.stderrTail) > 0 {
+		msg += ":\n" + strings.Join(p.stderrTail, "\n")
+	}
 	p.closed = true
-	p.exitErr = errors.New(code)
+	p.exitErr = errors.New(msg)
 	pend := p.pending
 	p.pending = map[string]*pendingCall{}
+	handlers := p.exitHandlers
+	p.exitHandlers = nil
 	p.mu.Unlock()
 	for _, c := range pend {
 		c.ch <- result{err: p.exitErr}
 	}
+	for _, h := range handlers {
+		if h != nil {
+			h(p.exitErr)
+		}
+	}
 	if p.exited != nil {
 		close(p.exited)
 	}
+}
+
+func exitMessage(err error) string {
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		return fmt.Sprintf("pi process exited (code=%d, signal=null)", ee.ExitCode())
+	}
+	return fmt.Sprintf("pi process exited (%v)", err)
+}
+
+func stripCR(b []byte) []byte {
+	return bytes.TrimSuffix(b, []byte("\r"))
 }
 
 func readLine(br *bufio.Reader) ([]byte, error) {
@@ -238,7 +279,16 @@ func (p *Process) handleLine(line []byte) {
 		c.ch <- result{res: r}
 		return
 	}
+	p.emitMu.Lock()
 	p.mu.Lock()
+	if len(p.handlers) == 0 {
+		// Events pig sends before anyone listens (e.g. extension messages from session_start
+		// during the startup handshake) wait for the first listener, in order.
+		p.earlyEvents = append(p.earlyEvents, msg)
+		p.mu.Unlock()
+		p.emitMu.Unlock()
+		return
+	}
 	hs := make([]func(map[string]any), 0, len(p.handlers))
 	for i := 0; i < p.nextH; i++ {
 		if h, ok := p.handlers[i]; ok {
@@ -249,6 +299,7 @@ func (p *Process) handleLine(line []byte) {
 	for _, h := range hs {
 		h(msg)
 	}
+	p.emitMu.Unlock()
 }
 
 // Spawn starts the child.
@@ -262,7 +313,6 @@ func SpawnWithArgs(cwd, command, sessionPath string, extra []string) (*Process, 
 	cmd := exec.Command(cmdName, BuildArgs(extra, sessionPath)...)
 	cmd.Dir = cwd
 	cmd.Env = os.Environ()
-	cmd.Stderr = os.Stderr
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, spawnFailure(cmdName, err)
@@ -271,11 +321,16 @@ func SpawnWithArgs(cwd, command, sessionPath string, extra []string) (*Process, 
 	if err != nil {
 		return nil, spawnFailure(cmdName, err)
 	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		return nil, spawnFailure(cmdName, err)
+	}
 	if err := cmd.Start(); err != nil {
 		return nil, spawnFailure(cmdName, err)
 	}
-	p := &Process{stdin: stdin, exited: make(chan struct{}), pending: map[string]*pendingCall{}, handlers: map[int]func(map[string]any){}}
+	p := &Process{stdin: stdin, exited: make(chan struct{}), stderrDone: make(chan struct{}), pending: map[string]*pendingCall{}, handlers: map[int]func(map[string]any){}}
 	p.kill = func() { terminate(cmd) }
+	go p.readStderr(stderr, fmt.Sprintf("[pi %d]", cmd.Process.Pid))
 	go p.readLoop(stdout, cmd.Wait)
 
 	// Best-effort handshake. pig may report a sessionFile in a directory that is created lazily;
@@ -315,17 +370,72 @@ func spawnFailure(cmd string, err error) *SpawnError {
 	return &SpawnError{Code: code, cause: err, Message: fmt.Sprintf("Could not start pig (command: %s).", cmd)}
 }
 
-// OnEvent registers an event handler.
+// readStderr forwards pig's stderr lines to pig-acp's stderr, tagged with pig's pid so output from
+// concurrent sessions stays apart, and keeps the last lines for the exit error.
+func (p *Process) readStderr(r io.Reader, tag string) {
+	defer close(p.stderrDone)
+	br := bufio.NewReaderSize(r, 64*1024)
+	for {
+		line, err := br.ReadString('\n')
+		if cleaned := strings.TrimRight(ansiRE.ReplaceAllString(strings.TrimSuffix(line, "\n"), ""), " \t\r"); cleaned != "" {
+			_, _ = fmt.Fprintf(os.Stderr, "%s %s\n", tag, cleaned)
+			p.mu.Lock()
+			p.stderrTail = append(p.stderrTail, cleaned)
+			if len(p.stderrTail) > 10 {
+				p.stderrTail = p.stderrTail[1:]
+			}
+			p.mu.Unlock()
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+// OnEvent registers an event handler. Events pig sent before the first listener are delivered
+// to it in order before any later event.
 func (p *Process) OnEvent(h func(map[string]any)) func() {
+	p.emitMu.Lock()
 	p.mu.Lock()
 	id := p.nextH
 	p.nextH++
 	p.handlers[id] = h
+	var early []map[string]any
+	if len(p.handlers) == 1 && p.earlyEvents != nil {
+		early = p.earlyEvents
+		p.earlyEvents = nil
+	}
 	p.mu.Unlock()
+	for _, ev := range early {
+		h(ev)
+	}
+	p.emitMu.Unlock()
 	return func() {
 		p.mu.Lock()
 		delete(p.handlers, id)
 		p.mu.Unlock()
+	}
+}
+
+// OnExit registers a handler called once when the child exits (or its stream ends). If the child
+// already exited, the handler is called at once.
+func (p *Process) OnExit(h func(error)) func() {
+	p.mu.Lock()
+	if p.closed {
+		err := p.exitErr
+		p.mu.Unlock()
+		h(err)
+		return func() {}
+	}
+	id := len(p.exitHandlers)
+	p.exitHandlers = append(p.exitHandlers, h)
+	p.mu.Unlock()
+	return func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if id < len(p.exitHandlers) && p.exitHandlers[id] != nil {
+			p.exitHandlers[id] = nil
+		}
 	}
 }
 
@@ -369,11 +479,9 @@ func (p *Process) ConsumePreludeLines() []string {
 	return out
 }
 
-// Request sends a raw command and waits for its response; timeout 0 waits without a limit.
-func (p *Process) Request(cmd map[string]any, timeout time.Duration) (Response, error) {
-	if p.requestFn != nil {
-		return p.requestFn(cmd, timeout)
-	}
+// startCall registers a pending request and writes it synchronously (before returning), so a
+// caller can order two commands on the wire without waiting for the first response.
+func (p *Process) startCall(cmd map[string]any) (*pendingCall, string, error) {
 	id := fmt.Sprintf("acp-%d-%d", os.Getpid(), p.seq.Add(1))
 	full := make(map[string]any, len(cmd)+1)
 	for k, v := range cmd {
@@ -382,29 +490,76 @@ func (p *Process) Request(cmd map[string]any, timeout time.Duration) (Response, 
 	full["id"] = id
 	line, err := json.Marshal(full)
 	if err != nil {
-		return Response{}, err
+		return nil, "", err
 	}
 	call := &pendingCall{ch: make(chan result, 1)}
 	p.mu.Lock()
 	if p.closed {
 		err := p.exitErr
 		p.mu.Unlock()
-		return Response{}, err
+		return nil, "", err
 	}
 	p.pending[id] = call
 	p.mu.Unlock()
+	if err := p.writeLine(append(line, '\n')); err != nil {
+		p.mu.Lock()
+		_, ok := p.pending[id]
+		delete(p.pending, id)
+		p.mu.Unlock()
+		if ok {
+			return nil, "", err
+		}
+	}
+	return call, id, nil
+}
 
+// StartClearQueue sends clear_queue without waiting for its response, so the session can send
+// abort right after it (in that order) and await both.
+func (p *Process) StartClearQueue() <-chan error {
+	done := make(chan error, 1)
+	if p.requestFn != nil {
+		go func() {
+			_, err := p.call(map[string]any{"type": "clear_queue"}, 0)
+			done <- err
+			close(done)
+		}()
+		return done
+	}
+	call, _, err := p.startCall(map[string]any{"type": "clear_queue"})
+	if err != nil {
+		done <- err
+		close(done)
+		return done
+	}
+	go func() {
+		r := <-call.ch
+		if r.err != nil {
+			done <- r.err
+		} else if !r.res.Success {
+			done <- fmt.Errorf("pi clear_queue failed: %s", failure(r.res))
+		} else {
+			done <- nil
+		}
+		close(done)
+	}()
+	return done
+}
+
+// Request sends a raw command and waits for its response; timeout 0 waits without a limit.
+func (p *Process) Request(cmd map[string]any, timeout time.Duration) (Response, error) {
+	if p.requestFn != nil {
+		return p.requestFn(cmd, timeout)
+	}
+	call, id, err := p.startCall(cmd)
+	if err != nil {
+		return Response{}, err
+	}
 	drop := func() bool {
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		_, ok := p.pending[id]
 		delete(p.pending, id)
 		return ok
-	}
-	if err := p.writeLine(append(line, '\n')); err != nil {
-		if drop() {
-			return Response{}, err
-		}
 	}
 	var timer <-chan time.Time
 	if timeout > 0 {
@@ -427,6 +582,13 @@ func (p *Process) Request(cmd map[string]any, timeout time.Duration) (Response, 
 func (p *Process) writeLine(b []byte) error {
 	p.writeMu.Lock()
 	defer p.writeMu.Unlock()
+	p.mu.Lock()
+	if p.closed {
+		err := p.exitErr
+		p.mu.Unlock()
+		return err
+	}
+	p.mu.Unlock()
 	_, err := p.stdin.Write(b)
 	return err
 }
@@ -455,12 +617,35 @@ func asMap(v any) map[string]any {
 	return m
 }
 
-// Prompt sends a prompt; the turn's events arrive through OnEvent.
-func (p *Process) Prompt(message string, images []map[string]any) error {
+// Prompt sends a prompt; the turn's events arrive through OnEvent. The returned disposition is
+// "started", "queued" or "handled" when pig reports one.
+func (p *Process) Prompt(message string, images []map[string]any) (string, error) {
 	if images == nil {
 		images = []map[string]any{}
 	}
-	_, err := p.call(map[string]any{"type": "prompt", "message": message, "images": images}, 0)
+	res, err := p.call(map[string]any{"type": "prompt", "message": message, "images": images}, 0)
+	if err != nil {
+		return "", err
+	}
+	d, _ := asMap(res.Data)["disposition"].(string)
+	if d == "started" || d == "queued" || d == "handled" {
+		return d, nil
+	}
+	return "", nil
+}
+
+// Steer injects a message into the running turn.
+func (p *Process) Steer(message string, images []map[string]any) error {
+	if images == nil {
+		images = []map[string]any{}
+	}
+	_, err := p.call(map[string]any{"type": "steer", "message": message, "images": images}, 0)
+	return err
+}
+
+// ClearQueue removes queued steering and follow-up messages pig has not delivered yet.
+func (p *Process) ClearQueue() error {
+	_, err := p.call(map[string]any{"type": "clear_queue"}, 0)
 	return err
 }
 
@@ -578,9 +763,9 @@ func (p *Process) GetMessages() (map[string]any, error) {
 	return asMap(res.Data), err
 }
 
-// GetCommands returns get_commands data.
-func (p *Process) GetCommands() (map[string]any, error) {
-	res, err := p.call(map[string]any{"type": "get_commands"}, 0)
+// GetCommands returns get_commands data; timeoutMs 0 waits without a limit.
+func (p *Process) GetCommands(timeoutMs int) (map[string]any, error) {
+	res, err := p.call(map[string]any{"type": "get_commands"}, time.Duration(timeoutMs)*time.Millisecond)
 	return asMap(res.Data), err
 }
 

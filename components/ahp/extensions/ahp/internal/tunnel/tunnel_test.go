@@ -1,13 +1,16 @@
 package tunnel_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
 	"regexp"
+	goruntime "runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/MichaelKinsy/pigpen/ahp/internal/tunnel"
 	"github.com/MichaelKinsy/pigpen/ahp/internal/twin"
@@ -80,6 +83,30 @@ func throws(t *testing.T, err error, pattern string) {
 func isTunnelError(err error) bool {
 	var te *tunnel.Error
 	return errors.As(err, &te)
+}
+
+func TestDevtunnelCommandTimeoutIsReported(t *testing.T) {
+	cli := tunnel.NewCLI(func(args []string) (tunnel.CommandResult, error) {
+		return tunnel.CommandResult{TimedOutAfterMs: 30_000}, nil
+	})
+	throws(t, cli.RequireLogin(), `devtunnel user show did not finish within 30s; check for a system prompt waiting for an answer`)
+}
+
+func TestRunCommandEndsAStuckProcess(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("uses /bin/sh")
+	}
+	started := time.Now()
+	result, err := tunnel.RunCommand(context.Background(), "/bin/sh", []string{"-c", "sleep 5"}, 50*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.TimedOutAfterMs != 50 || result.Signal != "SIGKILL" {
+		t.Fatalf("result = %+v", result)
+	}
+	if time.Since(started) > 2*time.Second {
+		t.Fatalf("the command was not ended promptly: %v", time.Since(started))
+	}
 }
 
 var (

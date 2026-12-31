@@ -91,15 +91,24 @@ func (c *fakeConn) permissions() []PermissionRequest {
 
 // fakeProc is FakePiRpcProcess. Tests override behavior through the func fields.
 type fakeProc struct {
-	mu       sync.Mutex
-	handlers []func(Event)
+	mu           sync.Mutex
+	handlers     []func(Event)
+	exitHandlers []func(error)
 
 	prompts              []promptCall
+	steers               []promptCall
 	extensionUIResponses []map[string]any
 	abortCount           int
+	clearQueueCount      int
 	getSessionStatsCount int
 	disposed             int
 	disposeHook          func()
+	steerErr             error
+	clearQueueErr        error
+	clearQueueHook       func()
+	abortHook            func()
+	promptDisposition    string
+	commandsTimeouts     []int
 
 	sessionStats      SessionStats
 	sessionStatsError error
@@ -109,7 +118,7 @@ type fakeProc struct {
 	getModelsFn        func() (map[string]any, error)
 	getLevelsFn        func() ([]string, error)
 	getMessagesFn      func() (map[string]any, error)
-	getCommandsFn      func() (map[string]any, error)
+	getCommandsFn      func(timeoutMs int) (map[string]any, error)
 	setModelFn         func(provider, id string) error
 	setThinkingFn      func(level string) error
 	setSteeringFn      func(mode string) error
@@ -155,18 +164,45 @@ func (p *fakeProc) emit(ev Event) {
 	}
 }
 
-func (p *fakeProc) Prompt(message string, images []Image) error {
+func (p *fakeProc) OnExit(h func(error)) func() {
+	p.mu.Lock()
+	p.exitHandlers = append(p.exitHandlers, h)
+	idx := len(p.exitHandlers) - 1
+	p.mu.Unlock()
+	return func() {
+		p.mu.Lock()
+		if idx < len(p.exitHandlers) {
+			p.exitHandlers[idx] = func(error) {}
+		}
+		p.mu.Unlock()
+	}
+}
+
+// exit notifies the session's exit handlers (ExitablePiRpcProcess.exit).
+func (p *fakeProc) exit(err error) {
+	p.mu.Lock()
+	hs := append([]func(error){}, p.exitHandlers...)
+	p.mu.Unlock()
+	for _, h := range hs {
+		h(err)
+	}
+}
+
+func (p *fakeProc) Prompt(message string, images []Image) (string, error) {
 	p.mu.Lock()
 	if images == nil {
 		images = []Image{}
 	}
 	p.prompts = append(p.prompts, promptCall{message, images})
-	err, hook := p.promptErr, p.promptHook
+	err, hook, disp := p.promptErr, p.promptHook, p.promptDisposition
 	p.mu.Unlock()
 	if hook != nil {
 		hook()
 	}
-	return err
+	if err != nil {
+		return "", err
+	}
+	return disp, nil
 }
 
 func (p *fakeProc) promptList() []promptCall {
@@ -177,9 +213,62 @@ func (p *fakeProc) promptList() []promptCall {
 
 func (p *fakeProc) Abort() error {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	p.abortCount++
+	hook := p.abortHook
+	p.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
 	return nil
+}
+
+func (p *fakeProc) Steer(message string, images []Image) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if images == nil {
+		images = []Image{}
+	}
+	p.steers = append(p.steers, promptCall{message, images})
+	return p.steerErr
+}
+
+func (p *fakeProc) steerList() []promptCall {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]promptCall(nil), p.steers...)
+}
+
+func (p *fakeProc) ClearQueue() error {
+	p.mu.Lock()
+	p.clearQueueCount++
+	hook, err := p.clearQueueHook, p.clearQueueErr
+	p.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	return err
+}
+
+// StartClearQueue records the command synchronously (so clear_queue precedes abort on the wire)
+// and reports completion later, like pirpc.Process.StartClearQueue.
+func (p *fakeProc) StartClearQueue() <-chan error {
+	ch := make(chan error, 1)
+	p.mu.Lock()
+	p.clearQueueCount++
+	hook, err := p.clearQueueHook, p.clearQueueErr
+	p.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	ch <- err
+	close(ch)
+	return ch
+}
+
+func (p *fakeProc) clearQueueCalls() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.clearQueueCount
 }
 
 func (p *fakeProc) aborts() int {
@@ -229,9 +318,13 @@ func (p *fakeProc) GetMessages() (map[string]any, error) {
 	return map[string]any{"messages": []any{}}, nil
 }
 
-func (p *fakeProc) GetCommands() (map[string]any, error) {
-	if p.getCommandsFn != nil {
-		return p.getCommandsFn()
+func (p *fakeProc) GetCommands(timeoutMs int) (map[string]any, error) {
+	p.mu.Lock()
+	p.commandsTimeouts = append(p.commandsTimeouts, timeoutMs)
+	fn := p.getCommandsFn
+	p.mu.Unlock()
+	if fn != nil {
+		return fn(timeoutMs)
 	}
 	return nil, fmt.Errorf("pi get_commands failed: unsupported")
 }
@@ -385,8 +478,8 @@ func settle(t testing.TB, s *Session) {
 }
 
 // newTestSession is `new PiAcpSession({sessionId:'s1', cwd, mcpServers:[], proc, conn, fileCommands:[]})`.
-func newTestSession(cwd string, proc Proc, conn Conn, cmds ...FileSlashCommand) *Session {
-	return NewSession(SessionOptions{SessionID: "s1", Cwd: cwd, McpServers: []any{}, Proc: proc, Conn: conn, FileCommands: cmds})
+func newTestSession(cwd string, proc Proc, conn Conn) *Session {
+	return NewSession(SessionOptions{SessionID: "s1", Cwd: cwd, McpServers: []any{}, Proc: proc, Conn: conn})
 }
 
 func wait(t testing.TB, ch <-chan TurnResult) TurnResult {

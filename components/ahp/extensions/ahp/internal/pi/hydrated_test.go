@@ -110,6 +110,7 @@ type hydratedFixture struct {
 	root      string
 	workspace string
 	backend   *recordingBackend
+	metadata  *pi.MetadataStore
 	mu        sync.Mutex
 	deleted   []string
 	extra     int
@@ -145,10 +146,13 @@ func startHydrated(t *testing.T, o hydratedOptions) *hydratedFixture {
 	writeSession(t, f.root, f.sessionID, f.workspace, o.includeImage)
 	f.host = testkit.NewHost(host.Options{})
 	f.host.Store() // root installed by NewHost
+	metadata, _ := pi.NewMetadataStore(t.TempDir())
+	f.metadata = metadata
 	f.services = pi.NewServices(pi.ServicesOptions{
 		Host: f.host, SessionRoot: f.root, DefaultWorkingDirectory: f.workspace,
 		CreateBackend:        func(*pi.LiveSession) (pi.Backend, error) { return f.backend, nil },
 		CreateSessionManager: pi.PersistentStorage(filepath.Join(f.root, "created")),
+		Metadata:             metadata,
 		DefaultSelection: func() *ahptypes.ModelSelection {
 			return &ahptypes.ModelSelection{Id: "fallback-model", Config: map[string]json.RawMessage{"thinkingLevel": json.RawMessage(`"medium"`)}}
 		},

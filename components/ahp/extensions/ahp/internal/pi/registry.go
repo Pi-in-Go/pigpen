@@ -117,7 +117,9 @@ type RegistryOptions struct {
 	FindSessionFile func(sessionID string) (string, error)
 	// AdoptForeignTurns mirrors turns started outside AHP into the chat (see ChatDriverOptions).
 	AdoptForeignTurns bool
-	Log               func(format string, args ...any)
+	// Metadata persists session read/archive flags (nil keeps them in memory only).
+	Metadata *MetadataStore
+	Log      func(format string, args ...any)
 }
 
 // Registry owns the live sessions.
@@ -152,6 +154,9 @@ func NewRegistry(opts RegistryOptions) *Registry {
 	r.host.OnClientAction(r.routeClientAction)
 	r.host.AddClientActionValidator(func(channel string, action host.ClientAction, _ string) string {
 		return r.validateClientAction(channel, action)
+	})
+	r.host.AddClientActionEffect(func(channel string, action ahptypes.StateAction) error {
+		return r.persistMetadataFlag(channel, action)
 	})
 	return r
 }
@@ -485,6 +490,10 @@ func (r *Registry) disposeOnce(ctx context.Context, uri string) error {
 		}
 	}
 
+	if err := r.opts.Metadata.DeleteSession(sessionID); err != nil {
+		r.logf("metadata cleanup failed for %s: %v", uri, err)
+	}
+
 	// Durable deletion is now committed. Protocol children disappear before the parent so their
 	// subscribers can observe final cleanup actions.
 	r.mu.Lock()
@@ -658,6 +667,9 @@ func (r *Registry) routeClientAction(channel string, action ahptypes.StateAction
 	if session == nil {
 		return
 	}
+	if !chatDriverActsOn(action) {
+		return
+	}
 	// Truncation waits on the agent and lazy startup waits on the backend: those must not block
 	// the caller (a connection's read loop).
 	_, truncate := action.Value.(*ahptypes.ChatTruncatedAction)
@@ -666,6 +678,15 @@ func (r *Registry) routeClientAction(channel string, action ahptypes.StateAction
 		return
 	}
 	r.routeChat(channel, session, action)
+}
+
+func chatDriverActsOn(action ahptypes.StateAction) bool {
+	switch action.Value.(type) {
+	case *ahptypes.ChatTurnStartedAction, *ahptypes.ChatTurnCancelledAction,
+		*ahptypes.ChatPendingMessageSetAction, *ahptypes.ChatTruncatedAction:
+		return true
+	}
+	return false
 }
 
 func (r *Registry) routeChat(channel string, session *LiveSession, action ahptypes.StateAction) {
@@ -849,16 +870,196 @@ func (r *Registry) onCommitted(channel string, action ahptypes.StateAction) {
 	owner := r.byChat[channel]
 	session := r.sessions[channel]
 	r.mu.Unlock()
+	r.keepFlagsInStep(channel, action)
 	if owner != nil {
 		if a, ok := action.Value.(*ahptypes.ChatTurnStartedAction); ok {
 			r.applyFallbackTitle(owner, a.Message.Text)
 		}
-		r.syncChatProjection(owner)
+		changed := r.syncChatProjection(owner)
+		if changed {
+			switch action.Value.(type) {
+			case *ahptypes.ChatTurnCompleteAction, *ahptypes.ChatTurnCancelledAction, *ahptypes.ChatErrorAction:
+				r.markSessionUnreadAfterTurn(owner)
+			}
+		}
 		return
 	}
 	if session != nil {
 		r.publishSummary(session)
+		return
 	}
+	// A cold session metadata action has no in-memory session/chat: announce its catalogue status.
+	if id, ok := wire.SessionIDFromURI(channel); ok {
+		if _, _, isFlag := metadataFlagOf(action); isFlag {
+			read, archived := r.opts.Metadata.SessionFlags(id)
+			status := ahptypes.SessionStatusIdle
+			if read {
+				status |= ahptypes.SessionStatusIsRead
+			}
+			if archived {
+				status |= ahptypes.SessionStatusIsArchived
+			}
+			channels.NotifySessionSummaryChanged(r.host, channel, ahptypes.PartialSessionSummary{Status: &status})
+		}
+	}
+}
+
+// metadataFlagOf reports the metadata flag a read/archive action changes.
+func metadataFlagOf(action ahptypes.StateAction) (key string, value bool, ok bool) {
+	switch a := action.Value.(type) {
+	case *ahptypes.SessionIsReadChangedAction:
+		return "read", a.IsRead, true
+	case *ahptypes.SessionIsArchivedChangedAction:
+		return "archive", a.IsArchived, true
+	case *ahptypes.ChatIsReadChangedAction:
+		return "read", a.IsRead, true
+	case *ahptypes.ChatIsArchivedChangedAction:
+		return "archive", a.IsArchived, true
+	}
+	return "", false, false
+}
+
+func metadataFlagAction(key string, value bool, chat bool) ahptypes.StateAction {
+	if key == "read" {
+		if chat {
+			return ahptypes.StateAction{Value: &ahptypes.ChatIsReadChangedAction{Type: ahptypes.ActionTypeChatIsReadChanged, IsRead: value}}
+		}
+		return ahptypes.StateAction{Value: &ahptypes.SessionIsReadChangedAction{Type: ahptypes.ActionTypeSessionIsReadChanged, IsRead: value}}
+	}
+	if chat {
+		return ahptypes.StateAction{Value: &ahptypes.ChatIsArchivedChangedAction{Type: ahptypes.ActionTypeChatIsArchivedChanged, IsArchived: value}}
+	}
+	return ahptypes.StateAction{Value: &ahptypes.SessionIsArchivedChangedAction{Type: ahptypes.ActionTypeSessionIsArchivedChanged, IsArchived: value}}
+}
+
+func (r *Registry) sessionIDForChannel(channel string) string {
+	if id, ok := wire.SessionIDFromURI(channel); ok {
+		return id
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if s := r.byChat[channel]; s != nil {
+		return s.SessionID
+	}
+	return ""
+}
+
+// persistMetadataFlag is the pre-commit effect that makes a live read/archive toggle durable.
+func (r *Registry) persistMetadataFlag(channel string, action ahptypes.StateAction) error {
+	key, value, ok := metadataFlagOf(action)
+	if !ok {
+		return nil
+	}
+	id := r.sessionIDForChannel(channel)
+	if id == "" {
+		return nil
+	}
+	return r.opts.Metadata.SetSessionFlag(id, key, value)
+}
+
+// RouteColdMetadata handles a session's read/archive action without materializing cold history.
+// It reports handled=false when the action is not a cold metadata action on a real session file.
+func (r *Registry) RouteColdMetadata(channel string, raw []byte, actionType string, action ahptypes.StateAction) (bool, string) {
+	key := ""
+	switch actionType {
+	case string(ahptypes.ActionTypeSessionIsReadChanged):
+		key = "read"
+	case string(ahptypes.ActionTypeSessionIsArchivedChanged):
+		key = "archive"
+	default:
+		return false, ""
+	}
+	id, ok := wire.SessionIDFromURI(channel)
+	if !ok {
+		return false, ""
+	}
+	if r.host.Store().Has(channel) {
+		return false, ""
+	}
+	if r.opts.FindSessionFile == nil {
+		return false, ""
+	}
+	file, err := r.opts.FindSessionFile(id)
+	if err != nil {
+		return true, err.Error()
+	}
+	if file == "" || r.IsDisposing(wire.SessionURI(id)) {
+		return false, ""
+	}
+	var payload map[string]json.RawMessage
+	_ = json.Unmarshal(raw, &payload)
+	var value bool
+	field := "isRead"
+	if key == "archive" {
+		field = "isArchived"
+	}
+	rawValue, present := payload[field]
+	if !present || json.Unmarshal(rawValue, &value) != nil {
+		if key == "read" {
+			return true, "The read flag must be a boolean"
+		}
+		return true, "The archive flag must be a boolean"
+	}
+	if err := r.opts.Metadata.SetSessionFlag(id, key, value); err != nil {
+		return true, err.Error()
+	}
+	return true, ""
+}
+
+// keepFlagsInStep carries a read/archive change on the session to its one chat, and back.
+func (r *Registry) keepFlagsInStep(channel string, action ahptypes.StateAction) {
+	key, value, ok := metadataFlagOf(action)
+	if !ok {
+		return
+	}
+	r.mu.Lock()
+	owner := r.byChat[channel]
+	session := owner
+	if session == nil {
+		session = r.sessions[channel]
+	}
+	r.mu.Unlock()
+	if session == nil {
+		return
+	}
+	other := session.ChatChannel
+	otherIsChat := true
+	if owner != nil {
+		other = session.URI
+		otherIsChat = false
+	}
+	bit := ahptypes.SessionStatusIsRead
+	if key == "archive" {
+		bit = ahptypes.SessionStatusIsArchived
+	}
+	var status ahptypes.SessionStatus
+	if otherIsChat {
+		if st := r.host.Store().Chat(other); st != nil {
+			status = st.Status
+		}
+	} else if st := r.host.Store().Session(other); st != nil {
+		status = st.Status
+	}
+	if (status&bit != 0) == value {
+		return
+	}
+	r.host.DispatchServerAction(other, metadataFlagAction(key, value, otherIsChat))
+}
+
+// markSessionUnreadAfterTurn records that a completed turn left unread output, unless the
+// session is archived or was already unread.
+func (r *Registry) markSessionUnreadAfterTurn(session *LiveSession) {
+	state := r.host.Store().Session(session.URI)
+	if state == nil || state.Status&ahptypes.SessionStatusIsRead == 0 || state.Status&ahptypes.SessionStatusIsArchived != 0 {
+		return
+	}
+	if err := r.opts.Metadata.SetSessionFlag(session.SessionID, "read", false); err != nil {
+		r.logf("could not persist unread state for %s: %v", session.URI, err)
+		return
+	}
+	r.host.DispatchServerAction(session.URI, ahptypes.StateAction{Value: &ahptypes.SessionIsReadChangedAction{
+		Type: ahptypes.ActionTypeSessionIsReadChanged, IsRead: false,
+	}})
 }
 
 // syncChatProjection projects a reduced chat summary onto its parent session and root catalogue.
@@ -866,9 +1067,9 @@ func (r *Registry) onCommitted(channel string, action ahptypes.StateAction) {
 // The vendored Microsoft 0.9 reducer cannot update top-level SessionState.status, so this deliberately
 // leaves that field alone. Clients still receive the live status in SessionState.chats[],
 // ChatState, and the root summary.
-func (r *Registry) syncChatProjection(s *LiveSession) {
+func (r *Registry) syncChatProjection(s *LiveSession) bool {
 	if !channels.SyncChatSummary(r.host, s.URI, s.ChatChannel) {
-		return
+		return false
 	}
 	if state := r.host.Store().Session(s.URI); state != nil {
 		aggregate := channels.AggregateSessionChats(state)
@@ -879,6 +1080,7 @@ func (r *Registry) syncChatProjection(s *LiveSession) {
 		}
 	}
 	r.publishSummaryIfLive(s)
+	return true
 }
 
 func equalStrPtr(a, b *string) bool {

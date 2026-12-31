@@ -658,6 +658,13 @@ func ApplyActionToChat(state *ahptypes.ChatState, action ahptypes.StateAction) R
 		return updateResponsePart(state, a.TurnId, a.PartId, func(p *ahptypes.ResponsePart) {
 			if r, ok := p.Value.(*ahptypes.ReasoningResponsePart); ok {
 				r.Content += a.Content
+				if a.StartedAt != nil {
+					r.StartedAt = a.StartedAt
+				}
+				if a.Duration != nil {
+					d := *a.Duration
+					r.Duration = &d
+				}
 			}
 		})
 	case *ahptypes.ChatTruncatedAction:
@@ -713,57 +720,57 @@ func ApplyActionToChat(state *ahptypes.ChatState, action ahptypes.StateAction) R
 		}
 		return ReduceOutcomeNoOp
 	case *ahptypes.ChatPendingMessageSetAction:
-		entry := ahptypes.PendingMessage{Id: a.Id, Message: a.Message}
-		switch a.Kind {
-		case ahptypes.PendingMessageKindSteering:
-			state.SteeringMessage = &entry
-		case ahptypes.PendingMessageKindQueued:
-			list := state.QueuedMessages
+		entry := ahptypes.PendingMessage{Id: a.Id, Kind: a.Kind, Message: a.Message}
+		list := state.QueuedMessages
+		idx := -1
+		for i := range list {
+			if list[i].Id == a.Id {
+				idx = i
+				break
+			}
+		}
+		if idx >= 0 {
+			list[idx] = entry
+		} else {
+			list = append(list, entry)
+		}
+		state.QueuedMessages = list
+		if a.Kind == ahptypes.PendingMessageKindSteering {
+			sm := entry
+			state.SteeringMessage = &sm
+		} else if state.SteeringMessage != nil && state.SteeringMessage.Id == a.Id {
+			state.SteeringMessage = nil
+		}
+		return ReduceOutcomeApplied
+	case *ahptypes.ChatPendingMessageRemovedAction:
+		applied := false
+		if a.Kind == ahptypes.PendingMessageKindSteering && state.SteeringMessage != nil && state.SteeringMessage.Id == a.Id {
+			state.SteeringMessage = nil
+			applied = true
+		}
+		if list := state.QueuedMessages; list != nil {
 			idx := -1
 			for i := range list {
-				if list[i].Id == entry.Id {
+				kind := list[i].Kind
+				if kind == "" {
+					kind = ahptypes.PendingMessageKindQueued
+				}
+				if list[i].Id == a.Id && kind == a.Kind {
 					idx = i
 					break
 				}
 			}
 			if idx >= 0 {
-				list[idx] = entry
-			} else {
-				list = append(list, entry)
-			}
-			state.QueuedMessages = list
-		}
-		return ReduceOutcomeApplied
-	case *ahptypes.ChatPendingMessageRemovedAction:
-		switch a.Kind {
-		case ahptypes.PendingMessageKindSteering:
-			if state.SteeringMessage != nil && state.SteeringMessage.Id == a.Id {
-				state.SteeringMessage = nil
-				return ReduceOutcomeApplied
-			}
-			return ReduceOutcomeNoOp
-		case ahptypes.PendingMessageKindQueued:
-			list := state.QueuedMessages
-			if list == nil {
-				return ReduceOutcomeNoOp
-			}
-			next := list[:0]
-			removed := false
-			for _, m := range list {
-				if m.Id == a.Id {
-					removed = true
-					continue
+				next := append(list[:idx:idx], list[idx+1:]...)
+				if len(next) == 0 {
+					state.QueuedMessages = nil
+				} else {
+					state.QueuedMessages = next
 				}
-				next = append(next, m)
+				applied = true
 			}
-			if !removed {
-				return ReduceOutcomeNoOp
-			}
-			if len(next) == 0 {
-				state.QueuedMessages = nil
-			} else {
-				state.QueuedMessages = next
-			}
+		}
+		if applied {
 			return ReduceOutcomeApplied
 		}
 		return ReduceOutcomeNoOp
@@ -800,6 +807,9 @@ func ApplyActionToChat(state *ahptypes.ChatState, action ahptypes.StateAction) R
 		return ReduceOutcomeApplied
 	case *ahptypes.ChatIsArchivedChangedAction:
 		state.Status = withStatusFlag(state.Status, ahptypes.SessionStatusIsArchived, a.IsArchived)
+		return ReduceOutcomeApplied
+	case *ahptypes.ChatIsReadChangedAction:
+		state.Status = withStatusFlag(state.Status, ahptypes.SessionStatusIsRead, a.IsRead)
 		return ReduceOutcomeApplied
 	}
 	return ReduceOutcomeOutOfScope

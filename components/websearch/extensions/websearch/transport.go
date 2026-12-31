@@ -111,12 +111,20 @@ var apiRedirectStatuses = map[int]bool{301: true, 302: true, 303: true, 307: tru
 const maxAPIRedirects = 5
 
 // FetchWithCredentialRedirects sends an API request and follows redirects by hand, dropping the
-// credential headers when a redirect leaves the origin and the body headers when a 301/302 POST
-// or a 303 turns into a GET.
-func FetchWithCredentialRedirects(ctx context.Context, rawURL string, init RequestInit, credentialHeaders []string) (*http.Response, error) {
+// credential headers and query parameters when a redirect leaves the origin and the body
+// headers when a 301/302 POST or a 303 turns into a GET.
+func FetchWithCredentialRedirects(ctx context.Context, rawURL string, init RequestInit, credentialHeaders []string, credentialQuery ...string) (*http.Response, error) {
 	current, err := url.Parse(rawURL)
 	if err != nil {
 		return nil, err
+	}
+	source := *current
+	if len(credentialQuery) > 0 {
+		q := source.Query()
+		for _, name := range credentialQuery {
+			q.Del(name)
+		}
+		source.RawQuery = q.Encode()
 	}
 	req := init
 	req.Header = init.Header.Clone()
@@ -137,7 +145,7 @@ func FetchWithCredentialRedirects(ctx context.Context, rawURL string, init Reque
 		}
 		if redirects == maxAPIRedirects {
 			_ = resp.Body.Close()
-			return nil, fmt.Errorf("Too many API redirects from %s", rawURL)
+			return nil, fmt.Errorf("Too many API redirects from %s", source.String())
 		}
 		_ = resp.Body.Close()
 		next, err := current.Parse(location)
@@ -161,6 +169,13 @@ func FetchWithCredentialRedirects(ctx context.Context, rawURL string, init Reque
 		if Origin(next) != Origin(current) {
 			for _, name := range credentialHeaders {
 				req.Header.Del(name)
+			}
+			if len(credentialQuery) > 0 {
+				q := next.Query()
+				for _, name := range credentialQuery {
+					q.Del(name)
+				}
+				next.RawQuery = q.Encode()
 			}
 		}
 		current = next

@@ -166,7 +166,7 @@ func firstUserMessage(entries []pisession.Entry) string {
 	return ""
 }
 
-func readSessionSummary(f sessionFile) (ahptypes.SessionSummary, bool) {
+func readSessionSummary(f sessionFile, metadata *MetadataStore) (ahptypes.SessionSummary, bool) {
 	all, err := pisession.LoadEntries(f.path)
 	if err != nil || len(all) == 0 {
 		return ahptypes.SessionSummary{}, false
@@ -183,15 +183,19 @@ func readSessionSummary(f sessionFile) (ahptypes.SessionSummary, bool) {
 	if createdAt == "" {
 		createdAt = isoMs(f.mtimeMs)
 	}
+	read, archived := metadata.SessionFlags(sessionID)
+	status := ahptypes.SessionStatusIdle
+	if read {
+		status |= ahptypes.SessionStatusIsRead
+	}
+	if archived {
+		status |= ahptypes.SessionStatusIsArchived
+	}
 	meta, _ := json.Marshal(f.path)
 	summary := ahptypes.SessionSummary{
 		Resource: wire.SessionURI(sessionID), Provider: Provider,
-		Title: mapper.SessionDisplayTitle(sessionNameOf(entries), firstUserMessage(entries)),
-		// Idle by definition, and reported as read. Read/unread is not modelled: Pi has no such
-		// concept, so tracking it would mean this host inventing durable state of its own, and
-		// without archiving to go with it, a catalogue where everything is permanently unread is
-		// worse than one that is quiet.
-		Status:     ahptypes.SessionStatusIdle | ahptypes.SessionStatusIsRead,
+		Title:      mapper.SessionDisplayTitle(sessionNameOf(entries), firstUserMessage(entries)),
+		Status:     status,
 		CreatedAt:  createdAt,
 		ModifiedAt: isoMs(f.mtimeMs),
 		Meta:       map[string]json.RawMessage{"piSessionFile": meta},
@@ -204,14 +208,21 @@ func readSessionSummary(f sessionFile) (ahptypes.SessionSummary, bool) {
 
 // Catalogue lists Pi session files under a root.
 type Catalogue struct {
-	root string
+	root     string
+	metadata *MetadataStore
 
 	mu    sync.Mutex
 	index map[string]string // session URI -> file
 }
 
 // NewCatalogue creates a catalogue over a sessions root (one sub-directory per working directory).
-func NewCatalogue(root string) *Catalogue { return &Catalogue{root: root, index: map[string]string{}} }
+func NewCatalogue(root string, metadata ...*MetadataStore) *Catalogue {
+	c := &Catalogue{root: root, index: map[string]string{}}
+	if len(metadata) > 0 {
+		c.metadata = metadata[0]
+	}
+	return c
+}
 
 // FileFor is the file last seen for a session URI.
 func (c *Catalogue) FileFor(uri string) (string, bool) {
@@ -349,7 +360,7 @@ func (c *Catalogue) List(_ context.Context, limit *int64, cursor *string, live f
 		case e.summary != nil:
 			summary, ok = *e.summary, true
 		case e.file != "":
-			summary, ok = readSessionSummary(sessionFile{e.file, e.mtimeMs})
+			summary, ok = readSessionSummary(sessionFile{e.file, e.mtimeMs}, c.metadata)
 		}
 		if !ok {
 			continue

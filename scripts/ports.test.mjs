@@ -339,8 +339,8 @@ test('the real ports list', async (t) => {
   });
   await t.test('pins the pieces the running lanes already fixed', () => {
     const by = Object.fromEntries(data.ports.map((p) => [p.id, p]));
-    assert.equal(by['web-search'].upstream.commit, '9a734ed195da2f4cccc2fb5e7128f6774a380f47');
-    assert.equal(by.acp.upstream.commit, 'b0581c9c1d675e634234674484247008b03d69b4');
+    assert.equal(by['web-search'].upstream.commit, '33ee3567650038168ddca0ecaa42e8177eaec29a');
+    assert.equal(by.acp.upstream.commit, '0f7cafcf761949d6b9a5d2d8e9a4d90a279066f1');
     assert.equal(by.jev.upstream.commit, 'cbbc35dacee9337e575f7de913ef2757ad64a198');
     assert.equal(by.a2a.upstream.commit, 'c746bfd5e4db3806d423d0cea15dbf0919f9bbfa');
     assert.equal(by['typesafe-client'].additionalUpstreams[0].name, 'system-one-adapter-python');

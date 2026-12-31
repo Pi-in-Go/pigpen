@@ -20,6 +20,12 @@ type SearchOptions struct {
 	RecencyFilter  string
 	DomainFilter   []string
 	IncludeContent bool
+	// Objective is the goal the search serves (Exa API; up to 4096 characters).
+	Objective string
+	// Category restricts results to an Exa content category (e.g. "news").
+	Category string
+	// Model is a per-call model override (validated by the tool layer).
+	Model string
 }
 
 // SearchResponse is what a provider returns.
@@ -225,7 +231,10 @@ func isAbortError(err error) bool {
 	return strings.Contains(strings.ToLower(err.Error()), "abort")
 }
 
-const maxProviderBody = 16 << 20
+const (
+	maxProviderBody        = 16 << 20
+	providerDefaultTimeout = 60 * time.Second
+)
 
 func readBody(resp *http.Response) (string, error) {
 	defer resp.Body.Close()

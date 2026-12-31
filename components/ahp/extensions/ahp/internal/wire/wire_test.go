@@ -94,12 +94,35 @@ func TestNegotiateProtocolVersion(t *testing.T) {
 	if err != nil || got != "0.9.0" {
 		t.Fatalf("unknown versions are skipped: got %q, %v", got, err)
 	}
+	// Caret-compatible ranges of the 1.0.0 and 0.9.0 baselines, selecting the highest offer.
+	for _, c := range []struct {
+		offered []string
+		want    string
+	}{
+		{[]string{"1.0.0", "0.9.0"}, "1.0.0"},
+		{[]string{"1.2.3", "1.0.0"}, "1.2.3"},
+		{[]string{"0.9.4"}, "0.9.4"},
+		{[]string{"0.10.0", "0.9.0"}, "0.9.0"},
+		{[]string{"2.0.0", "1.0.0"}, "1.0.0"},
+	} {
+		got, err := wire.NegotiateProtocolVersion(c.offered)
+		if err != nil || got != c.want {
+			t.Errorf("Negotiate(%v) = %q, %v; want %q", c.offered, got, err, c.want)
+		}
+	}
+	for _, malformed := range [][]string{{"01.0.0"}, {"1.0"}, {"1.0.0-beta.1"}, {"x"}} {
+		_, err := wire.NegotiateProtocolVersion(malformed)
+		var pe *wire.Error
+		if !asError(err, &pe) || pe.Code != wire.CodeInvalidParams {
+			t.Errorf("Negotiate(%v) = %v, want InvalidParams", malformed, err)
+		}
+	}
 	_, err = wire.NegotiateProtocolVersion([]string{"0.8.0"})
 	var pe *wire.Error
 	if !asError(err, &pe) || pe.Code != wire.CodeUnsupportedProtocolVersion {
 		t.Fatalf("want UnsupportedProtocolVersion, got %v", err)
 	}
-	if !reflect.DeepEqual(pe.Data, map[string]any{"supportedVersions": []string{"0.9.0"}}) {
+	if !reflect.DeepEqual(pe.Data, map[string]any{"supportedVersions": []string{"1.0.0", "0.9.0"}}) {
 		t.Fatalf("error data = %#v", pe.Data)
 	}
 	if _, err = wire.NegotiateProtocolVersion(nil); err == nil {

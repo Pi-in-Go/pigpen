@@ -26,6 +26,8 @@ func ResetCaches() {
 	cachedDir, cachedDirOK = "", false
 	cacheMu.Unlock()
 	resetProviderState()
+	resetBraveRateLimit(nil)
+	resetDuckDuckGoRateLimit(nil)
 }
 
 func fileExists(path string) bool {
@@ -157,8 +159,39 @@ func IsLoopbackHostname(hostname string) bool {
 	return n == "localhost" || n == "::1" || (ipVersion(n) == 4 && strings.HasPrefix(n, "127."))
 }
 
+// allowsHTTPBaseURLs is allowsHttpBaseUrls(): PI_WEB_ACCESS_ALLOW_HTTP_BASE_URLS overrides the
+// config boolean; an invalid value is an error.
+func allowsHTTPBaseURLs() (bool, error) {
+	if raw, ok := os.LookupEnv("PI_WEB_ACCESS_ALLOW_HTTP_BASE_URLS"); ok {
+		switch strings.ToLower(strings.TrimSpace(raw)) {
+		case "true", "1":
+			return true, nil
+		case "false", "0":
+			return false, nil
+		}
+		return false, errors.New("Invalid configuration: PI_WEB_ACCESS_ALLOW_HTTP_BASE_URLS must be true, false, 1, or 0")
+	}
+	root, err := ReadConfigRoot()
+	if err != nil {
+		return false, err
+	}
+	if root == nil {
+		return false, nil
+	}
+	value, present := root["allowHttpBaseUrls"]
+	if !present {
+		return false, nil
+	}
+	b, ok := value.(bool)
+	if !ok {
+		return false, fmt.Errorf("allowHttpBaseUrls in %s must be a boolean", ConfigPath())
+	}
+	return b, nil
+}
+
 // ResolveAPIBaseURL validates a provider base URL from the environment or config: absolute
-// HTTPS (HTTP only for loopback), no credentials, query or fragment; the trailing slash goes.
+// HTTPS (HTTP only for loopback, or anywhere when allowHttpBaseUrls is on), no credentials,
+// query or fragment; the trailing slash goes.
 func ResolveAPIBaseURL(o APIBaseURLOptions) (string, error) {
 	var value any
 	fromEnv := o.EnvironmentValue != nil
@@ -185,7 +218,13 @@ func ResolveAPIBaseURL(o APIBaseURLOptions) (string, error) {
 		}
 	}
 	if u.Scheme != "https" && (u.Scheme != "http" || !IsLoopbackHostname(u.Hostname())) {
-		return "", fmt.Errorf("%s must be an absolute HTTPS URL", source)
+		allowHTTP, err := allowsHTTPBaseURLs()
+		if err != nil {
+			return "", err
+		}
+		if !allowHTTP || u.Scheme != "http" {
+			return "", fmt.Errorf("%s must be an absolute HTTPS URL", source)
+		}
 	}
 	if u.User != nil {
 		return "", fmt.Errorf("%s must not include credentials", source)

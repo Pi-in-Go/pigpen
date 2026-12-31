@@ -238,7 +238,12 @@ func (rt *runtime) runTunnel(ctx sdk.Context, requested string) {
 	if !rt.stillStarting() {
 		return // /ahp stop during setup
 	}
-	access, err := loadTunnelAccess(settingsPath(&ctx))
+	settingsFile, err := settingsPath(&ctx)
+	if err != nil {
+		fail(err)
+		return
+	}
+	access, err := loadTunnelAccess(settingsFile)
 	if err != nil {
 		fail(err)
 		return

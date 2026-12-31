@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 )
 
@@ -52,8 +53,9 @@ const (
 	CodeConflict = -32011
 )
 
-// ProtocolVersion is the one AHP version this host speaks (pinned: 0.9.0).
-const ProtocolVersion = "0.9.0"
+// ProtocolVersion is the AHP version this host's wire models match (AHP 1.1.0). Hosts accept
+// client offers in the caret-compatible range of every released baseline (SUPPORTED_PROTOCOL_VERSIONS).
+const ProtocolVersion = "1.1.0"
 
 // Error is a protocol error: handlers return it and the router turns it into a JSON-RPC error response.
 type Error struct {
@@ -159,25 +161,79 @@ func ProviderNotFound(provider string) *Error {
 }
 func NotFound(uri string) *Error { return newError(CodeNotFound, "Not found: "+uri, nil) }
 
-// HostSupportedVersions is what this host can speak. Generated wire models do not down-convert
-// required fields across minor versions, so it is the current version only.
-func HostSupportedVersions() []string { return []string{ProtocolVersion} }
+// HostSupportedVersions is what this host can speak: the released compatibility baselines.
+// A host accepts a client offer in the caret-compatible range of any baseline, and selects
+// the highest compatible version it was offered.
+func HostSupportedVersions() []string { return []string{"1.0.0", "0.9.0"} }
 
-// NegotiateProtocolVersion picks the client's most-preferred version this host also speaks.
+var semverPattern = regexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$`)
+
+type semver struct{ major, minor, patch int }
+
+func parseSemver(v string) (semver, bool) {
+	m := semverPattern.FindStringSubmatch(v)
+	if m == nil {
+		return semver{}, false
+	}
+	major, err1 := strconv.Atoi(m[1])
+	minor, err2 := strconv.Atoi(m[2])
+	patch, err3 := strconv.Atoi(m[3])
+	if err1 != nil || err2 != nil || err3 != nil {
+		return semver{}, false
+	}
+	return semver{major, minor, patch}, true
+}
+
+func (a semver) compare(b semver) int {
+	if a.major != b.major {
+		return a.major - b.major
+	}
+	if a.minor != b.minor {
+		return a.minor - b.minor
+	}
+	return a.patch - b.patch
+}
+
+// NegotiateProtocolVersion selects the highest client-offered version in a supported caret range.
+// Malformed versions are invalid params; no compatible offer is UnsupportedProtocolVersion with
+// the supported baselines in data.
 func NegotiateProtocolVersion(offered []string) (string, error) {
 	if len(offered) == 0 {
 		return "", InvalidParams("initialize requires a non-empty protocolVersions array of strings")
 	}
-	for _, candidate := range offered {
-		for _, supported := range HostSupportedVersions() {
-			if candidate == supported {
-				return candidate, nil
+	parsed := make([]semver, len(offered))
+	for i, candidate := range offered {
+		v, ok := parseSemver(candidate)
+		if !ok {
+			return "", InvalidParams("protocolVersions must contain valid MAJOR.MINOR.PATCH versions")
+		}
+		parsed[i] = v
+	}
+	baselines := HostSupportedVersions()
+	selected := ""
+	selectedV := semver{}
+	for i, v := range parsed {
+		compatible := false
+		for _, baseline := range baselines {
+			b, _ := parseSemver(baseline)
+			if v.major == b.major &&
+				(v.major > 0 || v.minor == b.minor) &&
+				(v.major > 0 || v.minor > 0 || v.patch == b.patch) &&
+				v.compare(b) >= 0 {
+				compatible = true
+				break
 			}
 		}
+		if compatible && (selected == "" || v.compare(selectedV) > 0) {
+			selected, selectedV = offered[i], v
+		}
+	}
+	if selected != "" {
+		return selected, nil
 	}
 	return "", newError(CodeUnsupportedProtocolVersion,
 		"No mutually supported protocol version. Offered: "+strings.Join(offered, ", "),
-		map[string]any{"supportedVersions": HostSupportedVersions()})
+		map[string]any{"supportedVersions": baselines})
 }
 
 // IsClientDispatchable reports whether a client may dispatch an action of this type.

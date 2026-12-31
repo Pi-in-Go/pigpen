@@ -226,8 +226,28 @@ func fetchProviderRequested(p string) bool {
 		return strings.TrimSpace(os.Getenv("CRAWL4AI_BASE_URL")) != "" || cfgString("crawl4aiBaseUrl") != ""
 	case "parallel-mcp":
 		return true
+	case "tinyfish":
+		return hasProviderCredential("TinyFish", "tinyfishApiKey", "TINYFISH_API_KEY")
+	case "querit":
+		return hasProviderCredential("Querit", "queritApiKey", "QUERIT_API_KEY")
+	case "kagi":
+		return hasProviderCredential("Kagi", "kagiApiKey", "KAGI_API_KEY")
+	case "ollama":
+		return strings.TrimSpace(os.Getenv("OLLAMA_BASE_URL")) != "" || cfgString("ollamaBaseUrl") != ""
+	case "parallel":
+		return hasProviderCredential("Parallel", "parallelApiKey", "PARALLEL_API_KEY")
+	case "brightdata":
+		return hasProviderCredential("Bright Data", "brightdataApiKey", "BRIGHTDATA_API_KEY")
+	case "gemini":
+		return hasProviderCredential("Gemini", "geminiApiKey", "GEMINI_API_KEY") || strings.TrimSpace(os.Getenv("GOOGLE_GEMINI_BASE_URL")) != ""
+	case "deepseek":
+		return hasProviderCredential("DeepSeek", "deepseekApiKey", "DEEPSEEK_API_KEY")
+	case "exa":
+		return HasExaAPIKey()
+	case "tabstack":
+		return hasProviderCredential("Tabstack", "tabstackApiKey", "TABSTACK_API_KEY")
 	}
-	return isProviderAvailable(p)
+	return false
 }
 
 func fetchProviderLabel(p string) string {

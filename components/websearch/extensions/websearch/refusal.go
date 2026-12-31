@@ -12,7 +12,7 @@ import (
 // a command notification); it is never a silent fallback and never a partial run.
 const (
 	portPackage  = "@pi-in-go/pigpen-websearch"
-	originalSpec = "npm:pi-web-access@0.33.0"
+	originalSpec = "npm:pi-web-access@0.49.0"
 )
 
 // UnsupportedError is the refusal of one unported feature.

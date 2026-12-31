@@ -138,7 +138,7 @@ func TestWaitBlocksUntilTheAgentFinishes(t *testing.T) {
 	c.finish("late answer")
 	out := <-done
 	eq(t, strings.HasSuffix(out, "late answer"), true)
-	eq(t, regexp.MustCompile(`Duration: \d+\.\ds\n`).MatchString(out), true)
+	eq(t, regexp.MustCompile(`Duration: \d+s\n`).MatchString(out), true)
 }
 
 func TestFailedAgentsAndStoppedAgentsUseTheFailedChannel(t *testing.T) {

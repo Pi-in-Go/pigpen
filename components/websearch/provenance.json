@@ -8,7 +8,7 @@
       "name": "pi-web-access",
       "authors": ["Nico Bailon"],
       "url": "https://github.com/nicobailon/pi-web-access",
-      "revision": "9a734ed195da2f4cccc2fb5e7128f6774a380f47",
+      "revision": "33ee3567650038168ddca0ecaa42e8177eaec29a",
       "path": "port/oracle",
       "license": "MIT",
       "licenseFile": "port/oracle/LICENSE",

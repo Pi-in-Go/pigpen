@@ -3,6 +3,7 @@ package acp
 import (
 	"encoding/json"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/MichaelKinsy/pigpen/acp/cmd/pig-acp/internal/jsonrpc"
@@ -150,6 +151,17 @@ func dispatch(base *Agent, req *jsonrpc.Request) (any, error) {
 			return nil, err
 		}
 		return a.DeleteSession(DeleteSessionRequest{SessionID: *p.SessionID})
+	case "session/close":
+		var p struct {
+			SessionID *string `json:"sessionId"`
+		}
+		if err := decode(req, &p); err != nil {
+			return nil, err
+		}
+		if err := need(p.SessionID != nil, "sessionId is required"); err != nil {
+			return nil, err
+		}
+		return a.CloseSession(CloseSessionRequest{SessionID: *p.SessionID})
 	case "session/prompt":
 		var p struct {
 			SessionID *string        `json:"sessionId"`
@@ -206,6 +218,15 @@ func dispatch(base *Agent, req *jsonrpc.Request) (any, error) {
 			return nil, err
 		}
 		return map[string]any{}, nil
+	case "_session/steering":
+		var p map[string]any
+		if err := decode(req, &p); err != nil {
+			return nil, err
+		}
+		return a.ExtMethod(req.Method, p)
+	}
+	if strings.HasPrefix(req.Method, "_") {
+		return nil, ErrMethodNotFound(req.Method)
 	}
 	return nil, ErrMethodNotFound(req.Method)
 }

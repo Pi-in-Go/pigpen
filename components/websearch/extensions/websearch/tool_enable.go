@@ -132,7 +132,7 @@ func (r *Runtime) loaderAvailable(act ToolActivator) bool {
 // tool declarations keeps every web tool; a fresh one starts with none).
 func (r *Runtime) SelectFromSession(messages []map[string]any) {
 	act, ok := r.host.(ToolActivator)
-	if !ok || r.cfg.ToolActivation != "dynamic" || len(r.activationTools()) == 0 || !r.loaderAvailable(act) {
+	if !ok || !r.dynamicActivation() || len(r.activationTools()) == 0 || !r.loaderAvailable(act) {
 		return
 	}
 	tools := r.activationTools()
@@ -177,7 +177,7 @@ func (r *Runtime) SelectFromSession(messages []map[string]any) {
 // BeforeAgentStart re-adds the loader when the session selected it and it was dropped.
 func (r *Runtime) BeforeAgentStart() {
 	act, ok := r.host.(ToolActivator)
-	if !ok || r.cfg.ToolActivation != "dynamic" || len(r.activationTools()) == 0 {
+	if !ok || !r.dynamicActivation() || len(r.activationTools()) == 0 {
 		return
 	}
 	r.mu.Lock()

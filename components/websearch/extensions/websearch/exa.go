@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Port of exa.ts: the keyed /search API and the keyless Exa MCP endpoint.
@@ -55,12 +56,39 @@ func recencyToStartDate(filter string) string {
 	return time.UnixMilli(nowMs()).Add(-time.Duration(days) * 24 * time.Hour).UTC().Format("2006-01-02T15:04:05.000Z")
 }
 
-func exaSearchArgs(query string, o SearchOptions) map[string]any {
+var exaSearchTypes = []string{"auto", "lite", "deep-lite", "deep"}
+
+const maxExaObjectiveLength = 4096
+
+func loadExaSearchType() (string, error) {
+	root, err := ReadConfigRoot()
+	if err != nil {
+		return "", err
+	}
+	if root == nil {
+		return "auto", nil
+	}
+	value, present := root["exaSearchType"]
+	if !present || value == nil {
+		return "auto", nil
+	}
+	s, ok := value.(string)
+	if !ok || !sliceHas(exaSearchTypes, s) {
+		raw, _ := json.Marshal(value)
+		return "", fmt.Errorf("exaSearchType in %s must be one of auto, lite, deep-lite, deep; got %s", ConfigPath(), string(raw))
+	}
+	return s, nil
+}
+
+func exaSearchArgs(query string, o SearchOptions, searchType string) map[string]any {
 	n := 5.0
 	if o.NumResults != nil && !math.IsNaN(*o.NumResults) && !math.IsInf(*o.NumResults, 0) {
 		n = *o.NumResults
 	}
-	args := map[string]any{"query": query, "type": "auto", "numResults": n}
+	if searchType == "" {
+		searchType = "auto"
+	}
+	args := map[string]any{"query": query, "type": searchType, "numResults": n}
 	var include, exclude []string
 	for _, d := range o.DomainFilter {
 		switch {
@@ -80,6 +108,9 @@ func exaSearchArgs(query string, o SearchOptions) map[string]any {
 	}
 	if o.RecencyFilter != "" {
 		args["startPublishedDate"] = recencyToStartDate(o.RecencyFilter)
+	}
+	if o.Category != "" {
+		args["category"] = o.Category
 	}
 	return args
 }
@@ -312,6 +343,9 @@ func buildMCPQuery(query string, o SearchOptions) string {
 	case "year":
 		parts = append(parts, strconv.Itoa(now.Year()))
 	}
+	if o.Category != "" {
+		parts = append(parts, o.Category)
+	}
 	return strings.Join(parts, " ")
 }
 
@@ -354,18 +388,18 @@ func searchWithExaMCPTool(ctx context.Context, tool string, args map[string]any,
 	return toSearchResponse(strings.Join(answerParts, "\n\n"), results, inline), nil
 }
 
-func searchWithExaMCP(ctx context.Context, query string, o SearchOptions) (*SearchResponse, error) {
+func searchWithExaMCP(ctx context.Context, query string, o SearchOptions, searchType string) (*SearchResponse, error) {
 	n := 5.0
 	if o.NumResults != nil && !math.IsNaN(*o.NumResults) && !math.IsInf(*o.NumResults, 0) {
 		n = *o.NumResults
 	}
 	basic := map[string]any{"query": buildMCPQuery(query, o), "numResults": n}
-	filtered := o.IncludeContent || o.RecencyFilter != "" || len(o.DomainFilter) > 0
+	filtered := o.IncludeContent || o.RecencyFilter != "" || len(o.DomainFilter) > 0 || o.Category != "" || searchType != "auto"
 	if !filtered {
 		return searchWithExaMCPTool(ctx, exaMCPBasicTool, basic, o)
 	}
 	// Filtered searches need the advanced tool, which not every deployment exposes.
-	args := exaSearchArgs(query, o)
+	args := exaSearchArgs(query, o, searchType)
 	args["enableHighlights"] = true
 	args["textMaxCharacters"] = 3000
 	if o.IncludeContent {
@@ -386,18 +420,28 @@ func searchWithExaMCP(ctx context.Context, query string, o SearchOptions) (*Sear
 // SearchWithExa searches with the keyed API when a credential is configured and with the keyless
 // MCP endpoint otherwise. A nil response (and nil error) means "no results".
 func SearchWithExa(ctx context.Context, query string, o SearchOptions) (*SearchResponse, error) {
+	searchType, err := loadExaSearchType()
+	if err != nil {
+		return nil, err
+	}
 	apiKey, err := resolveProviderCredential(ctx, "Exa", "exaApiKey", "EXA_API_KEY")
 	if err != nil {
 		return nil, err
 	}
 	if apiKey == "" {
-		return searchWithExaMCP(ctx, query, o)
+		return searchWithExaMCP(ctx, query, o, searchType)
+	}
+	if utf8.RuneCountInString(o.Objective) > maxExaObjectiveLength {
+		return nil, fmt.Errorf("Exa objective must be %d characters or fewer", maxExaObjectiveLength)
 	}
 	base, err := apiBase("exaBaseUrl", "EXA_BASE_URL", exaAPIBaseURL)
 	if err != nil {
 		return nil, err
 	}
-	body := exaSearchArgs(query, o)
+	body := exaSearchArgs(query, o, searchType)
+	if o.Objective != "" {
+		body["objective"] = o.Objective
+	}
 	if o.IncludeContent {
 		body["contents"] = map[string]any{"text": true, "highlights": true}
 	} else {

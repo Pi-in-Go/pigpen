@@ -39,6 +39,9 @@ func fakePig(mode string) {
 	if p := os.Getenv("FAKE_PIG_ARGS"); p != "" {
 		os.WriteFile(p, []byte(strings.Join(os.Args[1:], "\n")+"\nDEPTH="+os.Getenv(depthEnv)), 0o644)
 	}
+	if p := os.Getenv("FAKE_PIG_ENV_FILE"); p != "" {
+		os.WriteFile(p, []byte(os.Getenv("PI_CACHE_RETENTION")), 0o644)
+	}
 	if mode == "crash" {
 		os.Stderr.WriteString("no such model")
 		os.Exit(3)
@@ -79,6 +82,13 @@ func fakePig(mode string) {
 						out.Encode(map[string]any{"type": "agent_settled"})
 					}
 				})
+				continue
+			}
+			if mode == "child-abort" {
+				msg := map[string]any{"role": "assistant", "stopReason": "aborted", "errorMessage": "aborted by guard",
+					"content": []any{map[string]any{"type": "text", "text": "partial"}}}
+				out.Encode(map[string]any{"type": "message_end", "message": msg})
+				out.Encode(map[string]any{"type": "agent_settled"})
 				continue
 			}
 			if mode == "provider-error" || mode == "provider-error-empty" || mode == "length-empty" {

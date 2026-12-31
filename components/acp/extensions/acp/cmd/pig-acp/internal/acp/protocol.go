@@ -16,6 +16,7 @@ type InitializeResponse struct {
 	AgentInfo         map[string]any    `json:"agentInfo"`
 	AuthMethods       []map[string]any  `json:"authMethods"`
 	AgentCapabilities AgentCapabilities `json:"agentCapabilities"`
+	Meta              map[string]any    `json:"_meta,omitempty"`
 }
 
 // AgentCapabilities are the capabilities the adapter advertises: only what it implements.
@@ -42,6 +43,7 @@ type PromptCapabilities struct {
 // SessionCapabilities advertises the session/list and session/delete methods.
 type SessionCapabilities struct {
 	List   map[string]any `json:"list"`
+	Close  map[string]any `json:"close"`
 	Delete map[string]any `json:"delete"`
 }
 
@@ -151,6 +153,11 @@ type ListSessionsResponse struct {
 
 // DeleteSessionRequest is `session/delete` params.
 type DeleteSessionRequest struct {
+	SessionID string `json:"sessionId"`
+}
+
+// CloseSessionRequest is `session/close` params.
+type CloseSessionRequest struct {
 	SessionID string `json:"sessionId"`
 }
 

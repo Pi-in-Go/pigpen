@@ -34,16 +34,16 @@ func TestReadStateAfterHydration(t *testing.T) {
 	f := startHydrated(t, hydratedOptions{})
 	isRead := float64(ahptypes.SessionStatusIsRead)
 
-	twin.Run(t, "hydrated-session-lifecycle", "reports every catalogue entry as read", func(t *testing.T) {
+	twin.Run(t, "hydrated-session-lifecycle", "defaults a catalogued session to unread", func(t *testing.T) {
 		items := f.listItems()
-		if int64(items[0]["status"].(float64))&int64(isRead) == 0 {
+		if int64(items[0]["status"].(float64))&int64(isRead) != 0 {
 			t.Fatalf("status = %v", items[0]["status"])
 		}
 	})
 
-	twin.Run(t, "hydrated-session-lifecycle", "reports a hydrated session as read", func(t *testing.T) {
+	twin.Run(t, "hydrated-session-lifecycle", "hydrates a session as unread by default", func(t *testing.T) {
 		state := snapshotState[ahptypes.SessionState](t, f.client, f.session())
-		if state.Status&ahptypes.SessionStatusIsRead == 0 {
+		if state.Status&ahptypes.SessionStatusIsRead != 0 {
 			t.Fatalf("status = %d", state.Status)
 		}
 		if state.Title != "Read note.txt" {
@@ -52,11 +52,18 @@ func TestReadStateAfterHydration(t *testing.T) {
 	})
 
 	twin.Run(t, "hydrated-session-lifecycle", "keeps session-owned read state when a starting turn marks the chat unread", func(t *testing.T) {
+		f := startHydrated(t, hydratedOptions{})
+		f.client.Dispatch(f.session(), obj{"type": "session/isReadChanged", "isRead": true})
+		f.client.Ping()
 		f.client.Subscribe(f.chat())
 		if before := f.host.Store().Chat(f.chat()).Status; before&ahptypes.SessionStatusIsRead == 0 {
 			t.Fatalf("chat status before = %d", before)
 		}
-		f.turnStarted("t-unread", "hi")
+		f.host.DispatchServerAction(f.chat(), ahptypes.StateAction{Value: &ahptypes.ChatTurnStartedAction{
+			Type: ahptypes.ActionTypeChatTurnStarted, TurnId: "t-unread",
+			StartedAt: time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
+			Message:   ahptypes.Message{Text: "hi", Origin: ahptypes.MessageOrigin{Kind: ahptypes.MessageKindUser}},
+		}})
 		f.client.Ping()
 		if got := f.host.Store().Chat(f.chat()).Status & ahptypes.SessionStatusIsRead; got != 0 {
 			t.Fatalf("chat still read: %d", got)
@@ -68,6 +75,54 @@ func TestReadStateAfterHydration(t *testing.T) {
 			if item["resource"] == f.session() && int64(item["status"].(float64))&int64(isRead) == 0 {
 				t.Fatalf("listed status = %v", item["status"])
 			}
+		}
+	})
+
+	twin.Run(t, "hydrated-session-lifecycle", "keeps the session and its chat on the same read and archive state", func(t *testing.T) {
+		f := startHydrated(t, hydratedOptions{})
+		f.client.Subscribe(f.chat())
+		flags := ahptypes.SessionStatusIsRead | ahptypes.SessionStatusIsArchived
+		both := func() [2]ahptypes.SessionStatus {
+			return [2]ahptypes.SessionStatus{
+				f.host.Store().Session(f.session()).Status & flags,
+				f.host.Store().Chat(f.chat()).Status & flags,
+			}
+		}
+		act := func(action ahptypes.StateAction) {
+			f.host.DispatchServerAction(f.session(), action)
+			f.client.Ping()
+		}
+		chatAct := func(action ahptypes.StateAction) {
+			f.host.DispatchServerAction(f.chat(), action)
+			f.client.Ping()
+		}
+		if both() != [2]ahptypes.SessionStatus{0, 0} {
+			t.Fatalf("flags before = %v", both())
+		}
+		chatAct(ahptypes.StateAction{Value: &ahptypes.ChatIsReadChangedAction{Type: ahptypes.ActionTypeChatIsReadChanged, IsRead: true}})
+		if both() != [2]ahptypes.SessionStatus{ahptypes.SessionStatusIsRead, ahptypes.SessionStatusIsRead} {
+			t.Fatalf("after chat read = %v", both())
+		}
+		act(ahptypes.StateAction{Value: &ahptypes.SessionIsArchivedChangedAction{Type: ahptypes.ActionTypeSessionIsArchivedChanged, IsArchived: true}})
+		if both() != [2]ahptypes.SessionStatus{flags, flags} {
+			t.Fatalf("after archive = %v", both())
+		}
+		chatAct(ahptypes.StateAction{Value: &ahptypes.ChatIsArchivedChangedAction{Type: ahptypes.ActionTypeChatIsArchivedChanged, IsArchived: false}})
+		if both() != [2]ahptypes.SessionStatus{ahptypes.SessionStatusIsRead, ahptypes.SessionStatusIsRead} {
+			t.Fatalf("after unarchive = %v", both())
+		}
+		f.host.DispatchServerAction(f.chat(), ahptypes.StateAction{Value: &ahptypes.ChatTurnStartedAction{
+			Type: ahptypes.ActionTypeChatTurnStarted, TurnId: "t-read-meanwhile",
+			StartedAt: time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
+			Message:   ahptypes.Message{Text: "hi", Origin: ahptypes.MessageOrigin{Kind: ahptypes.MessageKindUser}},
+		}})
+		chatAct(ahptypes.StateAction{Value: &ahptypes.ChatIsReadChangedAction{Type: ahptypes.ActionTypeChatIsReadChanged, IsRead: true}})
+		f.host.DispatchServerAction(f.chat(), ahptypes.StateAction{Value: &ahptypes.ChatTurnCompleteAction{
+			Type: ahptypes.ActionTypeChatTurnComplete, TurnId: "t-read-meanwhile", Duration: 0,
+		}})
+		f.client.Ping()
+		if both() != [2]ahptypes.SessionStatus{0, 0} {
+			t.Fatalf("after turn complete = %v", both())
 		}
 	})
 }

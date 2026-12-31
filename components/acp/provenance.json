@@ -8,7 +8,7 @@
       "name": "pi-acp",
       "authors": ["Sergii Kozak"],
       "url": "https://github.com/svkozak/pi-acp",
-      "revision": "b0581c9c1d675e634234674484247008b03d69b4",
+      "revision": "0f7cafcf761949d6b9a5d2d8e9a4d90a279066f1",
       "path": "port/oracle/pi-acp",
       "license": "MIT",
       "licenseFile": "port/oracle/pi-acp/LICENSE",

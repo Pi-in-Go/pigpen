@@ -193,10 +193,16 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if origin := r.Header.Get("Origin"); origin != "" && !s.originAllowed(origin) {
-		s.logf("rejecting upgrade: origin %q is not allowed", origin)
-		w.WriteHeader(http.StatusForbidden)
-		return
+	// A browser can reach a loopback listener from another website. Origin blocks that path on
+	// a tokenless listener; with a connection token it is not authentication for native clients,
+	// so any browser origin may connect once the token is valid. Explicitly allowed origins are
+	// the opt-in for a tokenless browser client.
+	if s.opts.Token == "" {
+		if origin := r.Header.Get("Origin"); origin != "" && !s.originAllowed(origin) {
+			s.logf("rejecting upgrade: Origin header without a token")
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
 	}
 	key := r.Header.Get("Sec-WebSocket-Key")
 	if r.Method != http.MethodGet || !headerHasToken(r.Header, "Connection", "upgrade") ||
@@ -305,10 +311,17 @@ func closePayload(code uint16, reason string) []byte {
 // shutdown sends a close frame, gives the peer a moment to answer, then drops the connection.
 func (c *serverConn) shutdown(code uint16, reason string) {
 	c.closing.Do(func() {
+		frame := outFrame{opcode: opClose, payload: closePayload(code, reason), close: true}
+		// Prefer the data queue so a response queued just before closing is delivered before the
+		// close frame; fall back to the control queue when the outbound queue is full.
 		select {
-		case c.ctrl <- outFrame{opcode: opClose, payload: closePayload(code, reason), close: true}:
-		case <-c.done:
-			return
+		case c.out <- frame:
+		default:
+			select {
+			case c.ctrl <- frame:
+			case <-c.done:
+				return
+			}
 		}
 		select {
 		case <-c.done:

@@ -46,8 +46,8 @@ type agentState struct {
 	mu             sync.Mutex
 	lastSessionCwd string
 	// auth is what the client said it can do for sign-in (set by initialize, under mu).
-	auth AuthSupport
-	restoreMu      sync.Mutex
+	auth      AuthSupport
+	restoreMu sync.Mutex
 
 	// updateNotice looks for a newer pig release (a test seam; BuildUpdateNotice by default).
 	updateNotice func() string
@@ -69,7 +69,6 @@ func NewAgent(conn Conn) *Agent {
 	st := &agentState{conn: conn}
 	st.store = NewFileStore("")
 	st.spawn = st.defaultSpawn
-	st.updateNotice = func() string { return BuildUpdateNotice(st.pigCommand(), st.piArgs) }
 	st.sessions = NewSessionManager(st.spawn, st.store)
 	return &Agent{agentState: st}
 }
@@ -133,8 +132,9 @@ func (a *Agent) Initialize(req InitializeRequest) (InitializeResponse, error) {
 				Image: true, Audio: false,
 				EmbeddedContext: envFlag("PIG_ACP_ENABLE_EMBEDDED_CONTEXT", "PI_ACP_ENABLE_EMBEDDED_CONTEXT") == "true",
 			},
-			SessionCapabilities: SessionCapabilities{List: map[string]any{}, Delete: map[string]any{}},
+			SessionCapabilities: SessionCapabilities{List: map[string]any{}, Close: map[string]any{}, Delete: map[string]any{}},
 		},
+		Meta: map[string]any{"steering": map[string]any{"supported": true}},
 	}, nil
 }
 
@@ -191,13 +191,36 @@ func spawnErrorToRequestError(err error) error {
 	return err
 }
 
+// canRestart reports whether pig has written a session file, so a new process can resume it.
+func (a *Agent) canRestart(sessionID string) bool {
+	stored := a.findStoredSession(sessionID)
+	if stored == nil || stored.sessionFile == "" {
+		return false
+	}
+	st, err := os.Stat(stored.sessionFile)
+	return err == nil && !st.IsDir()
+}
+
+// closeIfCurrent closes a session this request set up, unless another request replaced it.
+func (a *Agent) closeIfCurrent(sess ActiveSession) {
+	if a.sessions.MaybeGet(sess.ID()) == sess {
+		a.sessions.Close(sess.ID())
+	} else {
+		sess.Dispose()
+	}
+}
+
 // restoreSession returns the live session, or starts a child around the stored session file.
-func (a *Agent) restoreSession(sessionID string, cwd string, mcp []any) (ActiveSession, error) {
+func (a *Agent) restoreSession(sessionID string, cwd string, mcp []any, announce bool) (ActiveSession, error) {
 	// One restore at a time: a second request for the same session waits, then finds it live.
 	a.restoreMu.Lock()
 	defer a.restoreMu.Unlock()
-	if s := a.sessions.MaybeGet(sessionID); s != nil {
-		return s, nil
+	if existing := a.sessions.MaybeGet(sessionID); existing != nil {
+		if !(existing.IsClosed() && a.canRestart(sessionID)) {
+			return existing, nil
+		}
+		// pig exited (e.g. it crashed); a fresh process picks the session up from its file.
+		a.sessions.Close(sessionID)
 	}
 	stored := a.findStoredSession(sessionID)
 	if stored == nil {
@@ -213,9 +236,15 @@ func (a *Agent) restoreSession(sessionID string, cwd string, mcp []any) (ActiveS
 	if mcp == nil {
 		mcp = []any{}
 	}
-	sess := a.sessions.GetOrCreate(sessionID, SessionCreateParams{Cwd: cwd, McpServers: mcp, Conn: a.conn, Proc: proc, FileCommands: LoadSlashCommands(cwd)})
+	sess := a.sessions.GetOrCreate(sessionID, SessionCreateParams{Cwd: cwd, McpServers: mcp, Conn: a.conn, Proc: proc})
+	if announce {
+		sess.Announce(nil)
+	}
 	a.setLastCwd(cwd)
 	a.store.Upsert(StoredSession{SessionID: sessionID, Cwd: cwd, SessionFile: stored.sessionFile})
+	if title := ReadPiSessionTitle(stored.sessionFile); title != nil {
+		sess.PublishTitle(title, nil)
+	}
 	return sess, nil
 }
 
@@ -254,6 +283,20 @@ func getThinkingState(proc Proc, state map[string]any) (ModeState, error) {
 	return ModeState{CurrentModeID: current, AvailableModes: modes}, nil
 }
 
+// advertisedModel derives a display name that is distinct from the model id (JetBrains IDEs drop
+// the whole selector when a name is blank or equals its id).
+func advertisedModel(provider, id string, rawName any) AdvertisedModel {
+	name := jsTrim(jsStr(rawName, ""))
+	if name == "" {
+		name = id
+	}
+	display := provider + "/" + name
+	if name == id {
+		display = id + " (" + provider + ")"
+	}
+	return AdvertisedModel{ModelID: provider + "/" + id, Name: display}
+}
+
 func getModelState(proc Proc, state, data map[string]any, haveState, haveModels bool) *ModelState {
 	if !haveModels {
 		if d, err := proc.GetAvailableModels(); err == nil {
@@ -271,8 +314,7 @@ func getModelState(proc Proc, state, data map[string]any, haveState, haveModels 
 		if provider == "" || id == "" {
 			continue
 		}
-		name := jsStr(m["name"], id)
-		available = append(available, AdvertisedModel{ModelID: provider + "/" + id, Name: provider + "/" + name})
+		available = append(available, advertisedModel(provider, id, m["name"]))
 	}
 	if !haveState {
 		if s, err := proc.GetState(); err == nil {
@@ -287,6 +329,16 @@ func getModelState(proc Proc, state, data map[string]any, haveState, haveModels 
 		id := jsTrim(jsStr(model["id"], ""))
 		if provider != "" && id != "" {
 			current = provider + "/" + id
+			found := false
+			for _, m := range available {
+				if m.ModelID == current {
+					found = true
+					break
+				}
+			}
+			if !found {
+				available = append(available, advertisedModel(provider, id, model["name"]))
+			}
 		}
 	}
 	if len(available) == 0 && current == "" {
@@ -352,49 +404,79 @@ func (a *Agent) emitConfigOptionsUpdate(sessionID string, proc Proc) ([]ConfigOp
 	return cfg.ConfigOptions, nil
 }
 
-func setSessionModel(proc Proc, requested string) error {
-	provider, modelID := "", ""
-	if strings.Contains(requested, "/") {
-		parts := strings.Split(requested, "/")
-		provider, modelID = parts[0], strings.Join(parts[1:], "/")
-	} else {
-		modelID = requested
-	}
-	if provider == "" {
-		data, err := proc.GetAvailableModels()
-		if err != nil {
-			return err
-		}
-		models, _ := data["models"].([]any)
-		for _, item := range models {
+func setSessionModel(proc Proc, requestedModelID string) error {
+	requested := jsTrim(requestedModelID)
+	key := func(v any) string { return jsTrim(jsStr(v, "")) }
+	match := func(items []any) map[string]any {
+		// Match whole advertised values, since provider and model ids may both contain slashes.
+		for _, item := range items {
 			m := asObject(item)
-			if jsString(m["id"]) == modelID {
-				provider, modelID = jsString(m["provider"]), jsString(m["id"])
-				break
+			if m != nil && key(m["provider"])+"/"+key(m["id"]) == requested {
+				return m
+			}
+		}
+		if !strings.Contains(requested, "/") {
+			for _, item := range items {
+				m := asObject(item)
+				if m != nil && key(m["id"]) == requested {
+					return m
+				}
+			}
+		}
+		return nil
+	}
+	var catalogErr error
+	var found map[string]any
+	data, err := proc.GetAvailableModels()
+	if err != nil {
+		catalogErr = err
+	} else if raw, _ := data["models"].([]any); raw != nil {
+		found = match(raw)
+	}
+	if found == nil {
+		// getModelState also advertises the current model when the catalog lacks it.
+		if state, serr := proc.GetState(); serr == nil {
+			if model := asObject(state["model"]); model != nil {
+				found = match([]any{model})
 			}
 		}
 	}
-	if provider == "" || modelID == "" {
-		return ErrInvalidParams(nil, "Unknown modelId: "+requested)
+	if found != nil {
+		return proc.SetModel(jsString(found["provider"]), jsString(found["id"]))
 	}
-	return proc.SetModel(provider, modelID)
+	if catalogErr != nil && !strings.Contains(requested, "/") {
+		return catalogErr
+	}
+	// Not advertised by pig: split at the first slash and let pig accept or reject it.
+	sep := strings.Index(requested, "/")
+	if sep < 1 || sep == len(requested)-1 {
+		return ErrInvalidParams(nil, "Unknown modelId: "+requestedModelID)
+	}
+	return proc.SetModel(requested[:sep], requested[sep+1:])
 }
 
 // ---- session lifecycle ----
 
-func (a *Agent) commandsTask(sess ActiveSession, enableSkills bool, fileCommands []FileSlashCommand) func() {
+// piCommandsTimeoutMs bounds the wait for the command list: session/new waits for it, so a
+// stalled reply must not hang the session.
+const piCommandsTimeoutMs = 5000
+
+// listPiCommands lists pig's extension commands, prompt templates and skills; nil if pig can't.
+func listPiCommands(proc Proc) []PiCommand {
+	data, err := proc.GetCommands(piCommandsTimeoutMs)
+	if err != nil {
+		return nil
+	}
+	return ParsePiCommands(data)
+}
+
+func (a *Agent) commandsTask(sess ActiveSession, piCommands []PiCommand, enableSkills bool) func() {
 	return func() {
 		// Publish real context usage now that the client knows the session id (clients ignore
 		// notifications for unknown sessions), so the window size is right before the first prompt.
 		sess.PublishContextUsage()
-		var commands []AvailableCommand
-		if data, err := sess.Proc().GetCommands(); err == nil {
-			commands = ToAvailableCommandsFromPiGetCommands(data, PiCommandsOptions{EnableSkillCommands: enableSkills})
-		} else {
-			// Fall back to the prompt template files.
-			commands = ToAvailableCommands(fileCommands)
-		}
-		_ = a.conn.SessionUpdate(sess.ID(), Update{"sessionUpdate": "available_commands_update", "availableCommands": MergeCommands(commands, BuiltinAvailableCommands())})
+		commands := MergeCommands(BuiltinAvailableCommands(), ToAvailableCommandsFromPiCommands(piCommands, enableSkills))
+		_ = a.conn.SessionUpdate(sess.ID(), Update{"sessionUpdate": "available_commands_update", "availableCommands": commands})
 	}
 }
 
@@ -421,23 +503,24 @@ func (a *Agent) NewSession(req NewSessionRequest) (NewSessionResponse, error) {
 		return NewSessionResponse{}, ErrInvalidParams(nil, "cwd must be an absolute path: "+req.Cwd)
 	}
 	a.setLastCwd(req.Cwd)
-	fileCommands := LoadSlashCommands(req.Cwd)
 	enableSkills := GetEnableSkillCommands(req.Cwd)
 
 	// pig has no MCP client inside this adapter: servers are accepted and stored, not started.
-	sess, err := a.sessions.Create(SessionCreateParams{Cwd: req.Cwd, McpServers: req.McpServers, Conn: a.conn, FileCommands: fileCommands, PiCommand: a.pigCommand()})
+	sess, err := a.sessions.Create(SessionCreateParams{Cwd: req.Cwd, McpServers: req.McpServers, Conn: a.conn, PiCommand: a.pigCommand()})
 	if err != nil {
 		return NewSessionResponse{}, err
 	}
 	proc := sess.Proc()
 
-	// State and models once, in parallel, to cut startup latency.
+	// State, models and commands once, in parallel, to cut startup latency.
 	var state, models map[string]any
 	var stateErr, modelsErr error
+	var piCommands []PiCommand
 	var wg sync.WaitGroup
-	wg.Add(2)
+	wg.Add(3)
 	go func() { defer wg.Done(); state, stateErr = proc.GetState() }()
 	go func() { defer wg.Done(); models, modelsErr = proc.GetAvailableModels() }()
+	go func() { defer wg.Done(); piCommands = listPiCommands(proc) }()
 	wg.Wait()
 	if stateErr != nil {
 		state = nil
@@ -474,21 +557,34 @@ func (a *Agent) NewSession(req NewSessionRequest) (NewSessionResponse, error) {
 	}
 
 	// quietStartup suppresses the startup block but not the update notice: it is high-signal and actionable.
-	updateNotice := a.updateNotice()
+	quietStartup := GetQuietStartup(req.Cwd)
+	checkForUpdates := !updateLookupOff(a.piArgs) && UpdateCheckEnabled()
+	if a.updateNotice != nil {
+		checkForUpdates = true // a test seam overrides the environment
+	}
+	// Each probe blocks session/new, so skip `pig version` when nothing will show it.
+	piVersion := ""
+	if !quietStartup || checkForUpdates {
+		piVersion = pigVersionHeader(a.pigCommand())
+	}
+	updateNotice := ""
+	if checkForUpdates {
+		if a.updateNotice != nil {
+			updateNotice = a.updateNotice()
+		} else if piVersion != "" {
+			updateNotice = buildUpdateNoticeFor(piVersion)
+		}
+	}
 	prelude := ""
 	switch {
-	case !GetQuietStartup(req.Cwd):
-		prelude = BuildStartupInfo(req.Cwd, a.pigCommand(), updateNotice)
+	case !quietStartup:
+		prelude = BuildStartupInfo(req.Cwd, piCommands, piVersion, updateNotice)
 	case updateNotice != "":
 		prelude = updateNotice + "\n"
 	}
 	if prelude != "" {
 		sess.SetStartupInfo(prelude)
 	}
-
-	// Within one ACP connection (one editor window) only one live pig child is kept, so a client
-	// that starts new sessions without closing old ones does not leak processes.
-	a.sessions.CloseAllExcept(sess.ID())
 
 	var startup any
 	if prelude != "" {
@@ -498,10 +594,8 @@ func (a *Agent) NewSession(req NewSessionRequest) (NewSessionResponse, error) {
 		Meta: map[string]any{"piAcp": map[string]any{"startupInfo": startup}}}
 
 	// Sent after the response: some clients ignore notifications for a session id they have not seen.
-	if prelude != "" {
-		a.defer_(sess.SendStartupInfoIfPending)
-	}
-	a.defer_(a.commandsTask(sess, enableSkills, fileCommands))
+	a.defer_(func() { sess.Announce(nil) })
+	a.defer_(a.commandsTask(sess, piCommands, enableSkills))
 	return resp, nil
 }
 
@@ -586,7 +680,7 @@ func (a *Agent) LoadSession(req LoadSessionRequest) (LoadSessionResponse, error)
 		return LoadSessionResponse{}, ErrInvalidParams(nil, "Unknown sessionId: "+req.SessionID)
 	}
 	enableSkills := GetEnableSkillCommands(req.Cwd)
-	sess, err := a.restoreSession(req.SessionID, req.Cwd, req.McpServers)
+	sess, err := a.restoreSession(req.SessionID, req.Cwd, req.McpServers, false)
 	if err != nil {
 		return LoadSessionResponse{}, err
 	}
@@ -594,87 +688,135 @@ func (a *Agent) LoadSession(req LoadSessionRequest) (LoadSessionResponse, error)
 	cfg, err := getSessionConfiguration(proc, nil, nil, false)
 	if err != nil {
 		// The restored child is closed; the stored history and map entry stay as they were.
-		a.sessions.Close(sess.ID())
+		a.closeIfCurrent(sess)
 		return LoadSessionResponse{}, err
 	}
-	fileCommands := LoadSlashCommands(req.Cwd)
-	a.sessions.CloseAllExcept(sess.ID())
 	a.store.Upsert(StoredSession{SessionID: req.SessionID, Cwd: req.Cwd, SessionFile: stored.sessionFile})
 
 	data, err := proc.GetMessages()
 	if err != nil {
+		a.closeIfCurrent(sess)
 		return LoadSessionResponse{}, err
 	}
 	messages, _ := data["messages"].([]any)
-	for _, item := range messages {
-		if err := a.replayMessage(sess.ID(), req.Cwd, asObject(item), item); err != nil {
-			return LoadSessionResponse{}, err
-		}
+	if err := a.replayHistory(sess.ID(), req.Cwd, messages); err != nil {
+		a.closeIfCurrent(sess)
+		return LoadSessionResponse{}, err
 	}
+	sess.Announce(messages)
 
-	a.defer_(a.commandsTask(sess, enableSkills, fileCommands))
+	a.defer_(a.commandsTask(sess, listPiCommands(proc), enableSkills))
 	return LoadSessionResponse{ConfigOptions: cfg.ConfigOptions, Modes: cfg.Modes,
 		Meta: map[string]any{"piAcp": map[string]any{"startupInfo": nil}}}, nil
 }
 
 func (a *Agent) replayMessage(sessionID, cwd string, m map[string]any, raw any) error {
-	switch jsStr(m["role"], "") {
-	case "user":
-		if text := NormalizePiMessageText(m["content"]); text != "" {
-			return a.send(sessionID, textChunk("user_message_chunk", text))
+	role := jsStr(m["role"], "")
+	if role == "user" || role == "custom" {
+		if role == "user" {
+			if text := NormalizePiMessageText(m["content"]); text != "" {
+				if err := a.send(sessionID, textChunk("user_message_chunk", text)); err != nil {
+					return err
+				}
+			}
 		}
-	case "assistant":
+		if custom := DisplayedCustomMessageText(m); custom != "" {
+			return a.send(sessionID, textChunk("agent_message_chunk", custom))
+		}
+		return nil
+	}
+	if role == "assistant" {
 		if text := NormalizePiAssistantText(m["content"]); text != "" {
 			return a.send(sessionID, textChunk("agent_message_chunk", text))
 		}
-	case "toolResult":
-		toolName := jsStr(m["toolName"], "tool")
-		id := newUUID()
-		if v, ok := m["toolCallId"]; ok && v != nil {
-			id = jsString(v)
-		}
-		isError := truthy(m["isError"])
-		status := "completed"
-		if isError {
-			status = "failed"
-		}
-		if IsBashTool(toolName) {
-			text := BashResultText(m)
-			title := toolName
-			if c, ok := BashCommand(m); ok {
-				title = c
-			}
-			if err := a.send(sessionID, Update{"sessionUpdate": "tool_call", "toolCallId": id, "title": title, "kind": "execute",
-				"status": "completed", "content": BashTerminalContent(id), "_meta": BashTerminalInfoMeta(id, cwd)}); err != nil {
-				return err
-			}
-			meta := map[string]any{}
-			if text != "" {
-				for k, v := range BashTerminalOutputMeta(id, text) {
-					meta[k] = v
-				}
-			}
-			for k, v := range BashTerminalExitMeta(id, BashExitCode(m, isError)) {
-				meta[k] = v
-			}
-			return a.send(sessionID, Update{"sessionUpdate": "tool_call_update", "toolCallId": id, "status": status, "_meta": meta})
-		}
-		// A synthetic tool call renders historic tool use.
-		if err := a.send(sessionID, Update{"sessionUpdate": "tool_call", "toolCallId": id, "title": toolName, "kind": toToolKind(toolName),
-			"status": "completed", "rawInput": nil, "rawOutput": raw}); err != nil {
-			return err
-		}
-		var content any
-		if text := ToolResultToText(m); text != "" {
-			content = textContent(text)
-		}
-		return a.send(sessionID, Update{"sessionUpdate": "tool_call_update", "toolCallId": id, "status": status, "content": content, "rawOutput": raw})
 	}
 	return nil
 }
 
+// replayHistory replays messages, supplying replayed toolResult calls with the arguments stored
+// on the assistant message's toolCall block with the same id.
+func (a *Agent) replayHistory(sessionID, cwd string, messages []any) error {
+	toolInputs := map[string]any{}
+	for _, item := range messages {
+		m := asObject(item)
+		if m == nil {
+			continue
+		}
+		if jsStr(m["role"], "") == "assistant" {
+			if blocks, ok := m["content"].([]any); ok {
+				for _, b := range blocks {
+					block := asObject(b)
+					if block != nil && block["type"] == "toolCall" {
+						if id, ok := block["id"].(string); ok {
+							toolInputs[id] = block["arguments"]
+						}
+					}
+				}
+			}
+		}
+		if err := a.replayMessageWithInputs(sessionID, cwd, m, item, toolInputs); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (a *Agent) replayMessageWithInputs(sessionID, cwd string, m map[string]any, raw any, toolInputs map[string]any) error {
+	if jsStr(m["role"], "") != "toolResult" {
+		return a.replayMessage(sessionID, cwd, m, raw)
+	}
+	toolName := jsStr(m["toolName"], "tool")
+	id := newUUID()
+	if v, ok := m["toolCallId"]; ok && v != nil {
+		id = jsString(v)
+	}
+	toolInput := toolInputs[id]
+	isError := truthy(m["isError"])
+	status := "completed"
+	if isError {
+		status = "failed"
+	}
+	if IsBashTool(toolName) {
+		text := BashResultText(m)
+		title := toolName
+		if c, ok := BashCommand(toolInput); ok {
+			title = c
+		} else if c, ok := BashCommand(m); ok {
+			title = c
+		}
+		if err := a.send(sessionID, Update{"sessionUpdate": "tool_call", "toolCallId": id, "title": title, "kind": "execute",
+			"status": status, "rawInput": toolInput, "content": BashTerminalContent(id), "_meta": BashTerminalInfoMeta(id, cwd)}); err != nil {
+			return err
+		}
+		meta := map[string]any{}
+		if text != "" {
+			for k, v := range BashTerminalOutputMeta(id, text) {
+				meta[k] = v
+			}
+		}
+		for k, v := range BashTerminalExitMeta(id, BashExitCode(m, isError)) {
+			meta[k] = v
+		}
+		return a.send(sessionID, Update{"sessionUpdate": "tool_call_update", "toolCallId": id, "status": status, "_meta": meta})
+	}
+	locations := toToolCallLocations(toolName, toolInput, cwd, 0)
+	if err := a.send(sessionID, Update{"sessionUpdate": "tool_call", "toolCallId": id, "title": toolName, "kind": toToolKind(toolName),
+		"status": status, "locations": locations, "rawInput": toolInput, "rawOutput": raw}); err != nil {
+		return err
+	}
+	var content any
+	if text := ToolResultToText(m); text != "" {
+		content = textContent(text)
+	}
+	return a.send(sessionID, Update{"sessionUpdate": "tool_call_update", "toolCallId": id, "status": status, "content": content, "rawOutput": raw})
+}
+
 // DeleteSession removes a session file; unknown ids succeed (session/delete is idempotent).
+// A running session is stopped first so its turn ends and only its own process exits.
 func (a *Agent) DeleteSession(req DeleteSessionRequest) (map[string]any, error) {
+	a.restoreMu.Lock()
+	a.sessions.Close(req.SessionID)
+	a.restoreMu.Unlock()
 	stored := a.store.Get(req.SessionID)
 	ps := FindPiSession(req.SessionID)
 	if stored == nil && ps == nil {
@@ -693,9 +835,23 @@ func (a *Agent) DeleteSession(req DeleteSessionRequest) (map[string]any, error) 
 	return map[string]any{}, nil
 }
 
+// CloseSession closes a live session's child and ends its pending turns as cancelled.
+func (a *Agent) CloseSession(req CloseSessionRequest) (map[string]any, error) {
+	a.sessions.Close(req.SessionID)
+	return map[string]any{}, nil
+}
+
+// ExtMethod serves ACP extension methods (the `_session/steering` extension).
+func (a *Agent) ExtMethod(method string, params map[string]any) (map[string]any, error) {
+	if method == "_session/steering" {
+		return a.steering(params)
+	}
+	return nil, ErrMethodNotFound(method)
+}
+
 // UnstableSetSessionModel selects a model (session/set_model).
 func (a *Agent) UnstableSetSessionModel(req SetSessionModelRequest) error {
-	sess, err := a.restoreSession(req.SessionID, "", nil)
+	sess, err := a.restoreSession(req.SessionID, "", nil, true)
 	if err != nil {
 		return err
 	}
@@ -711,7 +867,7 @@ func (a *Agent) UnstableSetSessionModel(req SetSessionModelRequest) error {
 
 // SetSessionMode maps a mode id to a thinking level.
 func (a *Agent) SetSessionMode(req SetSessionModeRequest) (map[string]any, error) {
-	sess, err := a.restoreSession(req.SessionID, "", nil)
+	sess, err := a.restoreSession(req.SessionID, "", nil, true)
 	if err != nil {
 		return nil, err
 	}
@@ -730,7 +886,7 @@ func (a *Agent) SetSessionMode(req SetSessionModeRequest) (map[string]any, error
 
 // SetSessionConfigOption changes the model or the thinking level.
 func (a *Agent) SetSessionConfigOption(req SetSessionConfigOptionRequest) (SetSessionConfigOptionResponse, error) {
-	sess, err := a.restoreSession(req.SessionID, "", nil)
+	sess, err := a.restoreSession(req.SessionID, "", nil, true)
 	if err != nil {
 		return SetSessionConfigOptionResponse{}, err
 	}

@@ -125,34 +125,20 @@ func TestUpstream_search_routing(t *testing.T) {
 		_, dir := isolate(t)
 		writeConfig(t, dir, `{"searchRouting":{"providers":["serpdive"],"fallbackOn":["network"]}}`)
 		t.Setenv("SERPDIVE_API_KEY", "serpdive-test-key")
-		fn := useNet(t, func(c netCall) netReply {
-			if c.URL == "https://api.serpdive.com/v1/search" {
-				return reply(200, `{"results":[{"url":"https://serpdive.example/source","title":"SERPdive source","content":"SERPdive content"}]}`)
-			}
-			return netReply{Err: errors.New("Unexpected fetch " + c.URL)}
-		})
-		r, err := Search(bg(), "serpdive route", FullSearchOptions{Provider: Auto})
-		noErr(t, err)
-		if r.Provider != "serpdive" || !strings.Contains(r.Answer, "SERPdive content") || !eqStrings(fn.urls(), []string{"https://api.serpdive.com/v1/search"}) {
-			t.Fatalf("%s %q %v", r.Provider, r.Answer, fn.urls())
-		}
+		fn := useNet(t, func(c netCall) netReply { return netReply{Err: errors.New("Unexpected fetch " + c.URL)} })
+		_, err := Search(bg(), "serpdive route", FullSearchOptions{Provider: Auto})
+		wantErr(t, err, `serpdive was removed as a built-in provider.*customSearchProviders`)
+		wantCalls(t, fn)
 	})
 
 	tw(t, f, "configured SERPdive provider remains strict instead of falling back to auto", func(t *testing.T) {
 		_, dir := isolate(t)
 		writeConfig(t, dir, `{"provider":"serpdive"}`)
 		t.Setenv("SERPDIVE_API_KEY", "serpdive-test-key")
-		fn := useNet(t, func(c netCall) netReply {
-			if c.URL == "https://api.serpdive.com/v1/search" {
-				return reply(200, `{"results":[{"url":"https://serpdive.example/source","title":"SERPdive source","content":"configured content"}]}`)
-			}
-			return netReply{Err: errors.New("Auto fallback must not run: " + c.URL)}
-		})
-		r, err := Search(bg(), "configured serpdive", FullSearchOptions{Provider: Auto})
-		noErr(t, err)
-		if r.Provider != "serpdive" || !strings.Contains(r.Answer, "configured content") || !eqStrings(fn.urls(), []string{"https://api.serpdive.com/v1/search"}) {
-			t.Fatalf("%s %q %v", r.Provider, r.Answer, fn.urls())
-		}
+		fn := useNet(t, func(c netCall) netReply { return netReply{Err: errors.New("Auto fallback must not run: " + c.URL)} })
+		_, err := Search(bg(), "configured serpdive", FullSearchOptions{Provider: Auto})
+		wantErr(t, err, `provider in .*serpdive was removed as a built-in provider.*customSearchProviders`)
+		wantCalls(t, fn)
 	})
 
 	tw(t, f, "invalid searchRouting configuration fails loudly", func(t *testing.T) {

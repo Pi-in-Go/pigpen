@@ -103,6 +103,11 @@ type rig struct {
 	extBus map[string][]string
 	goBus  map[string][]func(any)
 	emits  []string
+
+	sessionID   string
+	sessionFile string
+	thinking    string
+	entries     []obj
 }
 
 func startRig(t *testing.T) *rig {
@@ -151,8 +156,63 @@ func (r *rig) answer(method string, args map[string]any) (any, string) {
 				r.Host.roundTrip(obj{"method": "events.dispatch", "args": json.RawMessage(a)})
 			}
 		}()
+	case "appendEntry":
+		ct, _ := args["customType"].(string)
+		r.entries = append(r.entries, obj{"type": "custom", "customType": ct, "data": args["data"]})
+	case "sessionRead":
+		name, _ := args["method"].(string)
+		if name == "getBranch" || name == "getEntries" {
+			cp := make([]obj, len(r.entries))
+			copy(cp, r.entries)
+			return cp, ""
+		}
+	case "getSessionID":
+		return obj{"sessionId": r.sessionID}, ""
+	case "getSessionFile":
+		return obj{"sessionFile": r.sessionFile}, ""
+	case "getThinkingLevel":
+		return obj{"level": r.thinking}, ""
+	case "getSystemPrompt":
+		return obj{"systemPrompt": ""}, ""
 	}
 	return obj{}, ""
+}
+
+func (r *rig) setSession(id, file string) {
+	r.mu.Lock()
+	r.sessionID, r.sessionFile = id, file
+	r.mu.Unlock()
+}
+
+func (r *rig) setThinking(level string) {
+	r.mu.Lock()
+	r.thinking = level
+	r.mu.Unlock()
+}
+
+func (r *rig) entriesCopy() []obj {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]obj{}, r.entries...)
+}
+
+func (r *rig) setEntries(entries []obj) {
+	r.mu.Lock()
+	r.entries = append([]obj{}, entries...)
+	r.mu.Unlock()
+}
+
+// evict removes a record from the manager as the cleanup timer or a reload would.
+func (r *rig) evict(id string) {
+	r.app.mgr.mu.Lock()
+	delete(r.app.mgr.records, id)
+	for i, oid := range r.app.mgr.order {
+		if oid == id {
+			r.app.mgr.order = append(r.app.mgr.order[:i], r.app.mgr.order[i+1:]...)
+			break
+		}
+	}
+	r.app.mgr.mu.Unlock()
 }
 
 func (r *rig) onBus(channel string, fn func(any)) {

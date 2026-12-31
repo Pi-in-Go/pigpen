@@ -20,14 +20,14 @@ func WithProxy(ctx context.Context, proxy string) context.Context {
 }
 
 // ScopeProxy is `runWithProxy(proxy, fn)`: a call parameter (nil when omitted) wins; else
-// `proxy` in web-search.json applies; else there is no scoped decision. Invalid values fail
-// closed with the original's messages instead of falling back to direct access.
+// `proxy` in web-search.json applies; else there is no scoped decision. lockProxy rejects a
+// different per-call proxy. Invalid values fail closed with the original's messages.
 func ScopeProxy(ctx context.Context, param *string) (context.Context, error) {
+	configured, locked, err := loadProxyConfig()
+	if err != nil {
+		return ctx, err
+	}
 	if param == nil {
-		configured, err := loadConfiguredProxy()
-		if err != nil {
-			return ctx, err
-		}
 		if configured == "" {
 			return ctx, nil
 		}
@@ -36,6 +36,9 @@ func ScopeProxy(ctx context.Context, param *string) (context.Context, error) {
 	normalized, _, err := NormalizeProxyURL(*param, "proxy")
 	if err != nil {
 		return ctx, err
+	}
+	if locked && normalized != configured {
+		return ctx, fmt.Errorf("proxy argument rejected: lockProxy is set in %s; omit proxy to use the configured proxy", ConfigPath())
 	}
 	return WithProxy(ctx, normalized), nil
 }
@@ -53,17 +56,40 @@ func hasScopedProxyDecision(ctx context.Context) bool {
 }
 
 func loadConfiguredProxy() (string, error) {
+	proxy, _, err := loadProxyConfig()
+	return proxy, err
+}
+
+func loadProxyConfig() (string, bool, error) {
+	path := ConfigPath()
 	root, err := ReadConfigRoot()
 	if err != nil {
-		path := ConfigPath()
-		return "", fmt.Errorf("Failed to load proxy config from %s: %s", path, strings.TrimPrefix(err.Error(), "Failed to parse "+path+": "))
+		return "", false, fmt.Errorf("Failed to load proxy config from %s: %s", path, strings.TrimPrefix(err.Error(), "Failed to parse "+path+": "))
 	}
-	value, present := root["proxy"]
-	if !present {
-		return "", nil
+	locked := false
+	if root != nil {
+		if raw, present := root["lockProxy"]; present && raw != nil {
+			b, ok := raw.(bool)
+			if !ok {
+				return "", false, fmt.Errorf("lockProxy in %s must be true or false", path)
+			}
+			locked = b
+		}
 	}
-	normalized, _, err := NormalizeProxyURL(value, "proxy in "+ConfigPath())
-	return normalized, err
+	proxy := ""
+	if root != nil {
+		if value, present := root["proxy"]; present {
+			normalized, _, err := NormalizeProxyURL(value, "proxy in "+path)
+			if err != nil {
+				return "", false, err
+			}
+			proxy = normalized
+		}
+	}
+	if locked && proxy == "" {
+		return "", false, fmt.Errorf("lockProxy is set in %s but no proxy is configured there; set proxy or remove lockProxy", path)
+	}
+	return proxy, locked, nil
 }
 
 // NormalizeProxyURL validates a proxy URL: http(s) or socks, with a host. It returns the

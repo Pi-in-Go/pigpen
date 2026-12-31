@@ -1,20 +1,22 @@
-# Port record: websearch (pi-web-access 0.33.0, first slice)
+# Port record: websearch (pi-web-access 0.49.0 sync)
 
-Original: **pi-web-access 0.33.0** by Nico Bailon (MIT), commit `9a734ed195da2f4cccc2fb5e7128f6774a380f47`, kept
-unmodified in [`oracle/`](oracle). Built against **PiG 0.3.0** (Pi 0.87.1 API), on the public Go SDK only.
-Credits: [`../CREDITS.md`](../CREDITS.md).
+Original: **pi-web-access** by Nico Bailon (MIT). The initial port was written against **0.33.0**
+(commit `9a734ed195da2f4cccc2fb5e7128f6774a380f47`), which is kept unmodified in [`oracle/`](oracle);
+the port is now synced to **0.49.0** (commit `33ee3567650038168ddca0ecaa42e8177eaec29a`), built against
+**PiG 0.9.6** (SDK v0.9.6). Credits: [`../CREDITS.md`](../CREDITS.md).
 
-## Status: the first slice, not the whole port
+## Status: search, fetch and source retention synced to 0.49.0
 
-Search, fetch and source retention are ported and twinned. Everything else is a **named skipped test**:
-`pigeq twins check --ledger port/upstream-tests.json --go extensions/websearch` accounts for all
-875 upstream test titles (305 exact twins, 570 named skips, each with a reason). Do not call this port complete.
+Search, fetch, source retention and the 0.49.0 search/fetch API additions are ported and twinned.
+Features outside this slice remain refused with one message or are named skipped tests (see below).
+`pigeq twins check --ledger port/upstream-tests.json --go extensions/websearch` accounts for the
+original 0.33.0 titles; new 0.49.0 cases are covered by `sync049_test.go`.
 
 | Slice 1 (done) | Deferred (named skips) |
 |---|---|
 | Tools `web_search` (workflow `none`), `fetch_content` (readable/raw, images), `get_search_content`, `source_check`, `web_enable` and the `/search` command; dynamic activation with transcript-based selection; tool renaming and registration gates; schemas hash-identical to the original | Curator UI and every command but `/search`; `summary-review` / `auto-summary` workflows; fetch `answer` mode and query rewrite (need a model-completion call); activity widget and shortcut; TUI render hooks |
-| Providers Exa (keyed and keyless MCP), Brave, Tavily (key pool), Perplexity, DuckDuckGo, SERPdive, Kagi (search); routing (`auto`, `all`, arrays, `searchRouting`, `allowedProviders`), error classification, credential sources | The other 26 providers (OpenAI/Codex hosted search, Gemini, xAI, Jina Search, Firecrawl, ...): in the provider table; selecting or reaching one is refused (see "Refusals") |
-| SSRF guard, redirect limits, domain policy, proxy scoping, private 0600 fetch cache with TTL, retained sources restored from the session, inline data-URI sanitiser, config loading | PDF text extraction (config is read), YouTube/video/frames, GitHub clone, RSC/Defuddle fallbacks, hosted fetch providers other than Jina, authenticated fetch, Gemini Web and browser cookies |
+| Providers Exa (keyed and keyless MCP), Brave, Tavily (key pool), Perplexity, DuckDuckGo, Kagi (search), custom `customSearchProviders` and `customFetchProviders`; routing (`auto`, `all`, arrays, `searchRouting` with `empty`/`domain-miss`/`timeoutMs`, `allowedProviders`), error classification, credential sources, Exa `exaSearchType`/`objective`/`category`, per-call `model`, comma-separated providers | The unported 0.49.0 built-ins (OpenAI/Codex hosted search, Gemini, xAI, Jina Search, Firecrawl, ...): in the provider table; selecting or reaching one is refused (see "Refusals"). The 14 providers removed in 0.49.0 and the `search1api`/`specstream` fetch providers fail with a custom-provider recipe error |
+| SSRF guard, redirect limits, domain policy, proxy scoping and `lockProxy`, private 0600 fetch cache with TTL, retained sources restored from the session, inline data-URI sanitiser, config loading, `fetchContent.userAgent`/`redirects`, `allowHttpBaseUrls`, raw UTF-8 downloads, multi-entry `get_search_content`, `toolActivation` `auto`/`none`, retrieval-only mode | PDF text extraction (config is read), YouTube/video/frames, GitHub clone, RSC/Defuddle fallbacks, hosted fetch providers other than Jina and custom readers, authenticated fetch, Gemini Web and browser cookies |
 
 ## Refusals (until the slices above are ported)
 
@@ -24,7 +26,8 @@ Every unported option, mode or URL kind is refused with one message and returns 
 
 | Feature | When | Where |
 |---|---|---|
-| `<Label> search provider` | a provider this port lacks is selected, listed, configured, reached in `auto`, in `searchRouting`, or configured (credential set) for `"all"`; never a fallback, and a list or `"all"` is refused before any provider is contacted | `search.go` |
+| `<Label> search provider` | an unported built-in provider is selected, listed, configured, reached in `auto`, in `searchRouting`, or configured (credential set) for `"all"`; never a fallback, and a list or `"all"` is refused before any provider is contacted | `search.go` |
+| removed search/fetch provider error | a removed 0.49.0 provider is named in a tool call, config `provider`/`searchProvider`, `searchRouting`, `allowedProviders` or `fetchRouting.providers` and is not defined as a custom provider | `custom_providers.go` |
 | `web_search workflow "summary-review" / "auto-summary"` | parameter or `workflow` in config | `tool_search.go` |
 | `fetch_content mode answer` | `mode: "answer"` | `tool_fetch.go` |
 | `authenticated fetch` | any `auth` value | `tool_fetch.go` |
@@ -40,8 +43,10 @@ uses its credential names (OAuth, ADC and browser-cookie availability of OpenAI,
 ## Mapping (original file -> Go)
 
 `storage.ts` storage.go - `utils.ts`/`ssrf-protection.ts`/`credential-source.ts` config.go, credential.go, ssrf.go, proxy.go,
-transport.go - `gemini-search.ts` (routing) search.go, searchcommon.go - `brave/tavily/perplexity/exa/duckduckgo/serpdive/kagi.ts`
-same names - `extract.ts` extract.go, htmlmd.go, imageproc.go, declared_links.go, featureconfig.go - `find`/`source-check`/`fetch-params`
+transport.go - `gemini-search.ts` (routing) search.go, searchcommon.go - `brave/tavily/perplexity/exa/duckduckgo/kagi.ts`
+same names - `custom-provider-request.ts`/`custom-search.ts`/`custom-fetch.ts` custom_providers.go -
+`retrieval-only.ts` retrieval_only.go - `brave-rate-limit.ts`/`duckduckgo-rate-limit.ts` ratelimit.go -
+`extract.ts` extract.go, htmlmd.go, imageproc.go, declared_links.go, featureconfig.go - `find`/`source-check`/`fetch-params`
 find.go, sourcecheck.go, fetchparams.go - `data-uri-sanitize.ts` datauri.go - `index.ts` tools.go, tool_*.go, toolconfig.go,
 schema.go, render.go, command.go, extension.go - `tool-activation.ts` tool_enable.go.
 
@@ -51,6 +56,15 @@ schema.go, render.go, command.go, extension.go - `tool-activation.ts` tool_enabl
   not byte-identical (named gap in the fetch twins). RSC and Defuddle fallbacks return nothing.
 - **Provider timeouts** are classified as network errors, so `searchRouting` can fall through; the original treats
   them as aborts. Caller cancellation is still an abort and never falls through.
+- **`toolActivation: "auto"`** maps to dynamic activation in this port (the Pi model-compatibility check is not
+  exposed to the Go runtime); `"none"` registers no loader and `"eager"` keeps every tool active.
+- **Custom providers** follow the original's request/field validation and JSON path rules, including numeric array
+  indices; their request query order follows the decoded JSON map rather than insertion order. Removed search
+  provider errors name `customSearchProviders` (and fetch errors name `customFetchProviders`) alongside the recipe URL.
+- **Exa keyless MCP** sends `category` and `exaSearchType` to the advanced tool and degrades them into the basic
+  query; `objective`, metadata formatting and `_meta` rate-limit detection are not applied keyless.
+- **DuckDuckGo pacing / Brave retry** follow the original defaults (10 s / 10-per-10-min / 30 min doubling cooldown;
+  Brave header buckets and one retry). Tests reset the shared limiters with `ResetCaches`.
 - **SSRF hardening beyond the original**: the address is checked again when the connection is made (a name that changes
   between validation and connect cannot reach an internal address); IPv6 multicast, NAT64 and 6to4-embedded IPv4 are blocked.
 - **Config directory** is PiG-first (`PIG_CODING_AGENT_DIR`, then `PI_CODING_AGENT_DIR`, XDG `pig`, `$PIG_HOME/agent`), with Pi's
@@ -65,7 +79,8 @@ schema.go, render.go, command.go, extension.go - `tool-activation.ts` tool_enabl
 - **Guidance names only what this port can do** (review fix): the fetch "Fallback options" checklist and the
   "No search provider available" error of the original also suggest Firecrawl, Crawl4AI, TinyFish, Search1API, Querit,
   Ollama, Parallel, Bright Data, OpenAI/Codex `/login`, the Gemini API and signing into Gemini Web in Chrome. None of
-  them works here, so they are left out; the upstream tests only match the headings and the Jina and search bullets.
+  them works here, so they are left out (custom reader failures are named); the upstream tests only match the headings
+  and the Jina and search bullets.
 - **Image pixel budget** (review fix): images larger than 2000 px are decoded for resizing only up to 64 megapixels
   (8192x8192). Go's decoders allocate the full pixel buffer from the declared size, so a few kilobytes of PNG could
   otherwise demand gigabytes and kill the extension process; larger images fail with "Image too large to process".
@@ -76,7 +91,8 @@ schema.go, render.go, command.go, extension.go - `tool-activation.ts` tool_enabl
 - Tool schemas are hash-identical to the original's (`tools-default.json` in `golden/`); on the wire the SDK carries them as JSON
   objects, so key order is the SDK's, not the original's.
 - The tool descriptions are kept identical to the original even where they mention unported capabilities (YouTube, GitHub,
-  PDF, video, Node fetch): the original's own compatibility test pins their hashes.
+  PDF, video, Node fetch): the original's own compatibility test pins their hashes. They now include the 0.49.0 options
+  (`objective`, `category`, `model`, `redirects`, `limit` wording) and the retrieval-only description suffix.
 
 ## Security posture
 

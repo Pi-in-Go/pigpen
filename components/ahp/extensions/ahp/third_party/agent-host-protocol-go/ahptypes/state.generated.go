@@ -1362,7 +1362,9 @@ type SideChatSelection struct {
 type PendingMessage struct {
 	// Unique identifier for this pending message
 	Id string `json:"id"`
-	// The message that will start the next turn
+	// Delivery kind, defaults to queued when absent
+	Kind PendingMessageKind `json:"kind,omitempty"`
+	// The queued or steering message
 	Message Message `json:"message"`
 }
 
@@ -1980,6 +1982,10 @@ type ReasoningResponsePart struct {
 	Id string `json:"id"`
 	// Accumulated reasoning text
 	Content string `json:"content"`
+	// Producer-recorded ISO 8601 start of this reasoning interval; absent when unknown.
+	StartedAt *string `json:"startedAt,omitempty"`
+	// Final elapsed reasoning time in non-negative integer milliseconds; absent while unfinished or unknown.
+	Duration *int64 `json:"duration,omitempty"`
 }
 
 // A system notification surfaced as part of the response stream.

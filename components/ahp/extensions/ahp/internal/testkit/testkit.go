@@ -189,9 +189,9 @@ func (c *Client) Initialize(clientID string, extra map[string]any) ahptypes.Init
 	return result
 }
 
-// SupportedVersions is SUPPORTED_PROTOCOL_VERSIONS of the pinned spec.
+// SupportedVersions is SUPPORTED_PROTOCOL_VERSIONS: the released compatibility baselines.
 func SupportedVersions() []string {
-	return []string{"0.9.0", "0.8.0", "0.7.0", "0.6.0", "0.5.2", "0.5.1"}
+	return []string{"1.0.0", "0.9.0"}
 }
 
 func (c *Client) decode(raw json.RawMessage, into any) {

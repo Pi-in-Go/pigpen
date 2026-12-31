@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/net/html"
 	"golang.org/x/text/encoding/htmlindex"
@@ -55,6 +56,10 @@ type ExtractOptions struct {
 	ToolNames  RegisteredToolNames
 	// Proxy routes the direct fetch through an HTTP(S) or SOCKS proxy.
 	Proxy string
+	// Redirects "same-origin" refuses cross-origin redirects.
+	Redirects string
+	// UserAgent overrides fetchContent.userAgent when set by the caller.
+	UserAgent string
 	// Lookup replaces the DNS resolver used for SSRF validation (test seam).
 	Lookup Lookup
 }
@@ -98,6 +103,10 @@ func abortedResult(u string) ExtractedContent {
 
 func failed(u, msg string) ExtractedContent { return ExtractedContent{URL: u, Error: errp(msg)} }
 
+func redirectPolicyRouteRefusal(path string) string {
+	return "Extraction path " + path + " is disabled by the fetch_content same-origin redirect policy because its redirect chain cannot be observed"
+}
+
 func mustBase(s string) *url.URL {
 	u, err := ParseURL(s, nil)
 	if err != nil {
@@ -110,6 +119,8 @@ func isConfigParseError(msg string) bool { return strings.HasPrefix(msg, "Failed
 
 func isRedirectPolicyError(m string) bool {
 	return strings.HasPrefix(m, "Authenticated fetch refused cross-origin redirect") ||
+		strings.HasPrefix(m, "Refused cross-origin redirect by fetch_content redirect policy") ||
+		strings.HasPrefix(m, "Extraction path ") ||
 		strings.HasPrefix(m, "Blocked internal ") ||
 		strings.HasPrefix(m, "Blocked hostname by fetch_content domain policy") ||
 		strings.HasPrefix(m, "Hostname not allowed by fetch_content domain policy") ||
@@ -186,6 +197,23 @@ func ExtractContent(ctx context.Context, rawURL string, o ExtractOptions) Extrac
 	if u, err := ParseURL(rawURL, nil); err == nil && (u.Scheme == "http" || u.Scheme == "https") {
 		remote = u
 	}
+	if o.Redirects == "" {
+		policy, err := loadFetchContentRedirectPolicy()
+		if err != nil {
+			return failed(rawURL, err.Error())
+		}
+		o.Redirects = policy
+	}
+	if o.UserAgent == "" {
+		ua, err := loadFetchContentUserAgent()
+		if err != nil {
+			return failed(rawURL, err.Error())
+		}
+		if ua == "" {
+			ua = userAgentFetch
+		}
+		o.UserAgent = ua
+	}
 	if remote != nil {
 		ssrf, err := LoadSsrfConfig()
 		if err != nil {
@@ -205,6 +233,17 @@ func ExtractContent(ctx context.Context, rawURL string, o ExtractOptions) Extrac
 			return failed(rawURL, err.Error())
 		}
 		return extractViaHTTP(ctx, rawURL, timeout, o).ExtractedContent
+	}
+	if o.Redirects == "same-origin" {
+		if isGitHubIssuePRURL(rawURL) {
+			return failed(rawURL, redirectPolicyRouteRefusal("GitHub issue/PR"))
+		}
+		if isGitHubRepoURL(rawURL) {
+			return failed(rawURL, redirectPolicyRouteRefusal("GitHub repository"))
+		}
+		if isYouTubeURL(rawURL) {
+			return failed(rawURL, redirectPolicyRouteRefusal("YouTube"))
+		}
 	}
 	if o.Frames > 0 || o.Timestamp != "" {
 		if msg := imageGateError(); msg != "" {
@@ -233,9 +272,22 @@ func ExtractContent(ctx context.Context, rawURL string, o ExtractOptions) Extrac
 		return failed(rawURL, err.Error())
 	}
 	order := routing.Providers
+	if o.Redirects == "same-origin" {
+		if !sliceHas(routing.Providers, "http") {
+			first := "the configured provider"
+			if len(routing.Providers) > 0 {
+				first = routing.Providers[0]
+			}
+			return failed(rawURL, redirectPolicyRouteRefusal(first))
+		}
+		order = []string{"http"}
+	}
 	if remote != nil && !routing.AllowRemoteHostedProviders {
 		order = nil
 		for _, p := range routing.Providers {
+			if _, isCustom := routing.Custom[p]; isCustom {
+				continue
+			}
 			if !sliceHas(remoteHostedFetchNames, p) {
 				order = append(order, p)
 			}
@@ -245,6 +297,7 @@ func ExtractContent(ctx context.Context, rawURL string, o ExtractOptions) Extrac
 		return failed(rawURL, "Remote hosted fetch providers are disabled unless fetchRouting.allowRemoteHostedProviders is true")
 	}
 
+	var customErrors = map[string]string{}
 	var httpResult *ExtractedContent
 	var declared []DeclaredWebLink
 	withDeclared := func(r ExtractedContent) ExtractedContent {
@@ -296,6 +349,21 @@ func ExtractContent(ctx context.Context, rawURL string, o ExtractOptions) Extrac
 				return withDeclared(*r)
 			}
 		default:
+			if custom, ok := routing.Custom[p]; ok {
+				if remote == nil {
+					customErrors[p] = "custom readers only read http and https URLs"
+					continue
+				}
+				title, content, err := extractWithCustomProvider(ctx, p, custom, rawURL, timeout)
+				if err != nil {
+					if ctx.Err() != nil {
+						return abortedResult(rawURL)
+					}
+					customErrors[p] = err.Error()
+					continue
+				}
+				return withDeclared(ExtractedContent{URL: rawURL, Title: title, Content: content})
+			}
 			// A hosted fetch provider the original would call here; this port has none of them.
 			if fetchProviderRequested(p) {
 				return failed(rawURL, unsupported(fetchProviderLabel(p)+" fetch provider").Error())
@@ -320,7 +388,13 @@ func ExtractContent(ctx context.Context, rawURL string, o ExtractOptions) Extrac
 	if httpResult != nil && httpResult.Error != nil {
 		first = *httpResult.Error
 	}
-	lines := []string{first, "", "Fallback options:"}
+	lines := []string{first}
+	for _, p := range order {
+		if msg, ok := customErrors[p]; ok {
+			lines = append(lines, p+" fallback failed: "+msg)
+		}
+	}
+	lines = append(lines, "", "Fallback options:")
 	if hint := jinaReaderGuidance(routing, order, remote != nil && !routing.AllowRemoteHostedProviders); hint != "" {
 		lines = append(lines, hint)
 	}
@@ -331,7 +405,7 @@ func ExtractContent(ctx context.Context, rawURL string, o ExtractOptions) Extrac
 	if o.ToolNames.WebSearch != "" {
 		lines = append(lines, "  • Use "+o.ToolNames.WebSearch+" to find content about this topic")
 	}
-	if len(lines) == 3 {
+	if len(lines) == 3 && len(customErrors) == 0 {
 		lines = append(lines, "  • none in this port: the other fetch providers of pi-web-access are not ported yet")
 	}
 	base := ExtractedContent{URL: rawURL}
@@ -537,8 +611,12 @@ func doHTTP(ctx context.Context, rawURL string, o ExtractOptions) httpExtracted 
 		return fail(err.Error())
 	}
 	trustEnvProxy := o.Proxy == "" && ssrf.TrustEnvProxy
+	userAgent := o.UserAgent
+	if userAgent == "" {
+		userAgent = userAgentFetch
+	}
 	resp, err := FetchRemoteURL(ctx, rawURL, RequestInit{Method: "GET", Header: http.Header{
-		"User-Agent":                {userAgentFetch},
+		"User-Agent":                {userAgent},
 		"Accept":                    {"text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8"},
 		"Accept-Language":           {"en-US,en;q=0.9"},
 		"Cache-Control":             {"no-cache"},
@@ -550,6 +628,7 @@ func doHTTP(ctx context.Context, rawURL string, o ExtractOptions) httpExtracted 
 	}}, FetchRemoteOptions{
 		ValidationOptions: ValidationOptions{Lookup: o.Lookup, DomainPolicy: &policy, AllowRanges: ssrf.AllowRanges, TrustEnvProxy: trustEnvProxy},
 		Fetch:             currentPageFetch(),
+		Redirects:         o.Redirects,
 	})
 	if err != nil {
 		return fail(err.Error())
@@ -596,18 +675,39 @@ func doHTTP(ctx context.Context, rawURL string, o ExtractOptions) httpExtracted 
 	}
 
 	if o.Mode == "raw" {
-		if !isTextContentType(contentType) {
+		unsupportedRaw := func() httpExtracted {
 			m := mime
 			if m == "" {
 				m = "missing"
 			}
-			return httpExtracted{ExtractedContent: ExtractedContent{URL: rawURL, Error: errp("Unsupported content type in raw mode: " + m), MimeType: mime, Status: statusPtr}}
+			hint := ""
+			if pdf != nil {
+				hint = `; retry without mode for Markdown, or with mode "answer" and a prompt`
+			}
+			return httpExtracted{ExtractedContent: ExtractedContent{URL: rawURL, Error: errp("Unsupported content type in raw mode: " + m + hint), MimeType: mime, Status: statusPtr}}
 		}
-		data, err := readLimited(resp.Body, maxBytes, sizeErr)
-		if err != nil {
-			return fail(err.Error())
+		var text string
+		if isTextContentType(contentType) {
+			data, err := readLimited(resp.Body, maxBytes, sizeErr)
+			if err != nil {
+				return fail(err.Error())
+			}
+			text = decodeText(data, contentType)
+		} else if pdf == nil && strings.HasPrefix(mime, "application/") {
+			// Servers label plain files such as CSV downloads with types like
+			// application/x-download; accept those only when the bytes are valid UTF-8 with
+			// no NUL, so binaries stay rejected.
+			data, err := readLimited(resp.Body, maxBytes, sizeErr)
+			if err != nil {
+				return fail(err.Error())
+			}
+			if !utf8.Valid(data) || strings.ContainsRune(string(data), '\x00') {
+				return unsupportedRaw()
+			}
+			text = string(data)
+		} else {
+			return unsupportedRaw()
 		}
-		text := decodeText(data, contentType)
 		return httpExtracted{ExtractedContent: ExtractedContent{URL: rawURL, Title: textTitle(text, rawURL), Content: text, MimeType: mime, Status: statusPtr}}
 	}
 

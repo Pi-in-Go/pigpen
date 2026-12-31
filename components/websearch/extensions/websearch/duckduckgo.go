@@ -96,62 +96,66 @@ func decodeDuckDuckGoURL(href string) string {
 
 // SearchWithDuckDuckGo scrapes the DuckDuckGo HTML results page.
 func SearchWithDuckDuckGo(ctx context.Context, query string, o SearchOptions) (*SearchResponse, error) {
-	tctx, cancel := withTimeout(ctx, duckduckgoTimeout)
-	defer cancel()
-	resp, err := FetchWithCredentialRedirects(tctx, duckduckgoSearchURL+"?q="+formEscape(query), RequestInit{Method: "GET",
-		Header: http.Header{"Accept": {"text/html"}, "User-Agent": {"Mozilla/5.0 (compatible; pi-web-access/1.0; +https://github.com/nicobailon/pi-web-access)"}}}, nil)
-	if err != nil {
-		return nil, timeoutFix(ctx, tctx, err)
-	}
-	body, err := readBody(resp)
-	if err != nil {
-		return nil, timeoutFix(ctx, tctx, err)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return nil, fmt.Errorf("DuckDuckGo search error %d: %s", resp.StatusCode, slice300(body))
-	}
-	doc, err := html.Parse(strings.NewReader(body))
-	if err != nil {
-		return nil, fmt.Errorf("DuckDuckGo returned no parseable results (invalid response)")
-	}
-	filters := normalizeDomainFilters(o.DomainFilter)
-	limit := NormalizeSearchResultCount(o.NumResults)
-	var containers []*html.Node
-	findAll(doc, "result", &containers)
-	results := []SearchResult{}
-	parseable := 0
-	for _, c := range containers {
-		if hasClass(c, "result--ad") {
-			continue
+	return getDuckDuckGoRateLimit().run(ctx, func(runCtx context.Context) (*SearchResponse, error) {
+		resp, err := FetchWithCredentialRedirects(runCtx, duckduckgoSearchURL+"?q="+formEscape(query), RequestInit{Method: "GET",
+			Header: http.Header{"Accept": {"text/html"}, "User-Agent": {browserUserAgent}}}, nil)
+		if err != nil {
+			return nil, err
 		}
-		anchor := findFirst(c, "result__a")
-		if anchor == nil {
-			continue
+		body, err := readBody(resp)
+		if err != nil {
+			return nil, err
 		}
-		title := jsTrim(textContent(anchor))
-		href := jsTrim(attr(anchor, "href"))
-		resultURL := ""
-		if href != "" {
-			resultURL = decodeDuckDuckGoURL(href)
+		if resp.StatusCode < 200 || resp.StatusCode > 299 {
+			return nil, fmt.Errorf("DuckDuckGo search error %d: %s", resp.StatusCode, slice300(body))
 		}
-		if title == "" || resultURL == "" {
-			continue
+		// The bot check answers 202 or a challenge page.
+		if resp.StatusCode == 202 || duckDuckGoBotCheckRE.MatchString(body) {
+			return nil, &duckDuckGoBotCheckError{Status: resp.StatusCode}
 		}
-		parseable++
-		if !filters.matches(resultURL) {
-			continue
+		doc, err := html.Parse(strings.NewReader(body))
+		if err != nil {
+			return nil, fmt.Errorf("DuckDuckGo returned no parseable results (invalid response)")
 		}
-		snippet := ""
-		if s := findFirst(c, "result__snippet"); s != nil {
-			snippet = jsTrim(textContent(s))
+		filters := normalizeDomainFilters(o.DomainFilter)
+		limit := NormalizeSearchResultCount(o.NumResults)
+		var containers []*html.Node
+		findAll(doc, "result", &containers)
+		results := []SearchResult{}
+		parseable := 0
+		for _, c := range containers {
+			if hasClass(c, "result--ad") {
+				continue
+			}
+			anchor := findFirst(c, "result__a")
+			if anchor == nil {
+				continue
+			}
+			title := jsTrim(textContent(anchor))
+			href := jsTrim(attr(anchor, "href"))
+			resultURL := ""
+			if href != "" {
+				resultURL = decodeDuckDuckGoURL(href)
+			}
+			if title == "" || resultURL == "" {
+				continue
+			}
+			parseable++
+			if !filters.matches(resultURL) {
+				continue
+			}
+			snippet := ""
+			if s := findFirst(c, "result__snippet"); s != nil {
+				snippet = jsTrim(textContent(s))
+			}
+			results = append(results, SearchResult{Title: title, URL: resultURL, Snippet: snippet})
+			if len(results) >= limit {
+				break
+			}
 		}
-		results = append(results, SearchResult{Title: title, URL: resultURL, Snippet: snippet})
-		if len(results) >= limit {
-			break
+		if parseable == 0 && findFirst(doc, "no-results__message") == nil {
+			return nil, fmt.Errorf("DuckDuckGo returned no parseable results (invalid response)")
 		}
-	}
-	if parseable == 0 {
-		return nil, fmt.Errorf("DuckDuckGo returned no parseable results (invalid response)")
-	}
-	return &SearchResponse{Answer: sourceLines(results), Results: results}, nil
+		return &SearchResponse{Answer: sourceLines(results), Results: results}, nil
+	})
 }

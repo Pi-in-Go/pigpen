@@ -12,6 +12,9 @@ import (
 // Event is one pi agent event, decoded JSON.
 type Event = map[string]any
 
+// CompactionNotice is what Pi's compaction shows in the transcript.
+const CompactionNotice = "Conversation compacted. Earlier messages remain available in history."
+
 // Outcome is how a turn ended.
 type Outcome string
 
@@ -29,12 +32,23 @@ type Options struct {
 	WorkingDirectory string
 	// Now is the clock (defaults to time.Now); tests pin it.
 	Now func() time.Time
+	// TakeSteering returns the pending client message Pi is injecting right now, if this host
+	// handed it over; its turn then starts from the client's own message and retires the entry.
+	TakeSteering func() (message ahptypes.Message, queuedMessageID string, ok bool)
 }
 
 type openPart struct {
 	partID  string
 	kind    ahptypes.ResponsePartKind
 	created bool
+}
+
+// reasoningRun is reasoning under way; AHP times a contiguous run from its first text until an
+// answer or tool call begins, even across content blocks and a retried assistant message.
+type reasoningRun struct {
+	partID    string
+	startedAt int64 // ms since the epoch
+	text      string
 }
 
 // TurnMapper maps one AHP turn (port of the TurnMapper class of src/pi/event-mapper.ts).
@@ -63,6 +77,7 @@ type TurnMapper struct {
 	parts          map[int]*openPart
 	toolCallsByIdx map[int]string
 	liveToolCalls  map[string]string // toolCallId -> how the call reads once it has finished
+	reasoning      *reasoningRun
 	outcome        Outcome
 	errorMessage   *string
 	finished       bool
@@ -124,6 +139,19 @@ func (m *TurnMapper) Handle(event Event) []ahptypes.StateAction {
 	case "agent_start":
 		// A run beginning, or resuming after a retry.
 		return m.setActivity(strPtr(ThinkingActivity))
+	case "compaction_start":
+		return m.setActivity(strPtr(CompactingActivity))
+	case "compaction_end":
+		cleared := m.setActivity(nil)
+		if event["result"] == nil || event["aborted"] == true {
+			return cleared
+		}
+		return append(cleared, ahptypes.StateAction{Value: &ahptypes.ChatResponsePartAction{
+			Type: ahptypes.ActionTypeChatResponsePart, TurnId: m.turnID,
+			Part: ahptypes.ResponsePart{Value: &ahptypes.SystemNotificationResponsePart{
+				Kind: ahptypes.ResponsePartKindSystemNotification, Content: ahptypes.NewStringOrMarkdownPlain(CompactionNotice),
+			}},
+		}})
 	default:
 		// agent_end / turn_start / turn_end carry no protocol-visible state of their own: a retry
 		// re-enters agent_start inside the same AHP turn, and pi's turn boundaries are just
@@ -143,6 +171,7 @@ func (m *TurnMapper) onMessageStart(event Event) []ahptypes.StateAction {
 		return m.onInjectedMessage(message)
 	case "assistant":
 		// A new assistant message restarts contentIndex at 0, so the part map must not leak.
+		// The reasoning run deliberately spans messages: AHP times one contiguous run of reasoning.
 		m.messageOrdinal++
 		m.parts = map[int]*openPart{}
 		m.toolCallsByIdx = map[int]string{}
@@ -166,8 +195,8 @@ func (m *TurnMapper) onMessageEnd(event Event) []ahptypes.StateAction {
 		return nil
 	}
 	// A run cancelled or failed before any content streamed produces no `error` delta: the outcome
-	// shows up only as the finished message's stopReason. Reading it here keeps such a turn from
-	// being reported as a normal completion.
+	// shows up only as the finished message's stopReason. A later attempt in the same turn can
+	// still replace it.
 	switch message["stopReason"] {
 	case "aborted":
 		m.outcome = OutcomeCancelled
@@ -175,9 +204,16 @@ func (m *TurnMapper) onMessageEnd(event Event) []ahptypes.StateAction {
 	case "error":
 		m.outcome = OutcomeError
 		m.errorMessageIfUnset(message["errorMessage"])
+	default:
+		if stop, _ := message["stopReason"].(string); stop != "" && stop != "pending" {
+			m.outcome = OutcomeComplete
+			m.errorMessage = nil
+		}
 	}
-	model, _ := message["model"].(string)
-	if usage := toUsageInfo(asMap(message["usage"]), model); usage != nil {
+	// A reply that was aborted, failed or reported no tokens must not replace (zero) the last
+	// counted usage; cached input counts as part of the prompt.
+	usage := usageOf(message)
+	if usage != nil {
 		return []ahptypes.StateAction{ahptypes.StateAction{Value: &ahptypes.ChatUsageAction{Type: ahptypes.ActionTypeChatUsage, TurnId: m.turnID, Usage: *usage}}}
 	}
 	return nil
@@ -192,47 +228,37 @@ func (m *TurnMapper) errorMessageIfUnset(v any) {
 	}
 }
 
-func toUsageInfo(usage map[string]any, model string) *ahptypes.UsageInfo {
+// usageOf is what one of pi's assistant messages used. Like pi's own context count, it leaves
+// out a reply that was aborted, failed or reported no tokens. Cached input counts as input,
+// because clients show inputTokens as the whole prompt and cacheReadTokens as its cached part.
+func usageOf(message map[string]any) *ahptypes.UsageInfo {
+	stop, _ := message["stopReason"].(string)
+	if stop == "aborted" || stop == "error" {
+		return nil
+	}
+	usage := asMap(message["usage"])
 	if usage == nil {
 		return nil
 	}
-	// UsageInfo only has slots for input/output/cacheRead, but pi reports more (cache writes, a
-	// reasoning-token breakdown, computed cost). Dropping them would lose the numbers a client
-	// needs to show what a turn cost, so the remainder rides in `_meta`, the protocol's place for
-	// provider-specific extras.
-	extra := map[string]json.RawMessage{}
-	put := func(key string, v any) {
-		if raw, err := json.Marshal(v); err == nil {
-			extra[key] = raw
-		}
+	input, _ := num(usage["input"])
+	output, _ := num(usage["output"])
+	cacheRead, _ := num(usage["cacheRead"])
+	cacheWrite, _ := num(usage["cacheWrite"])
+	inputTokens := int64(input + cacheRead + cacheWrite)
+	outputTokens := int64(output)
+	if inputTokens+outputTokens == 0 {
+		return nil
 	}
-	if v, ok := usage["cacheWrite"]; ok && v != nil {
-		put("cacheWriteTokens", v)
+	info := &ahptypes.UsageInfo{InputTokens: &inputTokens, OutputTokens: &outputTokens}
+	if cacheRead != 0 || usage["cacheRead"] != nil {
+		cr := int64(cacheRead)
+		info.CacheReadTokens = &cr
 	}
-	if v, ok := usage["reasoning"]; ok && v != nil {
-		put("reasoningTokens", v)
-	}
-	if v, ok := usage["totalTokens"]; ok && v != nil {
-		put("totalTokens", v)
-	}
-	if v, ok := usage["cost"]; ok && v != nil {
-		put("cost", v)
-	}
-	info := &ahptypes.UsageInfo{}
-	if f, ok := num(usage["input"]); ok {
-		info.InputTokens = i64Ptr(int64(f))
-	}
-	if f, ok := num(usage["output"]); ok {
-		info.OutputTokens = i64Ptr(int64(f))
-	}
-	if f, ok := num(usage["cacheRead"]); ok {
-		info.CacheReadTokens = i64Ptr(int64(f))
-	}
-	if model != "" {
-		info.Model = &model
-	}
-	if len(extra) > 0 {
-		info.Meta = extra
+	provider, _ := message["provider"].(string)
+	model, _ := message["model"].(string)
+	if provider != "" && model != "" {
+		id := provider + "/" + model
+		info.Model = &id
 	}
 	return info
 }
@@ -253,6 +279,16 @@ func (m *TurnMapper) onInjectedMessage(message map[string]any) []ahptypes.StateA
 		return nil // nothing has streamed yet: this is the run's own prompt
 	}
 	injected := UserMessageFromPiContent(message["content"])
+	var queuedID *string
+	if m.opts.TakeSteering != nil {
+		if clientMessage, id, ok := m.opts.TakeSteering(); ok {
+			injected = clientMessage
+			if id != "" {
+				queued := id
+				queuedID = &queued
+			}
+		}
+	}
 	completed := m.closeCurrentTurn()
 
 	m.injectedCount++
@@ -261,17 +297,51 @@ func (m *TurnMapper) onInjectedMessage(message map[string]any) []ahptypes.StateA
 	m.messageOrdinal = -1
 	m.parts = map[int]*openPart{}
 	m.toolCallsByIdx = map[int]string{}
+	m.reasoning = nil
 
 	return append(completed, ahptypes.StateAction{Value: &ahptypes.ChatTurnStartedAction{
 		Type: ahptypes.ActionTypeChatTurnStarted, TurnId: m.turnID,
-		StartedAt: isoTime(m.turnStartedAt), Message: injected,
+		StartedAt: isoTime(m.turnStartedAt), Message: injected, QueuedMessageId: queuedID,
 	}})
 }
 
+// endTurn ends the current AHP turn: reasoning timing goes out first unless the turn was
+// cancelled (an interruption, which AHP leaves untimed), then the terminal action.
+func (m *TurnMapper) endTurn() []ahptypes.StateAction {
+	var out []ahptypes.StateAction
+	if m.outcome != OutcomeCancelled {
+		out = append(out, m.endReasoning()...)
+	} else {
+		m.reasoning = nil
+	}
+	terminal := m.terminalAction()
+	if terminal != nil {
+		out = append(out, *terminal)
+	}
+	return out
+}
+
 func (m *TurnMapper) closeCurrentTurn() []ahptypes.StateAction {
-	return []ahptypes.StateAction{ahptypes.StateAction{Value: &ahptypes.ChatTurnCompleteAction{
-		Type: ahptypes.ActionTypeChatTurnComplete, TurnId: m.turnID, Duration: m.duration(),
-	}}}
+	return m.endTurn()
+}
+
+func (m *TurnMapper) terminalAction() *ahptypes.StateAction {
+	duration := m.duration()
+	switch m.outcome {
+	case OutcomeCancelled:
+		return &ahptypes.StateAction{Value: &ahptypes.ChatTurnCancelledAction{Type: ahptypes.ActionTypeChatTurnCancelled, TurnId: m.turnID, Duration: duration}}
+	case OutcomeError:
+		msg := "The agent run failed"
+		if m.errorMessage != nil && *m.errorMessage != "" {
+			msg = *m.errorMessage
+		}
+		return &ahptypes.StateAction{Value: &ahptypes.ChatErrorAction{
+			Type: ahptypes.ActionTypeChatError, TurnId: m.turnID, Duration: duration,
+			Part: ahptypes.ErrorResponsePart{Kind: ahptypes.ResponsePartKindError, Error: ahptypes.ErrorInfo{ErrorType: "agentRunFailed", Message: msg}},
+		}}
+	default:
+		return &ahptypes.StateAction{Value: &ahptypes.ChatTurnCompleteAction{Type: ahptypes.ActionTypeChatTurnComplete, TurnId: m.turnID, Duration: duration}}
+	}
 }
 
 func (m *TurnMapper) duration() int64 {
@@ -304,8 +374,8 @@ func (m *TurnMapper) onDelta(delta map[string]any) []ahptypes.StateAction {
 	case "toolcall_end":
 		return m.onToolCallReady(delta)
 	case "error":
-		// Recorded, not emitted: a mid-stream error may still be retried inside the same AHP turn,
-		// so only agent_settled decides the turn's outcome.
+		// A streaming error is provisional until the assistant message ends; even then Pi may
+		// recover before prompt() settles.
 		if dig(delta, "error", "stopReason") == "aborted" {
 			m.outcome = OutcomeCancelled
 		} else {
@@ -343,14 +413,19 @@ func (m *TurnMapper) appendText(delta map[string]any, kind ahptypes.ResponsePart
 	return m.appendTextValue(intOr(delta["contentIndex"], 0), text, kind)
 }
 
-// appendTextValue appends streamed text, creating the part on first use. The first chunk rides
-// along on chat/responsePart rather than a separate chat/delta, which halves the actions for
-// short responses without changing the reduced state.
+// appendTextValue appends streamed text. Markdown parts are one per content block; reasoning
+// continues one timed run across blocks and messages until an answer or tool call begins.
 func (m *TurnMapper) appendTextValue(idx int, text string, kind ahptypes.ResponsePartKind) []ahptypes.StateAction {
 	if len(text) == 0 {
 		return nil
 	}
+	if kind == ahptypes.ResponsePartKindReasoning {
+		return m.appendReasoning(idx, text)
+	}
 	out := m.setActivity(strPtr(RespondingActivity))
+	if m.reasoning != nil {
+		out = append(out, m.endReasoning()...)
+	}
 	part := m.parts[idx]
 	if part == nil {
 		part = &openPart{partID: m.partID(idx), kind: kind}
@@ -358,18 +433,64 @@ func (m *TurnMapper) appendTextValue(idx int, text string, kind ahptypes.Respons
 	}
 	if !part.created {
 		part.created = true
-		var rp ahptypes.ResponsePart
-		if kind == ahptypes.ResponsePartKindMarkdown {
-			rp = ahptypes.ResponsePart{Value: &ahptypes.MarkdownResponsePart{Kind: kind, Id: part.partID, Content: text}}
-		} else {
-			rp = ahptypes.ResponsePart{Value: &ahptypes.ReasoningResponsePart{Kind: kind, Id: part.partID, Content: text}}
-		}
+		rp := ahptypes.ResponsePart{Value: &ahptypes.MarkdownResponsePart{Kind: kind, Id: part.partID, Content: text}}
 		return append(out, ahptypes.StateAction{Value: &ahptypes.ChatResponsePartAction{Type: ahptypes.ActionTypeChatResponsePart, TurnId: m.turnID, Part: rp}})
 	}
-	if kind == ahptypes.ResponsePartKindMarkdown {
-		return append(out, ahptypes.StateAction{Value: &ahptypes.ChatDeltaAction{Type: ahptypes.ActionTypeChatDelta, TurnId: m.turnID, PartId: part.partID, Content: text}})
+	return append(out, ahptypes.StateAction{Value: &ahptypes.ChatDeltaAction{Type: ahptypes.ActionTypeChatDelta, TurnId: m.turnID, PartId: part.partID, Content: text}})
+}
+
+// reasoningSeparator puts each new reasoning block in its own paragraph, matching how a person
+// reads consecutive provider blocks.
+func reasoningSeparator(before string) string {
+	if strings.HasSuffix(before, "\n\n") {
+		return ""
 	}
-	return append(out, ahptypes.StateAction{Value: &ahptypes.ChatReasoningAction{Type: ahptypes.ActionTypeChatReasoning, TurnId: m.turnID, PartId: part.partID, Content: text}})
+	return "\n\n"
+}
+
+// appendReasoning continues the contiguous reasoning run, even from a new block or message, or
+// starts one and records when it began.
+func (m *TurnMapper) appendReasoning(idx int, text string) []ahptypes.StateAction {
+	out := m.setActivity(strPtr(ThinkingActivity))
+	run := m.reasoning
+	if run == nil {
+		id := m.partID(idx)
+		startedAt := m.nowMs()
+		m.parts[idx] = &openPart{partID: id, kind: ahptypes.ResponsePartKindReasoning, created: true}
+		m.reasoning = &reasoningRun{partID: id, startedAt: startedAt, text: text}
+		started := isoTime(startedAt)
+		return append(out, ahptypes.StateAction{Value: &ahptypes.ChatResponsePartAction{
+			Type: ahptypes.ActionTypeChatResponsePart, TurnId: m.turnID,
+			Part: ahptypes.ResponsePart{Value: &ahptypes.ReasoningResponsePart{
+				Kind: ahptypes.ResponsePartKindReasoning, Id: id, Content: text, StartedAt: &started,
+			}},
+		}})
+	}
+	content := text
+	if p := m.parts[idx]; p == nil {
+		m.parts[idx] = &openPart{partID: run.partID, kind: ahptypes.ResponsePartKindReasoning, created: true}
+		content = reasoningSeparator(run.text) + text
+	}
+	run.text += content
+	return append(out, ahptypes.StateAction{Value: &ahptypes.ChatReasoningAction{
+		Type: ahptypes.ActionTypeChatReasoning, TurnId: m.turnID, PartId: run.partID, Content: content,
+	}})
+}
+
+// endReasoning records how long the reasoning run lasted.
+func (m *TurnMapper) endReasoning() []ahptypes.StateAction {
+	run := m.reasoning
+	if run == nil {
+		return nil
+	}
+	m.reasoning = nil
+	duration := m.nowMs() - run.startedAt
+	if duration < 0 {
+		duration = 0
+	}
+	return []ahptypes.StateAction{ahptypes.StateAction{Value: &ahptypes.ChatReasoningAction{
+		Type: ahptypes.ActionTypeChatReasoning, TurnId: m.turnID, PartId: run.partID, Content: "", Duration: &duration,
+	}}}
 }
 
 // ── Tool calls ──────────────────────────────────────────────────────────
@@ -388,9 +509,10 @@ func (m *TurnMapper) onToolCallStart(delta map[string]any) []ahptypes.StateActio
 	if s, ok := block["name"].(string); ok {
 		name = s
 	}
-	return []ahptypes.StateAction{ahptypes.StateAction{Value: &ahptypes.ChatToolCallStartAction{
+	out := m.endReasoning()
+	return append(out, ahptypes.StateAction{Value: &ahptypes.ChatToolCallStartAction{
 		Type: ahptypes.ActionTypeChatToolCallStart, TurnId: m.turnID, ToolCallId: id, ToolName: name, DisplayName: name,
-	}}}
+	}})
 }
 
 func (m *TurnMapper) onToolCallDelta(delta map[string]any) []ahptypes.StateAction {
@@ -566,29 +688,13 @@ func (m *TurnMapper) Finish(outcome Outcome, message string) []ahptypes.StateAct
 	// Nothing is happening once the turn is over; a stale description would leave the client
 	// showing "Reading ..." against an idle chat.
 	out := m.setActivity(nil)
-	resolved := outcome
-	if resolved == OutcomeDefault {
-		resolved = m.outcome
-	}
-	duration := m.duration()
-	switch resolved {
-	case OutcomeCancelled:
-		return append(out, ahptypes.StateAction{Value: &ahptypes.ChatTurnCancelledAction{Type: ahptypes.ActionTypeChatTurnCancelled, TurnId: m.turnID, Duration: duration}})
-	case OutcomeError:
-		msg := "The agent run failed"
-		switch {
-		case message != "":
-			msg = message
-		case m.errorMessage != nil:
-			msg = *m.errorMessage
+	if outcome != OutcomeDefault {
+		m.outcome = outcome
+		if message != "" {
+			m.errorMessage = &message
 		}
-		return append(out, ahptypes.StateAction{Value: &ahptypes.ChatErrorAction{
-			Type: ahptypes.ActionTypeChatError, TurnId: m.turnID, Duration: duration,
-			Part: ahptypes.ErrorResponsePart{Kind: ahptypes.ResponsePartKindError, Error: ahptypes.ErrorInfo{ErrorType: "agentRunFailed", Message: msg}},
-		}})
-	default:
-		return append(out, ahptypes.StateAction{Value: &ahptypes.ChatTurnCompleteAction{Type: ahptypes.ActionTypeChatTurnComplete, TurnId: m.turnID, Duration: duration}})
 	}
+	return append(out, m.endTurn()...)
 }
 
 // UserTurnStarted builds the chat/turnStarted action for a user message.

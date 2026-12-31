@@ -223,7 +223,7 @@ func TestStartupInfoCarriesTheUpdateNotice(t *testing.T) {
 	t.Run("the full startup block ends with a rule and the notice", func(t *testing.T) {
 		withAgentDir(t, t.TempDir())
 		t.Setenv("HOME", t.TempDir())
-		got := BuildStartupInfo(t.TempDir(), "no-such-pig-binary", n)
+		got := BuildStartupInfo(t.TempDir(), nil, "", n)
 		if got != "---\n"+n+"\n" {
 			t.Errorf("got %q", got)
 		}
@@ -233,7 +233,7 @@ func TestStartupInfoCarriesTheUpdateNotice(t *testing.T) {
 		withAgentDir(t, agent)
 		t.Setenv("HOME", t.TempDir())
 		write(t, filepath.Join(project, "AGENTS.md"), "x")
-		got := BuildStartupInfo(project, "no-such-pig-binary", n)
+		got := BuildStartupInfo(project, nil, "", n)
 		if want := "## Context\n- " + filepath.Join(project, "AGENTS.md") + "\n\n---\n" + n + "\n"; got != want {
 			t.Errorf("got %q, want %q", got, want)
 		}
@@ -253,7 +253,7 @@ func TestNewSessionUpdateNotice(t *testing.T) {
 		proc.getStateFn = func() (map[string]any, error) {
 			return map[string]any{"thinkingLevel": "medium", "model": map[string]any{"provider": "test", "id": "model"}}, nil
 		}
-		proc.getCommandsFn = func() (map[string]any, error) { return map[string]any{"commands": []any{}}, nil }
+		proc.getCommandsFn = func(int) (map[string]any, error) { return map[string]any{"commands": []any{}}, nil }
 		sess := &fakeSession{id: "s1", cwd: cwdNow(t), proc: proc}
 		a, sch := testAgent(newFakeConn())
 		a.sessions = &fakeSessions{session: sess}
@@ -297,7 +297,7 @@ func TestNewSessionUpdateNotice(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if startupInfoOf(res.Meta) != nil || len(sess.startupInfo) != 0 || sch.count() != 1 {
+		if startupInfoOf(res.Meta) != nil || len(sess.startupInfo) != 0 || sch.count() != 2 {
 			t.Errorf("startupInfo = %v, calls = %q, tasks = %d", res.Meta, sess.startupInfo, sch.count())
 		}
 	})

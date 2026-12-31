@@ -4,11 +4,22 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"html"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 )
+
+var braveTagRE = regexp.MustCompile(`<[^>]*>`)
+
+// stripBraveHTML removes the tags and entities Brave puts around matched terms.
+func stripBraveHTML(value string) string {
+	value = braveTagRE.ReplaceAllString(value, "")
+	value = html.UnescapeString(value)
+	return strings.TrimSpace(value)
+}
 
 // Port of brave.ts.
 
@@ -68,8 +79,29 @@ func SearchWithBrave(ctx context.Context, query string, o SearchOptions) (*Searc
 	}
 	tctx, cancel := withTimeout(ctx, braveSearchTimout)
 	defer cancel()
-	resp, err := FetchWithCredentialRedirects(tctx, base+"/web/search?"+params, RequestInit{Method: "GET",
-		Header: http.Header{"X-Subscription-Token": {apiKey}, "Accept": {"application/json"}}}, []string{"X-Subscription-Token"})
+	resp, err := braveRateLimit.run(tctx, func() (*http.Response, error) {
+		for attempt := range 2 {
+			current, err := FetchWithCredentialRedirects(tctx, base+"/web/search?"+params, RequestInit{Method: "GET",
+				Header: http.Header{"X-Subscription-Token": {apiKey}, "Accept": {"application/json"}, "Accept-Encoding": {"gzip"}}}, []string{"X-Subscription-Token"})
+			if err != nil {
+				return nil, err
+			}
+			braveRateLimit.observe(current.Header)
+			if current.StatusCode != 429 || attempt == 1 {
+				return current, nil
+			}
+			delay, ok := braveRateLimit.retryDelay(current.Header)
+			if !ok {
+				return current, nil
+			}
+			braveRateLimit.recordRetryDelay(delay)
+			_ = current.Body.Close()
+			if err := braveRateLimit.waitForAvailability(tctx); err != nil {
+				return nil, err
+			}
+		}
+		return nil, fmt.Errorf("Brave Search retry loop exited unexpectedly")
+	})
 	if err != nil {
 		return nil, redactErr(timeoutFix(ctx, tctx, err), apiKey)
 	}
@@ -97,11 +129,11 @@ func SearchWithBrave(ctx context.Context, query string, o SearchOptions) (*Searc
 		if item.URL == "" || !filters.matches(item.URL) {
 			continue
 		}
-		title := item.Title
+		title := stripBraveHTML(item.Title)
 		if title == "" {
 			title = item.URL
 		}
-		results = append(results, SearchResult{Title: title, URL: item.URL, Snippet: item.Description})
+		results = append(results, SearchResult{Title: title, URL: item.URL, Snippet: stripBraveHTML(item.Description)})
 		if len(results) >= numResults {
 			break
 		}

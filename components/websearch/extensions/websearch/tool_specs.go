@@ -2,6 +2,7 @@ package websearch
 
 import (
 	"context"
+	"fmt"
 	"strings"
 )
 
@@ -16,24 +17,48 @@ func (r *Runtime) webSearchSpec() ToolSpec {
 	policy := r.allPolicyDescription()
 	allowed := r.cfg.AllowedProviders
 	props := obj{
-		{"query", sString("Single search query. For research tasks, prefer 'queries' with multiple varied angles instead.")},
-		{"queries", sStringArray("Multiple queries searched concurrently (up to three at a time), each returning source-linked search results or a provider answer. Prefer this for research \u2014 vary phrasing, scope, and angle across 2-4 queries to maximize coverage. Good: ['React vs Vue performance benchmarks 2026', 'React vs Vue developer experience comparison', 'React ecosystem size vs Vue ecosystem']. Bad: ['React vs Vue', 'React vs Vue comparison', 'React vs Vue review'] (too similar, redundant results).")},
-		{"numResults", sInteger(intp(1), intp(20), "Results per query (default: 5, max: 20)")},
-		{"includeContent", sBool("Fetch full page content (async)")},
+		{"queries", sStringArray("Preferred; up to 3 run at once; vary the angle")},
+		{"query", sString("")},
+		{"objective", sString("Goal; Exa API, Parallel")},
+		{"numResults", sInteger(intp(1), intp(20), "Default 5")},
+		{"includeContent", sBool("Also fetch full page content")},
 		{"recencyFilter", sEnum([]string{"day", "week", "month", "year"}, "Filter by recency")},
-		{"domainFilter", sStringArray("Limit to domains (prefix with - to exclude)")},
-		{"provider", searchProviderSchema("Search provider or non-empty list of allowed providers to search simultaneously; "+policy+"; omit this field to use the configured provider, or use auto when none is configured", allowed)},
-		{"workflow", sEnum([]string{"none", "summary-review", "auto-summary"}, "Search workflow mode: none = no curator (default), summary-review = open curator with auto summary draft, auto-summary = generate summary without opening curator")},
-		{"proxy", sString("http(s) or socks proxy URL (e.g. http://host:port or socks5h://host:port) used for every outbound request in this call (search APIs and content fetches). Node fetch ignores HTTP(S)_PROXY env vars, so set this (or `proxy` in web-search.json) when direct access is blocked; empty string forces direct access.")},
+		{"domainFilter", sStringArray("Prefix - to exclude")},
+		{"category", sString("Exa only, e.g. news")},
+	}
+	if modelProviders := r.modelSearchProviders(); len(modelProviders) > 0 {
+		props = append(props, kv{"model", sString("Model ID; needs provider " + strings.Join(modelProviders, ", "))})
+	}
+	props = append(props,
+		kv{"provider", searchProviderSchema("Search provider or non-empty list of allowed providers to search simultaneously; "+policy+"; omit this field to use the configured provider, or use auto when none is configured", allowed)},
+		kv{"workflow", sEnum([]string{"none", "summary-review", "auto-summary"}, "Search workflow mode: none = no curator (default), summary-review = open curator with auto summary draft, auto-summary = generate summary without opening curator")},
+		kv{"proxy", sString("http(s) or socks proxy URL (e.g. http://host:port or socks5h://host:port) used for every outbound request in this call (search APIs and content fetches). Node fetch ignores HTTP(S)_PROXY env vars, so set this (or `proxy` in web-search.json) when direct access is blocked; empty string forces direct access.")},
+	)
+	suffix := ""
+	if r.cfg.RetrievalOnly.Enabled {
+		suffix = retrievalOnlyDescriptionTail
 	}
 	return ToolSpec{
 		Name:          r.cfg.Names.WebSearch,
 		Label:         "Web Search",
-		Description:   "Search the web with " + labels(allowed) + ". Provider arrays run simultaneously; " + policy + ". The default workflow is none: it returns bounded source-linked search results or provider answers without a curator or generated summary, identifies the providers used, and stores full results for retrieval by responseId. For comprehensive research, prefer queries (plural) with 2-4 varied angles over a single query. When includeContent is true, full page content is fetched in the background. Set workflow to \"summary-review\" to open the curator with an auto-generated summary draft or \"auto-summary\" to generate a summary without the browser curator. The configured provider is used when provider is omitted or set to auto; omit provider unless explicitly overriding it.",
+		Description:   "Search the web with " + labels(allowed) + ". Provider arrays run simultaneously; " + policy + ". The default workflow is none: it returns bounded source-linked search results or provider answers without a curator or generated summary, identifies the providers used, and stores full results for retrieval by responseId. For comprehensive research, prefer queries (plural) with 2-4 varied angles over a single query. When includeContent is true, full page content is fetched in the background. Set workflow to \"summary-review\" to open the curator with an auto-generated summary draft or \"auto-summary\" to generate a summary without the browser curator. The configured provider is used when provider is omitted or set to auto; omit provider unless explicitly overriding it." + suffix,
 		PromptSnippet: "Use for web research questions. Prefer {queries:[...]} with 2-4 varied angles over a single query for broader coverage. Omit provider unless explicitly overriding the configured default.",
 		parameters:    sObject(nil, props),
 		Execute:       r.webSearch,
 	}
+}
+
+func (r *Runtime) modelSearchProviders() []string {
+	if r.cfg.RetrievalOnly.Enabled {
+		return nil
+	}
+	var out []string
+	for _, p := range r.cfg.AllowedProviders {
+		if p == "openai" || p == "xai" || p == "mistral" || p == "gemini" {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 func (r *Runtime) sourceCheckSpec() ToolSpec {
@@ -79,9 +104,11 @@ func (r *Runtime) fetchContentSpec() ToolSpec {
 		{"url", sString("Single URL to fetch")},
 		{"urls", sStringArray("Multiple URLs (parallel)")},
 		{"forceClone", sBool("Force cloning large GitHub repositories that exceed the size threshold")},
-		{"prompt", sString(promptDesc)},
-		{"mode", sEnum(r.cfg.AllowedModes, "Fetch mode. "+r.fetchModeDescription()+".")},
 	}
+	if !r.cfg.RetrievalOnly.Enabled {
+		props = append(props, kv{"prompt", sString(promptDesc)})
+	}
+	props = append(props, kv{"mode", sEnum(r.cfg.AllowedModes, "Fetch mode. "+r.fetchModeDescription()+".")})
 	if answer {
 		props = append(props, kv{"answerModel", sString("Optional provider/model-id override for answer mode. Defaults to fetch.answerProvider + fetch.answerModel when configured, otherwise the current Pi model.")})
 	}
@@ -91,15 +118,20 @@ func (r *Runtime) fetchContentSpec() ToolSpec {
 		kv{"model", sString("Override the Gemini model for video/YouTube analysis (e.g. 'gemini-3.6-flash'). Defaults to config or gemini-3.6-flash.")},
 		kv{"auth", withDescription(obj{{"anyOf", []any{sString(""), sBool("")}}}, "Opt into an authFetch profile for local browser-cookie fetching. Use a profile name, or true only when exactly one profile exists.")},
 		kv{"proxy", sString("http(s) or socks proxy URL (e.g. http://host:port or socks5h://host:port) used for this fetch. Needed when the target is unreachable directly; localhost and NO_PROXY hosts always bypass the proxy. Empty string forces direct access.")},
+		kv{"redirects", sEnum([]string{"same-origin"}, "Refuse cross-origin redirects")},
 	)
 	storageNote := "Full original content is stored internally, but the retrieval tool is not registered."
 	if r.cfg.GetSearchContent {
 		storageNote = "Full original content is stored for retrieval with " + r.cfg.Names.GetSearchContent + "."
 	}
+	description := "Fetch URL(s). Available modes: " + r.fetchModeDescription() + ". Direct image URLs return resized image content when supported by the selected mode. Supports YouTube transcripts, GitHub repositories, PDFs, and local videos when supported by the selected mode. " + storageNote
+	if r.cfg.RetrievalOnly.Enabled {
+		description += retrievalOnlyDescriptionTail
+	}
 	return ToolSpec{
 		Name:          r.cfg.Names.FetchContent,
 		Label:         "Fetch Content",
-		Description:   "Fetch URL(s). Available modes: " + r.fetchModeDescription() + ". Direct image URLs return resized image content when supported by the selected mode. Supports YouTube transcripts, GitHub repositories, PDFs, and local videos when supported by the selected mode. " + storageNote,
+		Description:   description,
 		PromptSnippet: "Use to fetch URL content, direct images, GitHub repos, and videos.",
 		parameters:    sObject(nil, props),
 		Execute:       r.fetchContent,
@@ -121,10 +153,10 @@ func (r *Runtime) getSearchContentSpec() ToolSpec {
 		{"url", sString("Get content for this URL")},
 		{"urlIndex", sInteger(intp(0), nil, "Get content for URL at index")},
 		{"offset", sInteger(intp(0), nil, "Character offset in stored search or fetched URL content (default 0). Ignored when findText is supplied.")},
-		{"limit", sInteger(intp(1), intp(maxChars), "Requested maximum stored-content characters (default and max use maxInlineContentChars). Search-page continuation guidance shares the global output cap and may reduce returnedChars. Ignored when findText is supplied.")},
+		{"limit", sInteger(intp(1), intp(maxChars), fmt.Sprintf("Characters to return (max %d)", maxChars))},
 		{"findText", withDescription(obj{{"anyOf", []any{
 			findString(),
-			obj{{"type", "array"}, {"items", findString()}, {"minItems", 1}, {"maxItems", 10}},
+			obj{{"type", "array"}, {"items", findString()}, {"maxItems", 10}},
 		}}}, "Text or texts to find in the selected stored content. When supplied, offset and limit are ignored.")},
 		{"findMode", sEnum([]string{"exact", "case-insensitive", "fuzzy"}, "Matching mode for findText (default: case-insensitive). Requires findText.")},
 	}

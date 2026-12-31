@@ -31,7 +31,7 @@ func TestSessionUsage(t *testing.T) {
 				<-release
 			}
 		}
-		p := s.Prompt("hello", nil)
+		p := s.Prompt("hello", nil, nil)
 		proc.emit(Event{"type": "agent_start"})
 		proc.emit(Event{"type": "agent_end"})
 		proc.emit(Event{"type": "agent_settled"})
@@ -59,7 +59,7 @@ func TestSessionUsage(t *testing.T) {
 		conn, proc := newFakeConn(), newFakeProc()
 		proc.sessionStats = SessionStats{"tokens": map[string]any{"total": 4000}, "contextUsage": map[string]any{"tokens": nil, "contextWindow": 200000}}
 		s := newTestSession(cwdNow(t), proc, conn)
-		p := s.Prompt("hello", nil)
+		p := s.Prompt("hello", nil, nil)
 		proc.emit(Event{"type": "agent_settled"})
 		if r := wait(t, p); r.Reason != StopEndTurn {
 			t.Fatalf("reason = %v", r)
@@ -92,7 +92,7 @@ func TestSessionUsage(t *testing.T) {
 			}
 			proc.sessionStats = stats
 			s := newTestSession(cwdNow(t), proc, conn)
-			p := s.Prompt("hello", nil)
+			p := s.Prompt("hello", nil, nil)
 			proc.emit(Event{"type": "agent_settled"})
 			if r := wait(t, p); r.Reason != StopEndTurn {
 				t.Fatalf("%s: reason = %v", tc.name, r)
@@ -107,7 +107,7 @@ func TestSessionUsage(t *testing.T) {
 		conn, proc := newFakeConn(), newFakeProc()
 		proc.sessionStatsError = errors.New("pi get_session_stats failed: unsupported")
 		s := newTestSession(cwdNow(t), proc, conn)
-		p := s.Prompt("hello", nil)
+		p := s.Prompt("hello", nil, nil)
 		proc.emit(Event{"type": "agent_settled"})
 		if r := wait(t, p); r.Reason != StopEndTurn {
 			t.Fatalf("reason = %v", r)
@@ -122,7 +122,7 @@ func TestSessionUsage(t *testing.T) {
 		// The timeout lives in Process.Request; the session sees it as an error.
 		proc.sessionStatsError = errors.New("pi get_session_stats timed out after 1000ms")
 		s := newTestSession(cwdNow(t), proc, conn)
-		p := s.Prompt("hello", nil)
+		p := s.Prompt("hello", nil, nil)
 		proc.emit(Event{"type": "agent_settled"})
 		if r := wait(t, p); r.Reason != StopEndTurn {
 			t.Fatalf("reason = %v", r)
@@ -136,7 +136,7 @@ func TestSessionUsage(t *testing.T) {
 		conn, proc := newFakeConn(), newFakeProc()
 		proc.sessionStats = SessionStats{"contextUsage": map[string]any{"tokens": 42, "contextWindow": 100}}
 		s := newTestSession(cwdNow(t), proc, conn)
-		p := s.Prompt("hello", nil)
+		p := s.Prompt("hello", nil, nil)
 		if err := s.Cancel(); err != nil {
 			t.Fatal(err)
 		}
@@ -153,9 +153,9 @@ func TestSessionQueueCancel(t *testing.T) {
 	tw(t, "component/session-queue-cancel", "PiAcpSession: cancel clears queued prompts", func(t *testing.T) {
 		conn, proc := newFakeConn(), newFakeProc()
 		s := newTestSession(cwdNow(t), proc, conn)
-		first := s.Prompt("one", nil)
-		second := s.Prompt("two", nil)
-		third := s.Prompt("three", nil)
+		first := s.Prompt("one", nil, nil)
+		second := s.Prompt("two", nil, nil)
+		third := s.Prompt("three", nil, nil)
 		eventually(t, "the first prompt", func() bool { return len(proc.promptList()) == 1 })
 		if err := s.Cancel(); err != nil {
 			t.Fatal(err)
@@ -183,15 +183,15 @@ func TestSessionQueueCancel(t *testing.T) {
 
 // test/component/session-slash-commands.test.ts
 func TestSessionSlashCommands(t *testing.T) {
-	tw(t, "component/session-slash-commands", "PiAcpSession: expands /command before sending to pi", func(t *testing.T) {
+	tw(t, "component/session-slash-commands", "PiAcpSession: sends slash commands to pi unexpanded, since pi expands them", func(t *testing.T) {
 		conn, proc := newFakeConn(), newFakeProc()
-		s := newTestSession(cwdNow(t), proc, conn, FileSlashCommand{Name: "hello", Description: "(user)", Content: "Expanded $1", Source: "(user)"})
-		p := s.Prompt("/hello world", nil)
+		s := newTestSession(cwdNow(t), proc, conn)
+		p := s.Prompt("/review \"src/a b.ts\" now", nil, nil)
 		settledTurn(proc)
 		if r := wait(t, p); r.Reason != StopEndTurn {
 			t.Fatalf("reason = %v", r)
 		}
-		if got := promptsOf(t, proc, 1); len(got) != 1 || got[0].Message != "Expanded world" {
+		if got := promptsOf(t, proc, 1); len(got) != 1 || got[0].Message != "/review \"src/a b.ts\" now" {
 			t.Fatalf("prompts = %v", got)
 		}
 	})

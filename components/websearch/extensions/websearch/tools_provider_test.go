@@ -126,12 +126,12 @@ func TestUpstream_provider_precedence(t *testing.T) {
 }
 
 func TestUnportedProviderFailsWithoutFallback(t *testing.T) {
-	providerEnv(t, `{"provider":"serpbase"}`, map[string]string{"TAVILY_API_KEY": "k"})
+	providerEnv(t, `{"provider":"tinyfish"}`, map[string]string{"TAVILY_API_KEY": "k"})
 	r, err := NewRuntime(&fakeHost{})
 	noErr(t, err)
 	n := searchProviderNet(t)
 	_, err = mustTool(t, r, "web_search").Execute(bg(), map[string]any{"query": "x", "workflow": "none"}, nil)
-	if want := refusal("SerpBase search provider"); err == nil || err.Error() != want {
+	if want := refusal("TinyFish search provider"); err == nil || err.Error() != want {
 		t.Fatalf("error = %v, want %q", err, want)
 	}
 	wantCalls(t, n)
@@ -247,15 +247,15 @@ func TestUpstream_allowed_search_providers(t *testing.T) {
 		noErr(t, err)
 		searchProviderNet(t)
 		providers := prop(t, mustTool(t, r, "web_search"), "provider")["anyOf"].([]any)[0].(map[string]any)["enum"].([]any)
-		hasSerply := false
+		hasTabstack := false
 		for _, p := range providers {
-			hasSerply = hasSerply || p == "serply"
+			hasTabstack = hasTabstack || p == "tabstack"
 		}
 		out, err := searchOnce(t, "kagi")
 		noErr(t, err)
 		if !reflect.DeepEqual(toolNames(r), []string{"web_search", "source_check", "fetch_content", "get_search_content", "web_enable"}) ||
-			!reflect.DeepEqual(r.Commands(), []string{"search"}) || !hasSerply || out.Provider != "kagi" {
-			t.Fatal(toolNames(r), r.Commands(), hasSerply, out.Provider)
+			!reflect.DeepEqual(r.Commands(), []string{"search"}) || !hasTabstack || out.Provider != "kagi" {
+			t.Fatal(toolNames(r), r.Commands(), hasTabstack, out.Provider)
 		}
 	})
 	tw(t, F, "invalid allowlists fail tool registration clearly", func(t *testing.T) {

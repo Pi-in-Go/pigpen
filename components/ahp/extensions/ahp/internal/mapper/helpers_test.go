@@ -43,10 +43,9 @@ var pi = struct {
 		return obj{"type": "message_start", "message": obj{"role": "assistant", "content": []any{}}}
 	},
 	assistantEnd: func(usage obj) obj {
-		msg := obj{"role": "assistant", "content": []any{}}
+		msg := obj{"role": "assistant", "content": []any{}, "stopReason": "stop", "provider": "test", "model": "test-model"}
 		if usage != nil {
 			msg["usage"] = usage
-			msg["model"] = "test-model"
 		}
 		return obj{"type": "message_end", "message": msg}
 	},

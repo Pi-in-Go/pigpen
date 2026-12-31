@@ -55,25 +55,56 @@ func TestSlashCommands(t *testing.T) {
 			t.Errorf("got %v", names)
 		}
 	})
-	tw(t, "unit/pi-commands", "toAvailableCommandsFromPiGetCommands: hides extension commands by default and filters skill commands", func(t *testing.T) {
+	tw(t, "unit/pi-commands", "parsePiCommands: keeps file paths, drops built-in sources and malformed entries", func(t *testing.T) {
 		data := map[string]any{"commands": []any{
-			map[string]any{"name": "x", "description": "X", "source": "extension"},
-			map[string]any{"name": "skill:foo", "description": "Foo", "source": "skill", "location": "user"},
-			map[string]any{"name": "y", "source": "prompt", "location": "project"},
+			map[string]any{"name": "x", "description": "X", "source": "extension", "sourceInfo": map[string]any{"path": "/ext/x.ts"}},
+			map[string]any{"name": "mcp", "description": "MCP", "source": "extension", "sourceInfo": map[string]any{"path": "builtin:mcp"}},
+			map[string]any{"name": "skill:foo", "description": "Foo", "source": "skill", "sourceInfo": map[string]any{"path": "/skills/foo/SKILL.md"}},
+			map[string]any{"name": "y", "source": "prompt", "sourceInfo": map[string]any{"path": "/prompts/y.md"}},
+			map[string]any{"name": "skill:sdk", "source": "skill", "sourceInfo": map[string]any{"path": "<inline:sdk>"}},
+			map[string]any{"name": "  ", "source": "prompt"},
+			nil,
 		}}
-		all := ToAvailableCommandsFromPiGetCommands(data, PiCommandsOptions{EnableSkillCommands: true})
-		jsonEqual(t, all, []any{
-			map[string]any{"name": "skill:foo", "description": "Foo"},
-			map[string]any{"name": "y", "description": "(prompt:project)"},
+		p := func(s string) *string { return &s }
+		got := ParsePiCommands(data)
+		jsonEqual(t, got, []any{
+			map[string]any{"name": "x", "description": "X", "source": "extension", "path": p("/ext/x.ts")},
+			map[string]any{"name": "mcp", "description": "MCP", "source": "extension"},
+			map[string]any{"name": "skill:foo", "description": "Foo", "source": "skill", "path": p("/skills/foo/SKILL.md")},
+			map[string]any{"name": "y", "description": "", "source": "prompt", "path": p("/prompts/y.md")},
+			map[string]any{"name": "skill:sdk", "description": "", "source": "skill"},
 		})
-		withExt := ToAvailableCommandsFromPiGetCommands(data, PiCommandsOptions{EnableSkillCommands: true, IncludeExtensionCommands: true})
-		jsonEqual(t, withExt, []any{
-			map[string]any{"name": "x", "description": "X"},
-			map[string]any{"name": "skill:foo", "description": "Foo"},
-			map[string]any{"name": "y", "description": "(prompt:project)"},
+		if got := ParsePiCommands(nil); len(got) != 0 {
+			t.Errorf("ParsePiCommands(nil) = %v", got)
+		}
+		if got := ParsePiCommands(map[string]any{"commands": "nope"}); len(got) != 0 {
+			t.Errorf("ParsePiCommands(bad) = %v", got)
+		}
+	})
+	tw(t, "unit/pi-commands", "toAvailableCommands: lists every pi command as taking optional arguments and hides skills when skill commands are off", func(t *testing.T) {
+		data := map[string]any{"commands": []any{
+			map[string]any{"name": "x", "description": "X", "source": "extension", "sourceInfo": map[string]any{"path": "/ext/x.ts"}},
+			map[string]any{"name": "mcp", "description": "MCP", "source": "extension", "sourceInfo": map[string]any{"path": "builtin:mcp"}},
+			map[string]any{"name": "skill:foo", "description": "Foo", "source": "skill", "sourceInfo": map[string]any{"path": "/skills/foo/SKILL.md"}},
+			map[string]any{"name": "y", "source": "prompt", "sourceInfo": map[string]any{"path": "/prompts/y.md"}},
+			map[string]any{"name": "skill:sdk", "source": "skill", "sourceInfo": map[string]any{"path": "<inline:sdk>"}},
+		}}
+		cmds := ParsePiCommands(data)
+		input := map[string]any{"hint": "optional arguments"}
+		jsonEqual(t, ToAvailableCommandsFromPiCommands(cmds, true), []any{
+			map[string]any{"name": "x", "description": "X", "input": input},
+			map[string]any{"name": "mcp", "description": "MCP", "input": input},
+			map[string]any{"name": "skill:foo", "description": "Foo", "input": input},
+			map[string]any{"name": "y", "description": "(prompt)", "input": input},
+			map[string]any{"name": "skill:sdk", "description": "(skill)", "input": input},
 		})
-		noSkills := ToAvailableCommandsFromPiGetCommands(data, PiCommandsOptions{EnableSkillCommands: false})
-		jsonEqual(t, noSkills, []any{map[string]any{"name": "y", "description": "(prompt:project)"}})
+		var names []string
+		for _, c := range ToAvailableCommandsFromPiCommands(cmds, false) {
+			names = append(names, c.Name)
+		}
+		if !reflect.DeepEqual(names, []string{"x", "mcp", "y"}) {
+			t.Errorf("names = %v", names)
+		}
 	})
 	t.Run("builtin commands are the eight the adapter handles itself", func(t *testing.T) {
 		var names []string

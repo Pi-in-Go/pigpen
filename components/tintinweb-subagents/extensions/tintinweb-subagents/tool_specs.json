@@ -14,6 +14,14 @@
      "description": "If true, agent gets no extension/MCP tools — only built-in tools.",
      "type": "boolean"
     },
+    "isolation": {
+     "description": "Isolation mode. Default \"off\". \"off\" runs the agent in the current checkout, the same as omitting the field. \"worktree\" creates a temporary git worktree so the agent works on an isolated copy of the repo (a copy cannot see uncommitted or staged changes in the main checkout).",
+     "enum": [
+      "off",
+      "worktree"
+     ],
+     "type": "string"
+    },
     "max_turns": {
      "description": "Maximum number of agentic turns before stopping. Omit for unlimited (default).",
      "minimum": 1,
@@ -32,7 +40,7 @@
      "type": "string"
     },
     "resume": {
-     "description": "Optional agent ID to resume from. Continues from previous context. Resumes detached like any other spawn; pass run_in_background: false to block and get the result inline. An agent can only be resumed once its current run has finished — use steer_subagent to reach one mid-run.",
+     "description": "Optional agent ID to resume from. Continues from previous context. Resumes detached like any other spawn; pass run_in_background: false to block and get the result inline. The resumed run gets a fresh max_turns budget. An agent can only be resumed once its current run has finished — use steer_subagent to reach one mid-run.",
      "type": "string"
     },
     "run_in_background": {

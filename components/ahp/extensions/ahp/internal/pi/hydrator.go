@@ -34,7 +34,9 @@ type HydratorOptions struct {
 	// WrapStore may replace the store a session file was opened into (the running session's
 	// store reads the host's live mirror instead of the file); nil keeps the file-backed store.
 	WrapStore func(sessionID string, opened SessionStore) SessionStore
-	Log       func(format string, args ...any)
+	// Metadata supplies the persisted read/archive flags of the session and its chat.
+	Metadata *MetadataStore
+	Log      func(format string, args ...any)
 }
 
 // Hydrator loads a session that exists only on disk into protocol state, on first subscription
@@ -151,9 +153,15 @@ func (h *Hydrator) hydrateSession(sessionID, session string) {
 		return
 	}
 
-	// Read, for the same reason the catalogue reports read; the reducer still clears the bit if a
-	// turn starts.
-	status := ahptypes.SessionStatusIdle | ahptypes.SessionStatusIsRead
+	// The session's one chat carries the same persisted read/archive flags.
+	readFlag, archiveFlag := h.opts.Metadata.SessionFlags(sessionID)
+	status := ahptypes.SessionStatusIdle
+	if readFlag {
+		status |= ahptypes.SessionStatusIsRead
+	}
+	if archiveFlag {
+		status |= ahptypes.SessionStatusIsArchived
+	}
 
 	// Which model this conversation was last using. The agent starts only on the first new turn,
 	// so without seeding it here the client's model picker is empty until the user has already

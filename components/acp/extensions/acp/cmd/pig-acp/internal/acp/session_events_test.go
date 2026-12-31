@@ -208,14 +208,24 @@ func TestSessionEvents(t *testing.T) {
 		Event{"type": "auto_retry_start", "attempt": 1, "maxAttempts": 3, "delayMs": 1}, "Retrying (attempt 1/3, waiting 1s)..."))
 	tw(t, "component/session-events", "PiAcpSession: falls back to a generic retry message when auto_retry_start fields are missing or malformed", retry(
 		Event{"type": "auto_retry_start", "attempt": "oops", "maxAttempts": nil, "delayMs": "bad"}, "Retrying..."))
-	tw(t, "component/session-events", "PiAcpSession: omits raw errorMessage content from surfaced auto_retry_start status text", retry(
-		Event{"type": "auto_retry_start", "attempt": 1, "maxAttempts": 4, "delayMs": 1500, "errorMessage": "provider overloaded: 529"}, "Retrying (attempt 1/4, waiting 2s)..."))
+	tw(t, "component/session-events", "PiAcpSession: reports the reason for each retry, including retries with malformed timing", func(t *testing.T) {
+		conn, proc := newFakeConn(), newFakeProc()
+		s := newTestSession(cwdNow(t), proc, conn)
+		proc.emit(Event{"type": "auto_retry_start", "attempt": 1, "maxAttempts": 4, "delayMs": 1500, "errorMessage": "  provider overloaded: 529  "})
+		proc.emit(Event{"type": "auto_retry_start", "attempt": "oops", "errorMessage": "Still unavailable"})
+		settle(t, s)
+		var texts []string
+		for _, u := range conn.all() {
+			texts = append(texts, str(u.Update["content"].(map[string]any)["text"]))
+		}
+		jsonEqual(t, texts, []any{"Retrying (attempt 1/4, waiting 2s)... provider overloaded: 529", "Retrying... Still unavailable"})
+	})
 	tw(t, "component/session-events", "PiAcpSession: emits agent_message_chunk for auto_retry_end", retry(
-		Event{"type": "auto_retry_end"}, "Retry finished, resuming."))
+		Event{"type": "auto_retry_end", "success": true}, "Retry finished, resuming."))
 	tw(t, "component/session-events", "PiAcpSession: emits agent_message_chunk for auto_compaction_start", retry(
 		Event{"type": "auto_compaction_start"}, "Context nearing limit, running automatic compaction..."))
 	tw(t, "component/session-events", "PiAcpSession: emits agent_message_chunk for auto_compaction_end", retry(
-		Event{"type": "auto_compaction_end"}, "Automatic compaction finished; context was summarized to continue the session."))
+		Event{"type": "auto_compaction_end", "result": map[string]any{"summary": "Summarized context"}, "aborted": false}, "Automatic compaction finished; context was summarized to continue the session."))
 
 	t.Run("gap F1: compaction_start and compaction_end (pi 0.84+ and PiG) produce the compaction notices", func(t *testing.T) {
 		t.Skip("owner-approved as the original (2026-10-20): pi-acp handles auto_compaction_start/auto_compaction_end, but Pi 0.84 and later (1.3.0 at pi-mono 1402973a) and PiG " +
@@ -237,19 +247,50 @@ func TestSessionEvents(t *testing.T) {
 		jsonEqual(t, got, []Update{chunk("before "), chunk("Retrying (attempt 1/2, waiting 2s)..."), chunk("after")})
 	})
 
-	tw(t, "component/session-events", "PiAcpSession: emits streamed tool locations from pi path args", func(t *testing.T) {
+	tw(t, "component/session-events", "PiAcpSession: waits for streamed tool paths to complete before emitting locations", func(t *testing.T) {
 		conn, proc := newFakeConn(), newFakeProc()
 		s := newTestSession(cwdNow(t), proc, conn)
 		proc.emit(Event{"type": "message_update", "assistantMessageEvent": map[string]any{
 			"type":     "toolcall_start",
+			"toolCall": map[string]any{"id": "t1", "name": "write", "arguments": map[string]any{"path": "/"}},
+		}})
+		proc.emit(Event{"type": "message_update", "assistantMessageEvent": map[string]any{
+			"type":     "toolcall_end",
 			"toolCall": map[string]any{"id": "t1", "name": "write", "arguments": map[string]any{"path": "/tmp/test.txt", "content": "hello"}},
 		}})
 		settle(t, s)
 		ups := conn.all()
-		if len(ups) != 1 || ups[0].Update["sessionUpdate"] != "tool_call" {
+		if len(ups) != 2 || ups[0].Update["sessionUpdate"] != "tool_call" || ups[1].Update["sessionUpdate"] != "tool_call_update" {
 			t.Fatalf("updates = %+v", ups)
 		}
-		jsonEqual(t, ups[0].Update["locations"], []any{map[string]any{"path": "/tmp/test.txt"}})
+		if _, ok := ups[0].Update["locations"]; ok {
+			t.Errorf("start locations = %v", ups[0].Update["locations"])
+		}
+		jsonEqual(t, ups[1].Update["locations"], []any{map[string]any{"path": "/tmp/test.txt"}})
+	})
+	tw(t, "component/session-events", "PiAcpSession: surfaces a streamed tool call from the slim toolcall_start of pi >= 0.84", func(t *testing.T) {
+		conn, proc := newFakeConn(), newFakeProc()
+		s := newTestSession(cwdNow(t), proc, conn)
+		proc.emit(Event{"type": "message_update", "assistantMessageEvent": map[string]any{
+			"type": "toolcall_start", "contentIndex": 0, "id": "t1", "toolName": "write"}})
+		proc.emit(Event{"type": "message_update", "assistantMessageEvent": map[string]any{
+			"type": "toolcall_delta", "contentIndex": 0, "delta": `{"path":"/tm`}})
+		proc.emit(Event{"type": "message_update", "assistantMessageEvent": map[string]any{
+			"type": "toolcall_end", "contentIndex": 0,
+			"toolCall": map[string]any{"type": "toolCall", "id": "t1", "name": "write", "arguments": map[string]any{"path": "/tmp/test.txt", "content": "hi"}}}})
+		settle(t, s)
+		ups := conn.all()
+		if len(ups) != 2 {
+			t.Fatalf("updates = %+v", ups)
+		}
+		if ups[0].Update["sessionUpdate"] != "tool_call" || ups[0].Update["toolCallId"] != "t1" || ups[0].Update["title"] != "write" || ups[0].Update["kind"] != "edit" || ups[0].Update["status"] != "pending" {
+			t.Errorf("first = %v", ups[0].Update)
+		}
+		if ups[1].Update["sessionUpdate"] != "tool_call_update" {
+			t.Errorf("second = %v", ups[1].Update)
+		}
+		jsonEqual(t, ups[1].Update["locations"], []any{map[string]any{"path": "/tmp/test.txt"}})
+		jsonEqual(t, ups[1].Update["rawInput"], map[string]any{"path": "/tmp/test.txt", "content": "hi"})
 	})
 
 	editLine := func(file string, args map[string]any, wantLine int) func(*testing.T) {
@@ -286,7 +327,7 @@ func TestSessionEvents(t *testing.T) {
 	tw(t, "component/session-events", "PiAcpSession: prompt stays open through retry runs until agent_settled", func(t *testing.T) {
 		conn, proc := newFakeConn(), newFakeProc()
 		s := newTestSession(cwdNow(t), proc, conn)
-		p := s.Prompt("hello", nil)
+		p := s.Prompt("hello", nil, nil)
 		proc.emit(Event{"type": "agent_start"})
 		proc.emit(Event{"type": "auto_retry_start", "attempt": 1, "maxAttempts": 3, "delayMs": 2000})
 		proc.emit(Event{"type": "agent_end", "willRetry": true})
@@ -318,7 +359,7 @@ func TestSessionEvents(t *testing.T) {
 		s.SetStartupInfo(notice)
 		s.SendStartupInfoIfPending()
 		settle(t, s)
-		p := s.Prompt("hello", nil)
+		p := s.Prompt("hello", nil, nil)
 		eventually(t, "the prompt", func() bool { return len(proc.promptList()) == 1 })
 		if got := promptsOf(t, proc, 1); got[0].Message != "hello" {
 			t.Errorf("prompt = %v", got)
@@ -346,7 +387,7 @@ func TestSessionEvents(t *testing.T) {
 	tw(t, "component/session-events", "PiAcpSession: cancel flips stopReason to cancelled", func(t *testing.T) {
 		conn, proc := newFakeConn(), newFakeProc()
 		s := newTestSession(cwdNow(t), proc, conn)
-		p := s.Prompt("hello", nil)
+		p := s.Prompt("hello", nil, nil)
 		if err := s.Cancel(); err != nil {
 			t.Fatal(err)
 		}
@@ -360,8 +401,8 @@ func TestSessionEvents(t *testing.T) {
 	tw(t, "component/session-events", "PiAcpSession: queues concurrent prompt and starts it after agent_settled", func(t *testing.T) {
 		conn, proc := newFakeConn(), newFakeProc()
 		s := newTestSession(cwdNow(t), proc, conn)
-		first := s.Prompt("one", nil)
-		second := s.Prompt("two", nil)
+		first := s.Prompt("one", nil, nil)
+		second := s.Prompt("two", nil, nil)
 		eventually(t, "the first prompt", func() bool { return len(proc.promptList()) >= 1 })
 		if got := promptsOf(t, proc, 1); len(got) != 1 || got[0].Message != "one" {
 			t.Fatalf("prompts = %v", got)
@@ -383,8 +424,8 @@ func TestSessionEvents(t *testing.T) {
 	tw(t, "component/session-events", "PiAcpSession: cancel clears queued prompts", func(t *testing.T) {
 		conn, proc := newFakeConn(), newFakeProc()
 		s := newTestSession(cwdNow(t), proc, conn)
-		first := s.Prompt("one", nil)
-		second := s.Prompt("two", nil)
+		first := s.Prompt("one", nil, nil)
+		second := s.Prompt("two", nil, nil)
 		eventually(t, "the first prompt", func() bool { return len(proc.promptList()) == 1 })
 		if err := s.Cancel(); err != nil {
 			t.Fatal(err)
@@ -396,12 +437,12 @@ func TestSessionEvents(t *testing.T) {
 		}
 	})
 
-	tw(t, "component/session-events", "PiAcpSession: expands /command before sending to pi", func(t *testing.T) {
+	tw(t, "component/session-events", "PiAcpSession: sends slash commands to pi unexpanded, since pi expands them", func(t *testing.T) {
 		conn, proc := newFakeConn(), newFakeProc()
-		s := newTestSession(cwdNow(t), proc, conn, FileSlashCommand{Name: "hello", Description: "test", Content: "Say hello to $1", Source: "(project)"})
-		p := s.Prompt("/hello world", nil)
+		s := newTestSession(cwdNow(t), proc, conn)
+		p := s.Prompt("/review \"src/a b.ts\" now", nil, nil)
 		eventually(t, "the prompt", func() bool { return len(proc.promptList()) == 1 })
-		if got := promptsOf(t, proc, 1); got[0].Message != "Say hello to world" {
+		if got := promptsOf(t, proc, 1); got[0].Message != "/review \"src/a b.ts\" now" {
 			t.Errorf("prompt = %q", got[0].Message)
 		}
 		settledTurn(proc)

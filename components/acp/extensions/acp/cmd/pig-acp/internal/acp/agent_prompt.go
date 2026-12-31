@@ -1,7 +1,6 @@
 package acp
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -17,10 +16,28 @@ func (a *Agent) say(sessionID, text string) error {
 
 func endTurn() (PromptResponse, error) { return PromptResponse{StopReason: StopEndTurn}, nil }
 
+// commandText strips leading whitespace before a slash command, as pig's terminal does before
+// looking for a command; its RPC prompt and steer do not. Other messages keep their whitespace.
+func commandText(message string) string {
+	trimmed := strings.TrimLeftFunc(message, isJSSpace)
+	if strings.HasPrefix(trimmed, "/") {
+		return trimmed
+	}
+	return message
+}
+
 // Prompt runs one prompt turn, or an adapter-side slash command (compact, session, name, steering,
 // follow-up, changelog, export, autocompact). Those never reach the model.
 func (a *Agent) Prompt(req PromptRequest) (PromptResponse, error) {
-	sess, err := a.restoreSession(req.SessionID, "", nil)
+	resp, err := a.runPrompt(req)
+	if err != nil {
+		return PromptResponse{}, promptErrorFor(err, a.authSupport())
+	}
+	return resp, nil
+}
+
+func (a *Agent) runPrompt(req PromptRequest) (PromptResponse, error) {
+	sess, err := a.restoreSession(req.SessionID, "", nil, true)
 	if err != nil {
 		return PromptResponse{}, err
 	}
@@ -39,11 +56,8 @@ func (a *Agent) Prompt(req PromptRequest) (PromptResponse, error) {
 		}
 	}
 
-	result := <-sess.Prompt(message, images)
+	result := <-sess.Prompt(commandText(message), images, PromptToSessionTitle(req.Prompt))
 	if result.Err != nil {
-		if errors.Is(result.Err, errAuthFailure) {
-			return PromptResponse{}, a.authRequired()
-		}
 		return PromptResponse{}, result.Err
 	}
 	reason := result.Reason
@@ -57,6 +71,47 @@ func (a *Agent) Prompt(req PromptRequest) (PromptResponse, error) {
 	return PromptResponse{StopReason: reason}, nil
 }
 
+// steering implements the `_session/steering` extension: inject into a running turn, or behave
+// like a prompt when idle.
+func (a *Agent) steering(params map[string]any) (map[string]any, error) {
+	sessionID, _ := params["sessionId"].(string)
+	rawPrompt, ok := params["prompt"].([]any)
+	if sessionID == "" || !ok {
+		return nil, ErrInvalidParams(nil, "sessionId and prompt are required")
+	}
+	prompt := make([]ContentBlock, 0, len(rawPrompt))
+	for _, item := range rawPrompt {
+		if b := asObject(item); b != nil {
+			prompt = append(prompt, b)
+		}
+	}
+	sess, err := a.restoreSession(sessionID, "", nil, true)
+	if err != nil {
+		return nil, err
+	}
+	if sess.IsRunning() {
+		message, images := PromptToPiMessage(prompt)
+		if err := sess.Steer(commandText(message), images); err != nil {
+			return map[string]any{"outcome": "failed"}, nil
+		}
+		return map[string]any{"outcome": "injected"}, nil
+	}
+	if meta := asObject(params["_meta"]); meta != nil {
+		if st := asObject(meta["steering"]); st != nil && st["idleBehavior"] == "promptRequired" {
+			return map[string]any{"outcome": "promptRequired", "reason": "noRunningTurn"}, nil
+		}
+	}
+	if sess.IsClosed() {
+		return map[string]any{"outcome": "failed"}, nil
+	}
+	// Idle: run it as an ordinary prompt. No prompt response is owed, so errors are shown as text.
+	go func() {
+		if _, err := a.runPrompt(PromptRequest{SessionID: sessionID, Prompt: prompt}); err != nil {
+			_ = a.conn.SessionUpdate(sessionID, textChunk("agent_message_chunk", "Error: "+ToPromptError(err).Message))
+		}
+	}()
+	return map[string]any{"outcome": "startedNewTurn", "detached": true}, nil
+}
 func isJSSpace(r rune) bool { return jsTrim(string(r)) == "" }
 
 func (a *Agent) builtin(sess ActiveSession, cmd string, args []string) (bool, PromptResponse, error) {
@@ -100,16 +155,13 @@ func (a *Agent) builtin(sess ActiveSession, cmd string, args []string) (bool, Pr
 		if name == "" {
 			return done(a.say(id, "Usage: /name <name>"))
 		}
-		if err := proc.SetSessionName(name); err != nil {
+		if err := sess.SetSessionName(name); err != nil {
 			msg := err.Error()
 			hint := ""
 			if strings.Contains(strings.ToLower(msg), "set_session_name") {
 				hint = " This requires a newer pi version that supports `set_session_name` in RPC mode."
 			}
 			return done(a.say(id, "Failed to set session name: "+msg+hint))
-		}
-		if err := a.send(id, Update{"sessionUpdate": "session_info_update", "title": name, "updatedAt": nowISO()}); err != nil {
-			return done(err)
 		}
 		return done(a.say(id, "Session name set: "+name))
 
@@ -227,7 +279,7 @@ func (a *Agent) deliveryMode(sess ActiveSession, label, cmd, stateKey string, ar
 // changelogRefusal is what /changelog says when no CHANGELOG.md sits beside the pig binary (PiG
 // binaries embed theirs and expose no accessor: PORT.md F3).
 const changelogRefusal = "@pi-in-go/pigpen-acp (Go port) does not support /changelog without a CHANGELOG.md beside the pig binary yet. " +
-	"Install the original extension, git:github.com/svkozak/pi-acp@b0581c9c1d675e634234674484247008b03d69b4, which runs unchanged in PiG."
+	"Install the original extension, git:github.com/svkozak/pi-acp@0f7cafcf761949d6b9a5d2d8e9a4d90a279066f1, which runs unchanged in PiG."
 
 func (a *Agent) changelog(id string) error {
 	var path string

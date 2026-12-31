@@ -63,6 +63,7 @@ const (
 	ActionTypeChatQueuedMessagesReordered         ActionType = "chat/queuedMessagesReordered"
 	ActionTypeChatDraftChanged                    ActionType = "chat/draftChanged"
 	ActionTypeChatIsArchivedChanged               ActionType = "chat/isArchivedChanged"
+	ActionTypeChatIsReadChanged                   ActionType = "chat/isReadChanged"
 	ActionTypeChatInputRequested                  ActionType = "chat/inputRequested"
 	ActionTypeChatInputAnswerChanged              ActionType = "chat/inputAnswerChanged"
 	ActionTypeChatInputCompleted                  ActionType = "chat/inputCompleted"
@@ -696,6 +697,10 @@ type ChatReasoningAction struct {
 	PartId string `json:"partId"`
 	// Reasoning text chunk
 	Content string `json:"content"`
+	// Producer-recorded ISO 8601 start of the reasoning interval
+	StartedAt *string `json:"startedAt,omitempty"`
+	// Final elapsed reasoning time in non-negative integer milliseconds
+	Duration *int64 `json:"duration,omitempty"`
 	// Additional provider-specific metadata for this action.
 	//
 	// Clients MAY look for well-known keys here to provide enhanced UI, and
@@ -777,6 +782,13 @@ type ChatIsArchivedChangedAction struct {
 	Type ActionType `json:"type"`
 	// Whether the chat is archived
 	IsArchived bool `json:"isArchived"`
+}
+
+// The read state of the chat changed.
+type ChatIsReadChangedAction struct {
+	Type ActionType `json:"type"`
+	// Whether the chat has been read
+	IsRead bool `json:"isRead"`
 }
 
 // A session requested input from the user.
@@ -1751,6 +1763,7 @@ func (*ChatPendingMessageRemovedAction) isStateAction()           {}
 func (*ChatQueuedMessagesReorderedAction) isStateAction()         {}
 func (*ChatDraftChangedAction) isStateAction()                    {}
 func (*ChatIsArchivedChangedAction) isStateAction()               {}
+func (*ChatIsReadChangedAction) isStateAction()                   {}
 func (*ChatInputRequestedAction) isStateAction()                  {}
 func (*ChatInputAnswerChangedAction) isStateAction()              {}
 func (*ChatInputCompletedAction) isStateAction()                  {}
@@ -2036,6 +2049,12 @@ func (u *StateAction) UnmarshalJSON(data []byte) error {
 		u.Value = &value
 	case "chat/isArchivedChanged":
 		var value ChatIsArchivedChangedAction
+		if err := json.Unmarshal(data, &value); err != nil {
+			return err
+		}
+		u.Value = &value
+	case "chat/isReadChanged":
+		var value ChatIsReadChangedAction
 		if err := json.Unmarshal(data, &value); err != nil {
 			return err
 		}

@@ -3,6 +3,7 @@ package acp
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -23,6 +24,11 @@ func expandTilde(p string) string {
 	}
 	if rest, ok := strings.CutPrefix(p, "~/"); ok {
 		return filepath.Join(userHome(), rest)
+	}
+	if runtime.GOOS == "windows" {
+		if rest, ok := strings.CutPrefix(p, `~\`); ok {
+			return filepath.Join(userHome(), rest)
+		}
 	}
 	return p
 }

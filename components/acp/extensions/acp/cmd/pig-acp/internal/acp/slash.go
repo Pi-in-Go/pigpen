@@ -208,36 +208,30 @@ func MergeCommands(a, b []AvailableCommand) []AvailableCommand {
 	return out
 }
 
-// PiCommandsOptions select which `get_commands` entries are advertised.
-type PiCommandsOptions struct {
-	EnableSkillCommands      bool
-	IncludeExtensionCommands bool
+// PiCommand is a command from pig's `get_commands`: an extension command, a prompt template or a skill.
+type PiCommand struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Source      string `json:"source"`
+	// Path is the file that defines the command (absent for built-in extensions).
+	Path *string `json:"path,omitempty"`
 }
 
-func describeFallback(c map[string]any) string {
-	var parts []string
-	if s, _ := c["source"].(string); s != "" {
-		parts = append(parts, s)
-	}
-	if s, _ := c["location"].(string); s != "" {
-		parts = append(parts, s)
-	}
-	if len(parts) == 0 {
-		return "(command)"
-	}
-	return "(" + strings.Join(parts, ":") + ")"
-}
+var syntheticPiPath = regexp.MustCompile(`^(builtin:|<)`)
 
-// ToAvailableCommandsFromPiGetCommands converts `get_commands` data.
-func ToAvailableCommandsFromPiGetCommands(data any, opts PiCommandsOptions) []AvailableCommand {
+// ParsePiCommands parses a `get_commands` response, dropping malformed entries.
+func ParsePiCommands(data any) []PiCommand {
 	root := asObject(data)
 	raw, ok := root["commands"].([]any)
 	if !ok {
-		raw, _ = asObject(root["data"])["commands"].([]any)
+		return []PiCommand{}
 	}
-	out := []AvailableCommand{}
+	out := []PiCommand{}
 	for _, item := range raw {
 		c := asObject(item)
+		if c == nil {
+			continue
+		}
 		name := ""
 		if s, ok := c["name"].(string); ok {
 			name = jsTrim(s)
@@ -245,20 +239,43 @@ func ToAvailableCommandsFromPiGetCommands(data any, opts PiCommandsOptions) []Av
 		if name == "" {
 			continue
 		}
-		if src, _ := c["source"].(string); !opts.IncludeExtensionCommands && src == "extension" {
-			continue
+		source := ""
+		if s, ok := c["source"].(string); ok {
+			source = s
 		}
-		if !opts.EnableSkillCommands && strings.HasPrefix(name, "skill:") {
-			continue
+		var path *string
+		if sourceInfo := asObject(c["sourceInfo"]); sourceInfo != nil {
+			if p, ok := sourceInfo["path"].(string); ok && p != "" && !syntheticPiPath.MatchString(p) {
+				path = &p
+			}
 		}
 		desc := ""
 		if s, ok := c["description"].(string); ok {
 			desc = jsTrim(s)
 		}
-		if desc == "" {
-			desc = describeFallback(c)
+		out = append(out, PiCommand{Name: name, Description: desc, Source: source, Path: path})
+	}
+	return out
+}
+
+// ToAvailableCommandsFromPiCommands converts pig's commands to ACP available commands.
+func ToAvailableCommandsFromPiCommands(commands []PiCommand, enableSkillCommands bool) []AvailableCommand {
+	out := []AvailableCommand{}
+	for _, c := range commands {
+		if !enableSkillCommands && c.Source == "skill" {
+			continue
 		}
-		out = append(out, AvailableCommand{Name: name, Description: desc})
+		desc := c.Description
+		if desc == "" {
+			src := c.Source
+			if src == "" {
+				src = "command"
+			}
+			desc = "(" + src + ")"
+		}
+		// pig doesn't report which commands take arguments. Without an input, Zed sends the
+		// command as soon as it is picked, leaving no chance to type any.
+		out = append(out, AvailableCommand{Name: c.Name, Description: desc, Input: map[string]any{"hint": "optional arguments"}})
 	}
 	return out
 }

@@ -8,16 +8,18 @@ import (
 	"strings"
 )
 
-// The subagents.json settings this port honors: maxConcurrent, defaultMaxTurns, graceTurns, fallbackSubagent and
-// disableDefaultAgents. The global file (<agent dir>/subagents.json) is read first, the project file
-// (<cwd>/.pi/subagents.json) overrides it. A field of the wrong shape is dropped, silently, as in the original.
-// upstream: src/settings.ts (sanitize, loadSettings).
+// The subagents.json settings this port honors: maxConcurrent, defaultMaxTurns, graceTurns, fallbackSubagent,
+// disableDefaultAgents, sessionLayout and cacheRetention. The global file (<agent dir>/subagents.json) is read
+// first, the project file (<cwd>/.pi/subagents.json) overrides it. A field of the wrong shape is dropped, silently,
+// as in the original. upstream: src/settings.ts (sanitize, loadSettings).
 type settings struct {
 	MaxConcurrent        int // 0: unset
 	DefaultMaxTurns      *int
 	GraceTurns           int // 0: unset
 	FallbackSubagent     *string
 	DisableDefaultAgents *bool
+	SessionLayout        string // "per-parent" (default) or "flat"
+	CacheRetention       string // "inherit" (default), "none", "short" or "long"
 }
 
 const (
@@ -63,6 +65,12 @@ func sanitizeSettings(raw any) settings {
 			out.FallbackSubagent = &s
 		}
 	}
+	if v, ok := r["sessionLayout"].(string); ok && (v == "per-parent" || v == "flat") {
+		out.SessionLayout = v
+	}
+	if v, ok := r["cacheRetention"].(string); ok && (v == "inherit" || v == "none" || v == "short" || v == "long") {
+		out.CacheRetention = v
+	}
 	return out
 }
 
@@ -96,6 +104,12 @@ func loadSettings(cwd string) settings {
 	}
 	if p.DisableDefaultAgents != nil {
 		s.DisableDefaultAgents = p.DisableDefaultAgents
+	}
+	if p.SessionLayout != "" {
+		s.SessionLayout = p.SessionLayout
+	}
+	if p.CacheRetention != "" {
+		s.CacheRetention = p.CacheRetention
 	}
 	return s
 }

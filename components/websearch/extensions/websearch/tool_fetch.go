@@ -41,6 +41,9 @@ func (r *Runtime) fetchContent(ctx context.Context, params map[string]any, updat
 	}
 	if !sliceHas(r.cfg.AllowedModes, mode) {
 		msg := fmt.Sprintf(`Fetch mode "%s" is disabled by fetch.allowedModes.`, mode)
+		if r.cfg.RetrievalOnly.Enabled && isModelFetchMode(mode) {
+			msg = retrievalOnlyError(fmt.Sprintf("Fetch mode %q", mode), r.cfg.RetrievalOnly).Error()
+		}
 		return errorOutput(msg, msg, nil), nil
 	}
 	ctx, err = ScopeProxy(ctx, opts.Proxy)
@@ -72,7 +75,7 @@ func (r *Runtime) fetchContent(ctx context.Context, params map[string]any, updat
 		update(textOutput(fmt.Sprintf("Fetching %d URL(s)...", len(urlList)), map[string]any{"phase": "fetch", "progress": 0}))
 	}
 
-	ex := ExtractOptions{Mode: mode, Frames: opts.Frames, Timestamp: opts.Timestamp, ForceClone: opts.ForceClone != nil && *opts.ForceClone, Model: opts.Model, ToolNames: r.registeredNames()}
+	ex := ExtractOptions{Mode: mode, Frames: opts.Frames, Timestamp: opts.Timestamp, ForceClone: opts.ForceClone != nil && *opts.ForceClone, Model: opts.Model, ToolNames: r.registeredNames(), Redirects: opts.Redirects}
 	ex.Prompt = opts.Prompt
 	fetched := FetchAllContent(ctx, urlList, ex)
 	if ctx.Err() != nil {

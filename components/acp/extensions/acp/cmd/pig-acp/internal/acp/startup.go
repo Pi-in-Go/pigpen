@@ -128,10 +128,12 @@ func skillsFromRoot(root string) []string {
 }
 
 // BuildStartupInfo builds the markdown "startup info" block (the original's buildStartupInfo).
-func BuildStartupInfo(cwd, piCommand, updateNotice string) string {
+// Skills and prompts come from pig's get_commands list, so pig's trust, settings and packages are
+// already applied; nil commands (pig could not list them) leaves both sections out.
+func BuildStartupInfo(cwd string, piCommands []PiCommand, piVersion, updateNotice string) string {
 	var md []string
-	if v := pigVersionHeader(piCommand); v != "" {
-		md = append(md, "pig v"+v, "---", "")
+	if piVersion != "" {
+		md = append(md, "pig v"+piVersion, "---", "")
 	}
 	addSection := func(title string, items []string) {
 		var cleaned []string
@@ -158,15 +160,21 @@ func BuildStartupInfo(cwd, piCommand, updateNotice string) string {
 	addSection("Context", context)
 
 	var skills []string
-	skills = append(skills, skillsFromRoot(filepath.Join(AgentDir(), "skills"))...)
-	skills = append(skills, skillsFromRoot(filepath.Join(userHome(), ".agents", "skills"))...)
-	skills = append(skills, skillsFromRoot(filepath.Join(cwd, ProjectDirName(), "skills"))...)
+	for _, c := range piCommands {
+		if c.Source == "skill" {
+			if c.Path != nil {
+				skills = append(skills, *c.Path)
+			} else {
+				skills = append(skills, c.Name)
+			}
+		}
+	}
 	addSection("Skills", skills)
 
 	var prompts []string
-	for _, f := range readDirNames(filepath.Join(AgentDir(), "prompts")) {
-		if strings.HasSuffix(f, ".md") {
-			prompts = append(prompts, "/"+strings.TrimSuffix(f, ".md"))
+	for _, c := range piCommands {
+		if c.Source == "prompt" {
+			prompts = append(prompts, "/"+c.Name)
 		}
 	}
 	addSection("Prompts", prompts)

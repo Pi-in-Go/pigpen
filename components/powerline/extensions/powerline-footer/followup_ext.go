@@ -4,7 +4,7 @@ import (
 	"context"
 	"os"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // The SDK wiring of auto follow-up. upstream: index.ts 1990-2062 (before_agent_start, the input handler), 1836 and 1902 (the

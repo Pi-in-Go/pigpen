@@ -2,7 +2,7 @@
 // herdr scenario can observe the blocked state.
 package ask
 
-import sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+import sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 
 func Extension() *sdk.Extension {
 	e := sdk.New("ask")

@@ -6,7 +6,7 @@ import (
 	"math"
 	"strings"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // ported from goal-core-tools.ts: get_goal, create_goal and update_goal.

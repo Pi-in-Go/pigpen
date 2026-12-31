@@ -13,7 +13,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 	"github.com/MichaelKinsy/pigpen/pig-music/music"
 	"github.com/MichaelKinsy/pigpen/pig-music/teahost"
 	"github.com/MichaelKinsy/pigpen/pig-music/ui"

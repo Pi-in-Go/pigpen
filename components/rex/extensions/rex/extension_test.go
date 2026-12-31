@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 
 	rex "github.com/MichaelKinsy/pigpen/components/rex/extensions/rex"
 )
@@ -223,25 +223,35 @@ func (h *fakeHost) fire(event string, data map[string]any) *wireResponse {
 	}
 }
 
-func (h *fakeHost) fireBeforeAgentStart(prompt string) (string, *wireResponse) {
+func (h *fakeHost) fireBeforeAgentStart(prompt string) (map[string]any, *wireResponse) {
+	return h.fireBeforeAgentStartWithSections(prompt, nil)
+}
+
+func (h *fakeHost) fireBeforeAgentStartWithSections(prompt string, initialSections map[string]string) (map[string]any, *wireResponse) {
 	h.t.Helper()
 	h.mu.Lock()
 	base := h.systemPrompt
 	h.mu.Unlock()
+	opts := map[string]any{}
+	if initialSections != nil {
+		opts["sections"] = initialSections
+	}
 	resp := h.fire("before_agent_start", map[string]any{
 		"prompt":              prompt,
 		"systemPrompt":        base,
-		"systemPromptOptions": map[string]any{},
+		"systemPromptOptions": opts,
 	})
 	if resp == nil || resp.Error != nil {
-		return "", resp
+		return nil, resp
 	}
+	// Verify the extension never returns a forced systemPrompt override.
 	if inner, ok := resp.Result["_pigPromptResult"].(map[string]any); ok {
-		got, _ := inner["systemPrompt"].(string)
-		return got, resp
+		if sp, exists := inner["systemPrompt"]; exists {
+			h.t.Fatalf("before_agent_start must not return systemPrompt (forces full prompt override), got %#v", sp)
+		}
 	}
-	got, _ := resp.Result["systemPrompt"].(string)
-	return got, resp
+	sections, _ := resp.Result["_pigPromptSections"].(map[string]any)
+	return sections, resp
 }
 
 func (h *fakeHost) stop() {
@@ -386,16 +396,20 @@ JSON`)
 		t.Fatalf("second session_start returned error: %+v", resp)
 	}
 
-	got, before := h.fireBeforeAgentStart("hi")
+	sections, before := h.fireBeforeAgentStartWithSections("hi", map[string]string{"other_ext": "keep me"})
 	if before == nil || before.Error != nil {
 		t.Fatalf("before_agent_start error: %+v", before)
 	}
 	wantLine := "You are running in a Rex terminal: session session:demo-1, tab window:demo-2, pane block:demo-3."
-	want := "BASE PROMPT\n\n" + wantLine
-	if got != want {
-		t.Fatalf("systemPrompt mismatch:\ngot:  %q\nwant: %q", got, want)
+	if got, _ := sections[rex.RexContextSection].(string); got != wantLine {
+		t.Fatalf("%s section mismatch:\ngot:  %q\nwant: %q", rex.RexContextSection, got, wantLine)
 	}
-
+	if got, _ := sections["other_ext"].(string); got != "keep me" {
+		t.Fatalf("existing section must be preserved, got %q", got)
+	}
+	if before.Result["_pigPromptResult"] != nil {
+		t.Fatalf("expected nil _pigPromptResult (no ForceSystemPrompt), got %#v", before.Result["_pigPromptResult"])
+	}
 	calls := readCalls(t, callsFile)
 	if len(calls) != 1 {
 		t.Fatalf("expected rex to be invoked once, got %d calls: %v", len(calls), calls)
@@ -421,26 +435,37 @@ JSON`)
 	h := startHost(t, ext, "BASE")
 
 	h.fire("session_start", map[string]any{"reason": "startup"})
-	got, before := h.fireBeforeAgentStart("hi")
+	sections, before := h.fireBeforeAgentStart("hi")
 	if before == nil || before.Error != nil {
 		t.Fatalf("before_agent_start error: %+v", before)
 	}
-	want := "BASE\n\nYou are running in a Rex terminal: session session:demo-1, pane block:demo-3."
-	if got != want {
-		t.Fatalf("systemPrompt mismatch:\ngot:  %q\nwant: %q", got, want)
+	want := "You are running in a Rex terminal: session session:demo-1, pane block:demo-3."
+	if got, _ := sections[rex.RexContextSection].(string); got != want {
+		t.Fatalf("%s section mismatch:\ngot:  %q\nwant: %q", rex.RexContextSection, got, want)
 	}
 }
 
-func TestBeforeAgentStartDoesNotReplacePromptOnGetSystemPromptError(t *testing.T) {
-	res, err := rex.AppendContextLineForTest(
-		"You are running in a Rex terminal: session session:1, tab window:2, pane block:3.",
-		func() (string, error) { return "", errors.New("host unavailable") },
-	)
-	if err != nil {
-		t.Fatalf("before_agent_start must not return an error on GetSystemPrompt failure: %v", err)
-	}
-	if res != nil {
-		t.Fatalf("expected nil result when GetSystemPrompt fails (must not replace system prompt), got %#v", res)
+func TestSetContextSectionHandlesMissingPromptOptions(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		data map[string]any
+	}{
+		{name: "nil-data", data: nil},
+		{name: "missing-options", data: map[string]any{}},
+		{name: "missing-sections", data: map[string]any{"systemPromptOptions": map[string]any{}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := rex.SetContextSectionForTest(
+				"You are running in a Rex terminal: session session:1, tab window:2, pane block:3.",
+				tc.data,
+			)
+			if err != nil {
+				t.Fatalf("must not error on %s: %v", tc.name, err)
+			}
+			if res != nil {
+				t.Fatalf("expected nil result on %s, got %#v", tc.name, res)
+			}
+		})
 	}
 }
 
@@ -467,32 +492,32 @@ func TestSessionStartAsyncProbeNonBlockingAndSecondRunReceivesResult(t *testing.
 	}
 
 	// Run 1: before_agent_start stops waiting after 50ms and injects nothing.
-	got1, before1 := h.fireBeforeAgentStart("run 1")
+	sections1, before1 := h.fireBeforeAgentStart("run 1")
 	if before1 == nil || before1.Error != nil {
 		t.Fatalf("run 1 before_agent_start error: %+v", before1)
 	}
-	if got1 != "" || before1.Result["_pigPromptResult"] != nil {
-		t.Fatalf("run 1 expected nil _pigPromptResult while probe still running, got %q (%+v)", got1, before1.Result)
+	if got1, _ := sections1[rex.RexContextSection].(string); got1 != "" || before1.Result["_pigPromptResult"] != nil {
+		t.Fatalf("run 1 expected no %s section while probe still running, got %q (%+v)", rex.RexContextSection, got1, before1.Result)
 	}
 
 	// Poll until the 1s fake rex probe finishes (shell startup + sleep 1 can exceed 1.1s on macOS),
 	// then run 2 must receive the result.
-	want := "BASE\n\nYou are running in a Rex terminal: session session:async-1, tab window:async-2, pane block:async-3."
+	want := "You are running in a Rex terminal: session session:async-1, tab window:async-2, pane block:async-3."
 	var got2 string
 	deadline := time.Now().Add(3 * time.Second)
 	for {
-		var before2 *wireResponse
-		got2, before2 = h.fireBeforeAgentStart("run 2")
+		sections2, before2 := h.fireBeforeAgentStart("run 2")
 		if before2 == nil || before2.Error != nil {
 			t.Fatalf("run 2 before_agent_start error: %+v", before2)
 		}
+		got2, _ = sections2[rex.RexContextSection].(string)
 		if got2 == want || time.Now().After(deadline) {
 			break
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
 	if got2 != want {
-		t.Fatalf("run 2 systemPrompt mismatch:\ngot:  %q\nwant: %q", got2, want)
+		t.Fatalf("run 2 %s section mismatch:\ngot:  %q\nwant: %q", rex.RexContextSection, got2, want)
 	}
 }
 
@@ -516,13 +541,12 @@ JSON`)
 	if resp == nil || resp.Error != nil {
 		t.Fatalf("session_start must not error: %+v", resp)
 	}
-	got, before := h.fireBeforeAgentStart("hi")
+	sections, before := h.fireBeforeAgentStart("hi")
 	if before == nil || before.Error != nil {
 		t.Fatalf("before_agent_start must not error: %+v", before)
 	}
-	want := "BASE\n\n" + rex.UnknownPaneFallbackLine
-	if got != want {
-		t.Fatalf("systemPrompt mismatch:\ngot:  %q\nwant: %q", got, want)
+	if got, _ := sections[rex.RexContextSection].(string); got != rex.UnknownPaneFallbackLine {
+		t.Fatalf("%s section mismatch:\ngot:  %q\nwant: %q", rex.RexContextSection, got, rex.UnknownPaneFallbackLine)
 	}
 }
 
@@ -541,13 +565,12 @@ func TestWhoamiSlowTimesOutCleanlyWithNoAnswerFallback(t *testing.T) {
 		t.Fatalf("session_start must not error on timeout: %+v", resp)
 	}
 
-	got, before := h.fireBeforeAgentStart("hi")
+	sections, before := h.fireBeforeAgentStart("hi")
 	if before == nil || before.Error != nil {
 		t.Fatalf("before_agent_start must not error: %+v", before)
 	}
-	want := "BASE\n\n" + rex.NoAnswerFallbackLine
-	if got != want {
-		t.Fatalf("systemPrompt mismatch:\ngot:  %q\nwant: %q", got, want)
+	if got, _ := sections[rex.RexContextSection].(string); got != rex.NoAnswerFallbackLine {
+		t.Fatalf("%s section mismatch:\ngot:  %q\nwant: %q", rex.RexContextSection, got, rex.NoAnswerFallbackLine)
 	}
 }
 
@@ -573,13 +596,12 @@ func TestWhoamiGarbageAndNonZeroExitEmitNoAnswerFallback(t *testing.T) {
 			if resp == nil || resp.Error != nil {
 				t.Fatalf("session_start must not error: %+v", resp)
 			}
-			got, before := h.fireBeforeAgentStart("hi")
+			sections, before := h.fireBeforeAgentStart("hi")
 			if before == nil || before.Error != nil {
 				t.Fatalf("before_agent_start must not error: %+v", before)
 			}
-			want := "BASE\n\n" + rex.NoAnswerFallbackLine
-			if got != want {
-				t.Fatalf("systemPrompt mismatch:\ngot:  %q\nwant: %q", got, want)
+			if got, _ := sections[rex.RexContextSection].(string); got != rex.NoAnswerFallbackLine {
+				t.Fatalf("%s section mismatch:\ngot:  %q\nwant: %q", rex.RexContextSection, got, rex.NoAnswerFallbackLine)
 			}
 		})
 	}
@@ -635,12 +657,189 @@ printf '{"session_id":"session:01next","window_id":"window:02next","block_id":"b
 	if resp := h.fire("session_start", map[string]any{"reason": "new"}); resp == nil || resp.Error != nil {
 		t.Fatalf("second session_start: %+v", resp)
 	}
-	got, before := h.fireBeforeAgentStart("hi")
+	sections, before := h.fireBeforeAgentStart("hi")
 	if before == nil || before.Error != nil {
 		t.Fatalf("before_agent_start: %+v", before)
 	}
-	want := "BASE\n\nYou are running in a Rex terminal: session session:01next, tab window:02next, pane block:03next."
-	if got != want {
-		t.Fatalf("systemPrompt mismatch:\ngot:  %q\nwant: %q", got, want)
+	want := "You are running in a Rex terminal: session session:01next, tab window:02next, pane block:03next."
+	if got, _ := sections[rex.RexContextSection].(string); got != want {
+		t.Fatalf("%s section mismatch:\ngot:  %q\nwant: %q", rex.RexContextSection, got, want)
 	}
+}
+
+func TestFailedProbeRetriesOnNextSessionStart(t *testing.T) {
+	stateDir := t.TempDir()
+	countFile := filepath.Join(stateDir, "call-count")
+	body := `n=0
+if [ -f "` + countFile + `" ]; then
+  n=$(cat "` + countFile + `")
+fi
+n=$((n + 1))
+echo "$n" > "` + countFile + `"
+if [ "$n" -eq 1 ]; then
+  exit 1
+fi
+printf '{"session_id":"session:retry-1","window_id":"window:retry-2","block_id":"block:retry-3"}\n'`
+	dir, callsFile := writeFakeRex(t, body)
+
+	ext := rex.NewForTest(
+		getenvMap(map[string]string{"REX_BLOCK": "block:retry-3"}),
+		lookPathInDir(dir),
+		2*time.Second,
+	)
+	h := startHost(t, ext, "BASE")
+
+	// First session_start fails.
+	if resp := h.fire("session_start", map[string]any{"reason": "startup"}); resp == nil || resp.Error != nil {
+		t.Fatalf("first session_start: %+v", resp)
+	}
+	sections1, before1 := h.fireBeforeAgentStart("run 1")
+	if before1 == nil || before1.Error != nil {
+		t.Fatalf("run 1 before_agent_start: %+v", before1)
+	}
+	if got, _ := sections1[rex.RexContextSection].(string); got != rex.NoAnswerFallbackLine {
+		t.Fatalf("run 1 %s mismatch:\ngot:  %q\nwant: %q", rex.RexContextSection, got, rex.NoAnswerFallbackLine)
+	}
+
+	// Second session_start must retry instead of sticking on noAnswerFallbackLine.
+	if resp := h.fire("session_start", map[string]any{"reason": "reload"}); resp == nil || resp.Error != nil {
+		t.Fatalf("second session_start: %+v", resp)
+	}
+	sections2, before2 := h.fireBeforeAgentStart("run 2")
+	if before2 == nil || before2.Error != nil {
+		t.Fatalf("run 2 before_agent_start: %+v", before2)
+	}
+	want := "You are running in a Rex terminal: session session:retry-1, tab window:retry-2, pane block:retry-3."
+	if got, _ := sections2[rex.RexContextSection].(string); got != want {
+		t.Fatalf("run 2 %s mismatch:\ngot:  %q\nwant: %q", rex.RexContextSection, got, want)
+	}
+
+	// Third session_start after a successful probe must NOT re-invoke rex.
+	if resp := h.fire("session_start", map[string]any{"reason": "reload"}); resp == nil || resp.Error != nil {
+		t.Fatalf("third session_start: %+v", resp)
+	}
+	if calls := readCalls(t, callsFile); len(calls) != 2 {
+		t.Fatalf("expected exactly 2 rex calls (initial failure + 1 retry), got %d: %v", len(calls), calls)
+	}
+}
+
+func TestTimedOutProbeRetriesAfterCooldownOnBeforeAgentStart(t *testing.T) {
+	stateDir := t.TempDir()
+	countFile := filepath.Join(stateDir, "call-count")
+	body := `n=0
+if [ -f "` + countFile + `" ]; then
+  n=$(cat "` + countFile + `")
+fi
+n=$((n + 1))
+echo "$n" > "` + countFile + `"
+if [ "$n" -eq 1 ]; then
+  sleep 5
+  exit 0
+fi
+printf '{"session_id":"session:cd-1","window_id":"window:cd-2","block_id":"block:cd-3"}\n'`
+	dir, callsFile := writeFakeRex(t, body)
+
+	ext := rex.NewForTestWithRetry(
+		getenvMap(map[string]string{"REX_BLOCK": "block:cd-3"}),
+		lookPathInDir(dir),
+		600*time.Millisecond,
+		60*time.Millisecond,
+	)
+	h := startHost(t, ext, "BASE")
+
+	if resp := h.fire("session_start", map[string]any{"reason": "startup"}); resp == nil || resp.Error != nil {
+		t.Fatalf("session_start: %+v", resp)
+	}
+
+	// First before_agent_start observes the timed-out fallback.
+	sections1, before1 := h.fireBeforeAgentStart("run 1")
+	if before1 == nil || before1.Error != nil {
+		t.Fatalf("run 1 before_agent_start: %+v", before1)
+	}
+	if got, _ := sections1[rex.RexContextSection].(string); got != rex.NoAnswerFallbackLine {
+		t.Fatalf("run 1 %s mismatch:\ngot:  %q\nwant: %q", rex.RexContextSection, got, rex.NoAnswerFallbackLine)
+	}
+
+	// Wait past the retry cooldown; the next before_agent_start retries and succeeds.
+	time.Sleep(80 * time.Millisecond)
+	sections2, before2 := h.fireBeforeAgentStart("run 2")
+	if before2 == nil || before2.Error != nil {
+		t.Fatalf("run 2 before_agent_start: %+v", before2)
+	}
+	want := "You are running in a Rex terminal: session session:cd-1, tab window:cd-2, pane block:cd-3."
+	if got, _ := sections2[rex.RexContextSection].(string); got != want {
+		t.Fatalf("run 2 %s mismatch:\ngot:  %q\nwant: %q", rex.RexContextSection, got, want)
+	}
+
+	// Subsequent before_agent_start after cooldown must not re-probe once succeeded.
+	time.Sleep(80 * time.Millisecond)
+	sections3, before3 := h.fireBeforeAgentStart("run 3")
+	if before3 == nil || before3.Error != nil {
+		t.Fatalf("run 3 before_agent_start: %+v", before3)
+	}
+	if got, _ := sections3[rex.RexContextSection].(string); got != want {
+		t.Fatalf("run 3 %s mismatch:\ngot:  %q\nwant: %q", rex.RexContextSection, got, want)
+	}
+	if calls := readCalls(t, callsFile); len(calls) != 2 {
+		t.Fatalf("expected exactly 2 rex calls (timeout + cooldown retry), got %d: %v", len(calls), calls)
+	}
+}
+
+func TestWhoamiTrimsIDsAndHandlesBlankPaneID(t *testing.T) {
+	t.Run("trims-padded-ids-and-skips-blank-window", func(t *testing.T) {
+		dir, _ := writeFakeRex(t, `cat <<'JSON'
+{
+  "session_id": "  session:trim-1  ",
+  "window_id": "   ",
+  "block_id": "  block:trim-3 "
+}
+JSON`)
+
+		ext := rex.NewForTest(
+			getenvMap(map[string]string{"REX_BLOCK": "block:trim-3"}),
+			lookPathInDir(dir),
+			2*time.Second,
+		)
+		h := startHost(t, ext, "BASE")
+
+		if resp := h.fire("session_start", map[string]any{"reason": "startup"}); resp == nil || resp.Error != nil {
+			t.Fatalf("session_start: %+v", resp)
+		}
+		sections, before := h.fireBeforeAgentStart("hi")
+		if before == nil || before.Error != nil {
+			t.Fatalf("before_agent_start: %+v", before)
+		}
+		want := "You are running in a Rex terminal: session session:trim-1, pane block:trim-3."
+		if got, _ := sections[rex.RexContextSection].(string); got != want {
+			t.Fatalf("%s section mismatch:\ngot:  %q\nwant: %q", rex.RexContextSection, got, want)
+		}
+	})
+
+	t.Run("blank-block-id-uses-unknown-pane-fallback", func(t *testing.T) {
+		dir, _ := writeFakeRex(t, `cat <<'JSON'
+{
+  "session_id": "session:only-1",
+  "window_id": "window:only-2",
+  "block_id": "   "
+}
+JSON`)
+
+		ext := rex.NewForTest(
+			getenvMap(map[string]string{"REX_BLOCK": "block:stale"}),
+			lookPathInDir(dir),
+			2*time.Second,
+		)
+		h := startHost(t, ext, "BASE")
+
+		if resp := h.fire("session_start", map[string]any{"reason": "startup"}); resp == nil || resp.Error != nil {
+			t.Fatalf("session_start: %+v", resp)
+		}
+		sections, before := h.fireBeforeAgentStart("hi")
+		if before == nil || before.Error != nil {
+			t.Fatalf("before_agent_start: %+v", before)
+		}
+		if got, _ := sections[rex.RexContextSection].(string); got != rex.UnknownPaneFallbackLine {
+			t.Fatalf("%s section mismatch:\ngot:  %q\nwant: %q", rex.RexContextSection, got, rex.UnknownPaneFallbackLine)
+		}
+	})
 }

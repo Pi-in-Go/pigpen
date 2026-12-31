@@ -8,7 +8,7 @@ import (
 	"strings"
 	"sync"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // defaultPromptSnippet and defaultPromptGuidelines are the tool's built-in prompt copy. The strings are

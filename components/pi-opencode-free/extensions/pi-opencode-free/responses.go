@@ -9,7 +9,7 @@ import (
 	"io"
 	"strings"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 func (c *client) runResponses(ctx context.Context, out *sdk.ModelEventStream, model, transcript map[string]any, opts sdk.ProviderStreamOptions) {

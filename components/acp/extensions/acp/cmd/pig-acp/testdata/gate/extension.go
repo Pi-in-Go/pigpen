@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // Extension holds every write until the test closes the connection it opened to the address in

@@ -1,6 +1,6 @@
 # rex Package
 
-Go extension (PiG public Go extension SDK) and Skill for running PiG inside the
+Go extension (PiG Go extension SDK `v0.9.6`) and Skill for running PiG inside the
 [Rex](https://www.superlogical.com/rex/docs) terminal multiplexer.
 
 **It works on its own.** Installing this Package is enough; no Piglet is needed.
@@ -26,6 +26,8 @@ pig install ./components/rex
 - **No tools and no status/resume hooks:** PiG itself handles Rex program status
   (OSC 7501) and program resume (OSC 7577).
 - **Skill `pigpen-rex`** (`skills/pigpen-rex/SKILL.md`): tells the agent to run
-  `rex skill show` and follow the guide printed by the installed `rex` CLI.
+  `rex __internal skill --feature-session-naming=false` and follow the guide
+  printed by the installed `rex` CLI. If that command fails (older Rex), it
+  falls back to `rex whoami --json`, `rex --help`, and `rex COMMAND --help`.
 
 [MIT](LICENSE), by Michael Kinsy; see `provenance.json`.

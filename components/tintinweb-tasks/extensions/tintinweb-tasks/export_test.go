@@ -3,7 +3,7 @@ package tintinweb_tasks
 import (
 	"time"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // SetRPCTimeouts shortens the spawn and stop RPC timeouts (30 s and 10 s in the original) for a test and

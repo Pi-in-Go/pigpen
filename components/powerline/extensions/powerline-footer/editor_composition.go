@@ -1,6 +1,6 @@
 package powerline_footer
 
-import sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+import sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 
 // Passing an autocomplete provider through the previous editor. upstream: editor-composition.ts.
 //

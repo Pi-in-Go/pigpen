@@ -36,9 +36,15 @@ pig --piglet dist/staged/piglets/pig-rex/piglet.yaml
   - Registers no tools and no status/resume hooks (PiG already handles OSC 7501
     program status and OSC 7577 program resume).
 - **Skill `pigpen-rex`** (`components/rex/skills/pigpen-rex/SKILL.md`): tells
-  the agent to run `rex skill show` and follow the guide printed by the
-  installed `rex` CLI (and notes `~/.agents/skills/rex` if already installed via
-  `rex skill setup`).
+  the agent to run `rex __internal skill --feature-session-naming=false` and
+  follow the guide printed by the installed `rex` CLI, falling back to
+  `rex whoami --json`, `rex --help`, and `rex COMMAND --help` when the
+  installed Rex predates the guide (and notes `~/.agents/skills/rex` if already
+  installed via `rex skill setup`).
+- **Native Tern frontend** (`frontend/`): inside Tern (`TERM_PROGRAM=tern`),
+  opens pig-tern's native session with the `pig-rex` brand welcome card and
+  drops blank extension statuses from the footer; outside Tern it declines so
+  PiG's stock terminal UI runs unchanged.
 
 ## Layout
 
@@ -46,5 +52,6 @@ pig --piglet dist/staged/piglets/pig-rex/piglet.yaml
 piglet.yaml                 authored composition, input to staging
 catalog.json                presentation metadata
 provenance.json             original work metadata (MIT)
+frontend/                   native Tern frontend member (slots.frontend)
 ../../components/rex/       standalone Package: extensions/rex/ (Go) and skills/pigpen-rex/
 ```

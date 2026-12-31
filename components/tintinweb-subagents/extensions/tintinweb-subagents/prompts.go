@@ -4,7 +4,7 @@ import (
 	"runtime"
 	"strings"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // envInfo is what an agent's system prompt says about where it runs. upstream: src/env.ts.

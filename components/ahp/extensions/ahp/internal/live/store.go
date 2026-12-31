@@ -3,7 +3,7 @@ package live
 import (
 	"encoding/json"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 
 	"github.com/MichaelKinsy/pigpen/ahp/internal/pi"
 	"github.com/MichaelKinsy/pigpen/ahp/internal/pisession"

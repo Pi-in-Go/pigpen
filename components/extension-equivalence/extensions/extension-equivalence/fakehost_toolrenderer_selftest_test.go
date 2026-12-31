@@ -10,7 +10,7 @@ import (
 	"fmt"
 	"testing"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // D89 (PiG 0.4.1, Pi 1.0.1 pi.registerToolRenderer): an extension's tool renderer resolvers are counted in

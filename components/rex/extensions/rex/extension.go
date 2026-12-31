@@ -4,12 +4,13 @@
 // terminal multiplexer.
 //
 // When REX_BLOCK is set (non-empty) and the rex CLI is on PATH, on
-// session_start it starts `rex whoami --autostart=false --json` once in the
+// session_start it starts `rex whoami --autostart=false --json` in the
 // background with a short deadline and returns immediately. On
 // before_agent_start it waits up to the remaining deadline for that probe and
-// appends a single context line to the system prompt. Outside Rex (REX_BLOCK
-// unset/empty or rex absent from PATH) it registers nothing and invokes no
-// commands.
+// sets a dedicated rex_context system prompt section. If a probe fails or times
+// out, it retries on a subsequent session_start or after a cooldown on
+// before_agent_start. Outside Rex (REX_BLOCK unset/empty or rex absent from
+// PATH) it registers nothing and invokes no commands.
 //
 // Program status (OSC 7501) and program resume (OSC 7577) are handled by PiG
 // itself, so this extension registers no tools and no status/resume hooks.
@@ -25,12 +26,14 @@ import (
 	"sync"
 	"time"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 const (
 	rexBlockEnv             = "REX_BLOCK"
+	rexContextSection       = "rex_context"
 	defaultWhoamiWait       = 2 * time.Second
+	defaultRetryCooldown    = 30 * time.Second
 	cmdWaitDelay            = 100 * time.Millisecond
 	unknownPaneFallbackLine = "You are running in a Rex terminal, but Rex cannot tell which pane you are in; do not rely on $REX_BLOCK."
 	noAnswerFallbackLine    = "You are running in a Rex terminal (REX_BLOCK is set), but rex whoami did not answer; check with rex whoami --json before you rely on $REX_BLOCK."
@@ -42,6 +45,7 @@ type options struct {
 	lookPath        func(string) (string, error)
 	timeout         time.Duration
 	beforeAgentWait time.Duration
+	retryCooldown   time.Duration
 }
 
 // Extension is the conventional PiG Go extension factory.
@@ -64,6 +68,9 @@ func newExtension(opts options) *sdk.Extension {
 	if opts.timeout <= 0 {
 		opts.timeout = defaultWhoamiWait
 	}
+	if opts.retryCooldown <= 0 {
+		opts.retryCooldown = defaultRetryCooldown
+	}
 
 	e := sdk.New("rex")
 	if strings.TrimSpace(opts.getenv(rexBlockEnv)) == "" {
@@ -78,6 +85,7 @@ func newExtension(opts options) *sdk.Extension {
 		rexBin:          rexBin,
 		timeout:         opts.timeout,
 		beforeAgentWait: opts.beforeAgentWait,
+		retryCooldown:   opts.retryCooldown,
 	}
 
 	e.OnSessionStart(func(_ sdk.Context, _ map[string]any) (any, error) {
@@ -90,8 +98,8 @@ func newExtension(opts options) *sdk.Extension {
 		return nil, nil
 	})
 
-	e.OnEvent(sdk.EventBeforeAgentStart, func(ctx sdk.Context, _ map[string]any) (any, error) {
-		return appendContextLine(s.contextLine(), ctx.GetSystemPrompt)
+	e.OnEvent(sdk.EventBeforeAgentStart, func(_ sdk.Context, data map[string]any) (any, error) {
+		return setContextSection(s.contextLine(), data)
 	})
 
 	return e
@@ -101,10 +109,13 @@ type state struct {
 	rexBin          string
 	timeout         time.Duration
 	beforeAgentWait time.Duration
+	retryCooldown   time.Duration
 
 	mu       sync.Mutex
 	gen      uint64
-	started  bool
+	inFlight bool
+	probedOK bool
+	failedAt time.Time
 	deadline time.Time
 	done     chan struct{}
 	cancel   context.CancelFunc
@@ -113,11 +124,15 @@ type state struct {
 
 func (s *state) startProbe() {
 	s.mu.Lock()
-	if s.started {
-		s.mu.Unlock()
+	defer s.mu.Unlock()
+	if s.probedOK || s.inFlight {
 		return
 	}
-	s.started = true
+	s.startProbeLocked()
+}
+
+func (s *state) startProbeLocked() {
+	s.inFlight = true
 	s.gen++
 	gen := s.gen
 	// Allow cmdWaitDelay + small slack beyond the subprocess timeout so a
@@ -128,16 +143,22 @@ func (s *state) startProbe() {
 	stopCtx, stopCancel := context.WithCancel(context.Background())
 	probeCtx, probeCancel := context.WithTimeout(stopCtx, s.timeout)
 	s.cancel = stopCancel
-	s.mu.Unlock()
 
 	go func() {
 		defer probeCancel()
 		defer stopCancel()
-		line := probeWhoami(probeCtx, s.rexBin)
+		line, ok := probeWhoami(probeCtx, s.rexBin)
 		s.mu.Lock()
 		if stopCtx.Err() == nil && s.gen == gen {
 			s.line = line
+			s.probedOK = ok
+			s.inFlight = false
 			s.cancel = nil
+			if ok {
+				s.failedAt = time.Time{}
+			} else {
+				s.failedAt = time.Now()
+			}
 		}
 		s.mu.Unlock()
 		close(done)
@@ -148,13 +169,19 @@ func (s *state) stop() {
 	s.mu.Lock()
 	cancel := s.cancel
 	if cancel != nil {
-		// Probe is still running; cancel it and clear started so a replacement
+		// Probe is still running; cancel it and clear state so a replacement
 		// session_start probes again instead of sticking on noAnswerFallbackLine.
 		s.gen++
 		s.cancel = nil
-		s.started = false
+		s.inFlight = false
 		s.done = nil
 		s.line = ""
+	} else if !s.probedOK {
+		// Previous probe failed; clear failure state so a replacement session
+		// starts clean.
+		s.done = nil
+		s.line = ""
+		s.failedAt = time.Time{}
 	}
 	s.mu.Unlock()
 	if cancel != nil {
@@ -164,7 +191,10 @@ func (s *state) stop() {
 
 func (s *state) contextLine() string {
 	s.mu.Lock()
-	if !s.started {
+	if !s.probedOK && !s.inFlight && !s.failedAt.IsZero() && time.Since(s.failedAt) >= s.retryCooldown {
+		s.startProbeLocked()
+	}
+	if s.done == nil {
 		s.mu.Unlock()
 		return ""
 	}
@@ -208,7 +238,7 @@ type whoamiResponse struct {
 	BlockID   string `json:"block_id"`
 }
 
-func probeWhoami(ctx context.Context, rexBin string) string {
+func probeWhoami(ctx context.Context, rexBin string) (string, bool) {
 	cmd := exec.CommandContext(ctx, rexBin, "whoami", "--autostart=false", "--json")
 	cmd.WaitDelay = cmdWaitDelay
 	var stdout bytes.Buffer
@@ -217,19 +247,19 @@ func probeWhoami(ctx context.Context, rexBin string) string {
 	cmd.Stderr = nil
 
 	if err := cmd.Run(); err != nil {
-		return noAnswerFallbackLine
+		return noAnswerFallbackLine, false
 	}
 	return formatWhoami(stdout.Bytes())
 }
 
-func formatWhoami(raw []byte) string {
+func formatWhoami(raw []byte) (string, bool) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
-		return noAnswerFallbackLine
+		return noAnswerFallbackLine, false
 	}
 	var resp whoamiResponse
 	if err := json.Unmarshal(trimmed, &resp); err != nil {
-		return noAnswerFallbackLine
+		return noAnswerFallbackLine, false
 	}
 
 	sessionID := strings.TrimSpace(resp.SessionID)
@@ -237,7 +267,7 @@ func formatWhoami(raw []byte) string {
 	blockID := strings.TrimSpace(resp.BlockID)
 
 	if sessionID == "" || blockID == "" {
-		return unknownPaneFallbackLine
+		return unknownPaneFallbackLine, true
 	}
 
 	var b strings.Builder
@@ -250,19 +280,21 @@ func formatWhoami(raw []byte) string {
 	b.WriteString(", pane ")
 	b.WriteString(blockID)
 	b.WriteString(".")
-	return b.String()
+	return b.String(), true
 }
 
-func appendContextLine(line string, getSystemPrompt func() (string, error)) (any, error) {
+func setContextSection(line string, data map[string]any) (any, error) {
 	if line == "" {
 		return nil, nil
 	}
-	base, err := getSystemPrompt()
-	if err != nil {
+	opts, _ := data["systemPromptOptions"].(map[string]any)
+	if opts == nil {
 		return nil, nil
 	}
-	if base == "" {
-		return map[string]any{"systemPrompt": line}, nil
+	sections, _ := opts["sections"].(*sdk.SystemPromptSections)
+	if sections == nil {
+		return nil, nil
 	}
-	return map[string]any{"systemPrompt": base + "\n\n" + line}, nil
+	sections.Set(rexContextSection, line)
+	return nil, nil
 }

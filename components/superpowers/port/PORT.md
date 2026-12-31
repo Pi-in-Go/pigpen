@@ -41,7 +41,7 @@ provenance) and `pig package validate components/superpowers` complete the set.
 | Original | `.pi/extensions/superpowers.ts` of `obra/superpowers` v7.0.0 by Jesse Vincent, https://github.com/obra/superpowers, commit `bb92a77741419a4ab5f06e711a283343f1ada0c3`, MIT; byte for byte the file of v6.4.2 (`8ca22dba`), which is where the vendored copy was taken from (`git diff v6.4.2 v7.0.0 -- .pi tests/pi` is empty) |
 | Kind | 1: a Pi TypeScript extension (one file, no dependency beyond `node:` modules) |
 | Oracle | the original, byte for byte in `port/oracle/.pi/extensions/superpowers.ts`, run under Pi 1.3.0 (`pi 1.3.0.1402973a`, the Pi PiG 0.5.0 follows), Node 24.19.0, over the tree `port/oracle-layout.sh` builds (below) |
-| Target | PiG 0.5.0 (`0.5.0+1.3.0.1402973a`), go1.27.2, SDK `github.com/MichaelKinsy/PiG/extensions/sdk` (the version-matched staged SDK) |
+| Target | PiG 0.5.0 (`0.5.0+1.3.0.1402973a`), go1.27.2, SDK `github.com/Pi-in-Go/PiG/extensions/sdk` (the version-matched staged SDK) |
 | Original's tests | `tests/pi/test-pi-extension.mjs` (vendored in `port/oracle/tests/pi/`): 6 cases, **4 exact twins, 2 named skips** |
 
 ### What the extension does

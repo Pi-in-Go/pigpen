@@ -3,7 +3,7 @@ package herdr
 import (
 	"sync"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // The attempt timeouts of one herdr request: a test shortens them, and checks that production keeps the original's

@@ -15,7 +15,7 @@ import (
 	"strconv"
 	"strings"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // InspectorTarget is the resolved subject of an inspector action (the original's InspectorTarget: a run, optionally

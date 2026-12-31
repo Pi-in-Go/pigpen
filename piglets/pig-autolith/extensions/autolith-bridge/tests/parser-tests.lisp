@@ -130,5 +130,117 @@ line 2\")))" 0))))
        (equal (extract-script-answer (format nil "~C hi~%* self.redefine~%Done.~%" (code-char #x203a))) (format nil "* self.redefine~%Done.")))
 (check "extract-script-answer returns nil on empty" (null (extract-script-answer "   ")))
 
+;; P1: watcher thread catches host-call-cancelled and arbitrary errors from show/update without dying
+(let ((real-widget (fdefinition 'pig:ctx-set-widget))
+      (real-status (fdefinition 'pig:ctx-set-status))
+      (show-attempts 0))
+  (unwind-protect
+       (progn
+         (setf (fdefinition 'pig:ctx-set-widget)
+               (lambda (&rest args)
+                 (declare (ignore args))
+                 (incf show-attempts)
+                 (error 'pig:host-call-cancelled :message "request cancelled")))
+         (setf (fdefinition 'pig:ctx-set-status)
+               (lambda (&rest args)
+                 (declare (ignore args))
+                 (error "stale session")))
+         (let* ((run (make-run :id "cancel-test"))
+                (stop (list nil))
+                (polls 0)
+                (thread (spawn-watch nil run stop (lambda () (incf polls)))))
+           (sleep 0.35)
+           (setf (car stop) t)
+           (let ((res (sb-thread:join-thread thread :default :crashed)))
+             (check "watcher thread exits cleanly when show signals host-call-cancelled"
+                    (and (not (eq res :crashed)) (plusp show-attempts) (>= polls 2))))))
+    (setf (fdefinition 'pig:ctx-set-widget) real-widget
+          (fdefinition 'pig:ctx-set-status) real-status)))
+
+;; P2: incremental-file-poller tracks byte offset, handles truncation, and preserves forms before malformed lines
+(let ((path (format nil "/tmp/autolith-bridge-inc-test-~D.sexp" (get-internal-real-time))))
+  (unwind-protect
+       (let* ((seen '())
+              (errs 0)
+              (poll (incremental-file-poller path
+                                             (lambda (form) (push form seen))
+                                             (lambda (e) (declare (ignore e)) (incf errs)))))
+         ;; 1. Missing file is a clean no-op
+         (funcall poll)
+         (check "incremental: missing file yields no forms" (null seen))
+         ;; 2. Append one complete form + an incomplete trailing form
+         (with-open-file (out path :direction :output :if-exists :supersede :external-format :utf-8)
+           (write-string (format nil "(:ev 1)~%(:ev 2 ") out))
+         (funcall poll)
+         (check "incremental: reads complete form and holds partial"
+                (and (equal (reverse seen) '((:ev 1))) (zerop errs)))
+         ;; 3. Finish the partial form + append a malformed line + another valid form
+         (with-open-file (out path :direction :output :if-exists :append :external-format :utf-8)
+           (write-string (format nil ":ok)~%)bad-line~%(:ev 3)~%") out))
+         (funcall poll)
+         (check "incremental: completes partial, keeps forms around malformed line, records error"
+                (and (equal (reverse seen) '((:ev 1) (:ev 2 :ok) (:ev 3)))
+                     (= errs 1)))
+         ;; 4. Malformed trailing line without newline keeps preceding form and stops without dropping future lines
+         (with-open-file (out path :direction :output :if-exists :append :external-format :utf-8)
+           (write-string (format nil "(:ev 4)~%)trailing-bad") out))
+         (funcall poll)
+         (check "incremental: keeps form before malformed trailing line without newline"
+                (equal (reverse seen) '((:ev 1) (:ev 2 :ok) (:ev 3) (:ev 4))))
+         ;; Once newline and next valid record arrive, it recovers cleanly
+         (with-open-file (out path :direction :output :if-exists :append :external-format :utf-8)
+           (write-string (format nil "~%(:ev 5)~%") out))
+         (funcall poll)
+         (check "incremental: recovers after malformed trailing line gets newline"
+                (equal (reverse seen) '((:ev 1) (:ev 2 :ok) (:ev 3) (:ev 4) (:ev 5))))
+         ;; 5. Truncation/shrink resets byte offset to 0
+         (with-open-file (out path :direction :output :if-exists :supersede :external-format :utf-8)
+           (write-string (format nil "(:ev 99)~%") out))
+         (funcall poll)
+         (check "incremental: truncation resets offset to 0"
+                (equal (first seen) '(:ev 99))))
+    (ignore-errors (delete-file path))))
+
+;; P2: legacy session path passes explicit timeouts to ctx-exec and handles fast-finishing turns without timing out
+(let ((real-exec (fdefinition 'pig:ctx-exec))
+      (real-widget (fdefinition 'pig:ctx-set-widget))
+      (real-status (fdefinition 'pig:ctx-set-status))
+      (real-conv (fdefinition 'conversation-text))
+      (real-stop (fdefinition 'stop-session))
+      (timeouts '()))
+  (unwind-protect
+       (progn
+         (setf (fdefinition 'pig:ctx-set-widget) (lambda (&rest args) (declare (ignore args)) nil))
+         (setf (fdefinition 'pig:ctx-set-status) (lambda (&rest args) (declare (ignore args)) nil))
+         (setf (fdefinition 'stop-session) (lambda (id) (declare (ignore id)) nil))
+         (setf (fdefinition 'conversation-text)
+               (lambda (id)
+                 (declare (ignore id))
+                 (format nil "(:PROVIDER-ITEM :SEQ 1 :WIRE-JSON \"{\\\"role\\\":\\\"assistant\\\",\\\"content\\\":[{\\\"type\\\":\\\"output_text\\\",\\\"text\\\":\\\"fast answer\\\"}]}\")~%")))
+         (setf (fdefinition 'pig:ctx-exec)
+               (lambda (ctx cmd &key args timeout &allow-other-keys)
+                 (declare (ignore ctx cmd))
+                 (push timeout timeouts)
+                 (cond ((member "--detached" args :test #'equal)
+                        (pig::make-exec-result (format nil "Conversation 3-FAST1  PID 999~%") "" 0 nil nil))
+                       ((member "tell" args :test #'equal)
+                        (pig::make-exec-result "" "" 0 nil nil))
+                       ((member "status" args :test #'equal)
+                        ;; Already idle before first poll (fast turn)
+                        (pig::make-exec-result "(:SESSION :SESSION-ID \"3FAST1\" :STATE :IDLE)" "" 0 nil nil))
+                       (t (pig::make-exec-result "" "" 0 nil nil)))))
+         (let ((res (run-autolith-session-legacy nil "quick question" nil 5)))
+           (check "legacy fast turn succeeds instead of timing out"
+                  (and (not (gethash "is_error" res))
+                       (search "fast answer" (gethash "content" res))))
+           (check "legacy exec calls all pass explicit positive timeouts"
+                  (and (>= (length timeouts) 3)
+                       (every (lambda (ms) (and (integerp ms) (plusp ms))) timeouts)))))
+    (setf (fdefinition 'pig:ctx-exec) real-exec
+          (fdefinition 'pig:ctx-set-widget) real-widget
+          (fdefinition 'pig:ctx-set-status) real-status
+          (fdefinition 'conversation-text) real-conv
+          (fdefinition 'stop-session) real-stop)))
+
 (format t "~:[all checks passed~;~:*~D check(s) failed~]~%" (and (plusp *failures*) *failures*))
 (sb-ext:exit :code (if (zerop *failures*) 0 1))

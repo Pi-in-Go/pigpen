@@ -5,7 +5,7 @@ import (
 	"os"
 	"strings"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // The /web-tools command: pick a provider and save its key or URL, or print the resolved config. upstream:

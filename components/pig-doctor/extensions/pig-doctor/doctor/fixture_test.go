@@ -19,7 +19,7 @@ import (
 	"time"
 )
 
-const sdkModule = "github.com/MichaelKinsy/PiG/extensions/sdk"
+const sdkModule = "github.com/Pi-in-Go/PiG/extensions/sdk"
 
 // canary is the content of every credential file in the fixtures. No doctor
 // output may contain it and no doctor code may read it.

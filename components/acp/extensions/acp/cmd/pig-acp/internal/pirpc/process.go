@@ -308,7 +308,7 @@ func spawnFailure(cmd string, err error) *SpawnError {
 	}
 	switch code {
 	case "ENOENT":
-		return &SpawnError{Code: code, cause: err, Message: fmt.Sprintf("Could not start pig: executable not found (command: %s). PiG needs to be installed before it can run in ACP clients. Install it from https://github.com/MichaelKinsy/PiG or ensure `pig` is on your PATH (or point --pig at a Piglet Binary). Then try again.", cmd)}
+		return &SpawnError{Code: code, cause: err, Message: fmt.Sprintf("Could not start pig: executable not found (command: %s). PiG needs to be installed before it can run in ACP clients. Install it from https://github.com/Pi-in-Go/PiG or ensure `pig` is on your PATH (or point --pig at a Piglet Binary). Then try again.", cmd)}
 	case "EACCES":
 		return &SpawnError{Code: code, cause: err, Message: fmt.Sprintf("Could not start pig: permission denied (command: %s).", cmd)}
 	}

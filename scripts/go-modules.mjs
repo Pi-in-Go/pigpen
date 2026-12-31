@@ -146,7 +146,7 @@ export function goDirective(dirs) {
   return highest;
 }
 
-const sdkModule = 'github.com/MichaelKinsy/PiG/extensions/sdk';
+const sdkModule = 'github.com/Pi-in-Go/PiG/extensions/sdk';
 
 /**
  * The go.work text (mirrors eq.GoWorkFor): every module is used, the SDK is a replace (a module with a

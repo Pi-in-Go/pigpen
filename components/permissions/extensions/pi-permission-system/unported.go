@@ -7,7 +7,7 @@ import (
 	"regexp"
 	"strings"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // What the original enforces and the port does not read yet. Each is a way a call could be allowed here while the original

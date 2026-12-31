@@ -3,7 +3,7 @@ package warden
 import (
 	"strings"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // agentReasons drops the reasons that are trace-only: they stay in the trace, the agent is not told

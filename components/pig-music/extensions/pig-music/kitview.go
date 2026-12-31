@@ -6,7 +6,7 @@ import (
 	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/MichaelKinsy/PiG/extensions/sdk/kit"
+	"github.com/Pi-in-Go/PiG/extensions/sdk/kit"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/MichaelKinsy/pigpen/pig-music/art"

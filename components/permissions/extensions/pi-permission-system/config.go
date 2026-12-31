@@ -9,7 +9,7 @@ import (
 	"strings"
 	"sync"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // Port of the global config scope of src/config: config.json under the agent directory, its `permission` map and `yoloMode`.

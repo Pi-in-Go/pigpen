@@ -14,7 +14,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 	pitypesafe "github.com/MichaelKinsy/pigpen/components/pi-typesafe-api"
 	"github.com/MichaelKinsy/pigpen/components/pi-typesafe-api/ui"
 )

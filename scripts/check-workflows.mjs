@@ -473,7 +473,7 @@ async function main() {
     parsed[file] = parse(text);
     problems.push(...hardeningProblems(file, text), ...releaseProblems(file, text), ...archonReleaseProblems(file, text), ...notifyProblems(file, text), ...npmPublishProblems(file, text), ...goToolchainProblems(file, text), ...kagentImageProblems(file, text, runners));
     const requirement = JSON.parse(readFileSync(join(root, 'scripts/pig-requirement.json'), 'utf8'));
-    if (file !== 'ci.yml' && /MichaelKinsy\/PiG/.test(text)) problems.push(...pinProblems(parsed[file], requirement, file));
+    if (file !== 'ci.yml' && text.includes(requirement.release.repository)) problems.push(...pinProblems(parsed[file], requirement, file));
     if (file === 'ci.yml') {
       const workflow = parse(text);
       const declared = [...new Set(readManifests().flatMap(({ manifest }) => manifest.build?.targets ?? []))].sort();

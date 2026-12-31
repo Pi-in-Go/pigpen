@@ -12,7 +12,7 @@ import (
 	"strings"
 	"sync"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // childSessionDir is the directory children pin their session files to (steer and resume continue them). The extension

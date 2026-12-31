@@ -51,7 +51,7 @@ const build = spawnSync('go', ['build', '-o', exe, '.'], { cwd: work, stdio: 'in
 if (build.status !== 0) process.exit(build.status ?? 1);
 const a2a = join(root, 'components/a2a/extensions/a2a');
 const goWork = join(work, 'test.go.work');
-writeFileSync(goWork, `go 1.26.0\n\nuse (\n\t${a2a}\n)\n\nreplace github.com/MichaelKinsy/PiG/extensions/sdk => ${sdkDir()}\n`);
+writeFileSync(goWork, `go 1.26.0\n\nuse (\n\t${a2a}\n)\n\nreplace github.com/Pi-in-Go/PiG/extensions/sdk => ${sdkDir()}\n`);
 const env = { ...process.env, GOWORK: goWork, GOFLAGS: '', KAGENT_A2A_ECHO: exe };
 const test = spawnSync('go', ['test', '-count=1', '-race', '-v', '-run', 'Interop', './...', ...process.argv.slice(2)], { cwd: a2a, stdio: 'inherit', env });
 process.exit(test.status ?? 1);

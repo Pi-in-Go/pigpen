@@ -9,7 +9,7 @@ import (
 	"net/http"
 	"strings"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 const usage = "Usage: /bun-runtime [status|install|verify|remove]"

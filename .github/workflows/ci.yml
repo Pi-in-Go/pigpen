@@ -42,7 +42,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
   # The PiG release these jobs target is scripts/pig-requirement.json (`release`); a test keeps this commit equal to it.
-  PIG_COMMIT: '3a5a35ae8ae17f89288fbcc2fc5ed3397357e7ee' # PiG v0.9.0
+  PIG_COMMIT: '6815f23d4601e255972e07a11c15347d7f618311' # PiG v0.9.6
 jobs:
   validate:
     runs-on: ubuntu-24.04
@@ -69,7 +69,7 @@ jobs:
       - name: Check out the reviewed PiG validator source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          repository: MichaelKinsy/PiG
+          repository: Pi-in-Go/PiG
           ref: ${{ env.PIG_COMMIT }}
           path: .pig-src
           persist-credentials: false
@@ -133,7 +133,7 @@ jobs:
       - name: Check out the reviewed PiG source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          repository: MichaelKinsy/PiG
+          repository: Pi-in-Go/PiG
           ref: ${{ env.PIG_COMMIT }}
           path: .pig-src
           persist-credentials: false
@@ -185,7 +185,7 @@ jobs:
       - name: Check out the PiG source the Piglet builds need
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          repository: MichaelKinsy/PiG
+          repository: Pi-in-Go/PiG
           ref: ${{ env.PIG_COMMIT }}
           path: .pig-src
           persist-credentials: false
@@ -235,7 +235,7 @@ jobs:
       - name: Check out the PiG SDK the modules build against
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          repository: MichaelKinsy/PiG
+          repository: Pi-in-Go/PiG
           ref: ${{ env.PIG_COMMIT }}
           path: .pig-src
           persist-credentials: false
@@ -262,7 +262,7 @@ jobs:
       - name: Check out the PiG SDK the modules build against
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          repository: MichaelKinsy/PiG
+          repository: Pi-in-Go/PiG
           ref: ${{ env.PIG_COMMIT }}
           path: .pig-src
           persist-credentials: false
@@ -296,7 +296,7 @@ jobs:
       - name: Check out the reviewed PiG source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          repository: MichaelKinsy/PiG
+          repository: Pi-in-Go/PiG
           ref: ${{ env.PIG_COMMIT }}
           path: .pig-src
           persist-credentials: false
@@ -348,7 +348,7 @@ jobs:
       - name: Check out the reviewed PiG source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          repository: MichaelKinsy/PiG
+          repository: Pi-in-Go/PiG
           ref: ${{ env.PIG_COMMIT }}
           path: .pig-src
           persist-credentials: false
@@ -402,7 +402,7 @@ jobs:
       - name: Check out the reviewed PiG source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          repository: MichaelKinsy/PiG
+          repository: Pi-in-Go/PiG
           ref: ${{ env.PIG_COMMIT }}
           path: .pig-src
           persist-credentials: false

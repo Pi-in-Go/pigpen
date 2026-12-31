@@ -12,7 +12,7 @@ import (
 	"os"
 	"strings"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // EnvPolicy names the policy file. Unset means the extension is inert.

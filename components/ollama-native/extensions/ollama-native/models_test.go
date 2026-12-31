@@ -3,7 +3,7 @@ package ollamanative
 import (
 	"context"
 	"encoding/json"
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 	"net/http"
 	"strings"
 	"testing"

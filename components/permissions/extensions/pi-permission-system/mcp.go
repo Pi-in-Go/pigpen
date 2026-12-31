@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // The MCP surface (original: access-intent/mcp-targets.ts, access-intent/input-normalizer.ts's

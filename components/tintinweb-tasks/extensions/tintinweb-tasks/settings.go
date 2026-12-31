@@ -3,8 +3,8 @@ package tintinweb_tasks
 import (
 	"strconv"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
-	"github.com/MichaelKinsy/PiG/extensions/sdk/kit"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
+	"github.com/Pi-in-Go/PiG/extensions/sdk/kit"
 )
 
 // The /tasks → Settings panel. upstream: ui/settings-menu.ts. The original opens a pi-tui SettingsList through

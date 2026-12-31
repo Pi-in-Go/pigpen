@@ -3,7 +3,7 @@ package pi_goal_x
 import (
 	"encoding/json"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // The extension entry (goal.ts): a thin installer. All state lives in the core (core.go); the commands, tools and events are

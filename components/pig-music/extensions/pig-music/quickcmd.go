@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 	"github.com/MichaelKinsy/pigpen/pig-music/cli"
 	"github.com/MichaelKinsy/pigpen/pig-music/mpv"
 	"github.com/MichaelKinsy/pigpen/pig-music/ui"

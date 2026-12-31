@@ -65,7 +65,7 @@ func TestForbiddenPatternCatchesWhatItShould(t *testing.T) {
 			t.Errorf("%q is not caught", bad)
 		}
 	}
-	for _, good := range []string{"/data/workspace", "/run/kagent/pig", "/var/lib/actor", "MichaelPig", "hxd6x", "https://github.com/MichaelKinsy/PiG/tree/main/examples"} {
+	for _, good := range []string{"/data/workspace", "/run/kagent/pig", "/var/lib/actor", "MichaelPig", "hxd6x", "https://github.com/Pi-in-Go/PiG/tree/main/examples"} {
 		if forbiddenIn(good) != nil {
 			t.Errorf("%q is flagged", good)
 		}

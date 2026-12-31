@@ -100,7 +100,7 @@ the tools to do anything.
 pig: baked Piglet Binary binary-packed extensions do not match its plan: missing [autolith-bridge], unexpected []
 ```
 
-PiG 0.8.0 has the fix (MichaelKinsy/PiG#490). Pigpen builds this Piglet with the pinned PiG release (`PIG_COMMIT` in the workflows).
+PiG 0.8.0 has the fix (Pi-in-Go/PiG#490). Pigpen builds this Piglet with the pinned PiG commit (`PIG_COMMIT` in the workflows).
 Nothing here is signed or published.
 
 ## Measured size and first-load time

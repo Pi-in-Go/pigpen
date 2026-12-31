@@ -345,7 +345,7 @@
       "releases": [],
       "notes": [
         "Not released yet: no signed Piglet Binary is published and no remote install command is offered. The source composition is in this repository; see RELEASE-BLOCKERS.md.",
-        "Needs PiG 0.8.0 or later to run as a Binary (Common Lisp extensions first ship in 0.7.0, but 0.7.0 has a known issue: it builds a Binary with a Lisp member without embedding the Lisp cell, and that Binary stops at startup). Running the Piglet from source works on 0.7.0. Pigpen builds it with the PiG 0.8.0 release candidate until the release is tagged, then with the tag.",
+        "Needs PiG 0.8.0 or later to run as a Binary (Common Lisp extensions first ship in 0.7.0, but 0.7.0 has a known issue: it builds a Binary with a Lisp member without embedding the Lisp cell, and that Binary stops at startup). Running the Piglet from source works on 0.7.0. Pigpen builds it with the PiG main commit pinned in CI (pre-1.0.0).",
         "Not bundled: Autolith (https://autolith.rocks, by Lambda Symbolics, ISC; supports 0.67.47 through 0.67.66 and legacy 0.67.24 through 0.67.46) must be installed and on PATH (nix run github:lambda-symbolics/autolith), SBCL 2.6.9 is needed to build the Lisp image (pig setup shows what is missing; PIG_SBCL names another executable; a Binary built by PiG 0.8.0 carries the image), and Autolith needs its own model login.",
         "The extension is Lisp and runs in an SBCL image that PiG embeds in the Binary (0.8.0) or builds at first load when run from source. An empty Go factory (fuse-anchor, no tools or hooks) is the one fused member, because PiG refuses a Binary build with nothing to fuse. The Binary is a static build (CGO_ENABLED=0 by default) that ships only the Go and Lisp extension runtimes. Measured on linux/amd64: Binary 112,193,696 bytes, Lisp image 48,207,344 bytes, Binary first start 0.26 s, source first load 16.9 s (see the README).",
         "Autolith by Lambda Symbolics, autolith.rocks; no endorsement implied.",
@@ -531,14 +531,15 @@
         "spec": "git:https://github.com/MichaelKinsy/pigpen.git",
         "url": "https://github.com/MichaelKinsy/pigpen/tree/main/piglets/pig-rex"
       },
-      "manifestSha256": "b11e9f31971f9682f7813f21d0a4a50dfa6aee72ebf9780959702a9b7cbe7b18",
+      "manifestSha256": "95adce1372639a930da44f39771e5b8203fde3e0fc945bfcb56062d50c615ff2",
       "releases": [],
       "notes": [
         "Not released yet: no signed Piglet Binary is published and no remote install command is offered. The source composition is in this repository; see RELEASE-BLOCKERS.md.",
-        "Optional: the extension and Skill live in the standalone Package components/rex, which works on its own in plain PiG without this Piglet.",
-        "The rex Go extension is completely inert unless REX_BLOCK is set (non-empty) and rex is on PATH. On session_start it runs `rex whoami --autostart=false --json` once with a 2 s deadline and injects one system-prompt context line.",
+        "Pure-Go fused PiG Piglet (SDK v0.9.6) for the Rex terminal multiplexer. Optional: the extension and Skill live in the standalone Package components/rex, which works on its own in plain PiG without this Piglet.",
+        "The rex Go extension is completely inert unless REX_BLOCK is set (non-empty) and rex is on PATH. On session_start it runs `rex whoami --autostart=false --json` asynchronously with a 2 s deadline and injects one `rex_context` system-prompt section on before_agent_start; it retries after a failed probe on the next session_start or after a cooldown.",
         "No tools and no status/resume hooks are registered: PiG already ships OSC 7501 program status and OSC 7577 program resume for Rex.",
-        "The pigpen-rex Skill directs the agent to run `rex skill show` rather than copying Rex's own guide, so instructions stay matched to the installed Rex version.",
+        "The pigpen-rex Skill directs the agent to run `rex __internal skill --feature-session-naming=false` (falling back to `rex whoami --json`, `rex --help`, and `rex COMMAND --help` on older Rex) rather than copying Rex's own guide, so instructions stay matched to the installed Rex version.",
+        "Inside Tern (TERM_PROGRAM=tern), the native frontend slot opens pig-tern's session with pig-rex branding and a footer filter; outside Tern, PiG's stock terminal UI runs unchanged.",
         "The manifest lists five build targets, but only linux/amd64 has been built and validated; linux/arm64, darwin/arm64, darwin/amd64 and windows/amd64 are listed in the manifest only, so no platform is a support claim."
       ]
     },

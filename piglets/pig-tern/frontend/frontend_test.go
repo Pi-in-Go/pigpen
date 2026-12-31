@@ -10,8 +10,8 @@ import (
 	"time"
 	"unsafe"
 
-	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
-	"github.com/stencil-hq/tern-sdk/go/tern"
+	fe "github.com/Pi-in-Go/PiG/extensions/sdk/frontend"
+	"github.com/stencil-hq/tern/sdk/go/tern"
 )
 
 func env(vars map[string]string) fe.Env {
@@ -187,7 +187,7 @@ func TestApplyHonorsCreditsAndFoldsWhileWaiting(t *testing.T) {
 	want := jsonOps(t,
 		[]any{"set", "dock.editor", map[string]any{"placeholder": "d"}},
 		[]any{"text", "dock.editor", "replace", "xy"},
-		[]any{"add", "n.m", "main", nil, map[string]any{"id": "n.m", "k": "md", "p": map[string]any{"text": "a", "stream": true, "role": "pig.assistant"}}},
+		[]any{"add", "n.m", "main", nil, map[string]any{"id": "n.m", "k": "md", "p": map[string]any{"text": "a", "stream": true, "role": "pig.assistant", "chatPart": "reply"}}},
 		[]any{"text", "n.m", "append", "bcd"},
 	)
 	if !reflect.DeepEqual(ops, want) {

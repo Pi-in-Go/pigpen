@@ -1,31 +1,100 @@
 package frontend
 
 import (
+	fe "github.com/Pi-in-Go/PiG/extensions/sdk/frontend"
+	"github.com/stencil-hq/tern/sdk/go/tern"
+	"github.com/stencil-hq/tern/sdk/go/tern/ui"
 	"math"
 	"math/bits"
+	"slices"
 	"strconv"
 	"strings"
-
-	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
-	"github.com/stencil-hq/tern-sdk/go/tern"
-	"github.com/stencil-hq/tern-sdk/go/tern/ui"
+	"time"
 )
 
-// workingElement draws PiG's working indicator as a Tern spinner labeled with
-// its message. Tern animates the spinner, so PiG's ticks send nothing. Tern
-// spinners have fixed styles: PiG's default frames are Tern's braille, and an
-// extension's own frames draw as braille too; an extension that hides the
-// spinner (no frames) leaves its message as text. The retry countdown takes
-// the warning tone that PiG draws it in. Later changes of the label (or
-// text) and tone are raw props (see queueWorking).
-func workingElement(id string, working fe.Working) tern.Element {
-	h := workingHot(working)
-	common := ui.Common{Key: id, Role: "pig.working"}
-	if spinnerless(working) {
-		return ui.Text{Common: common, Text: h.text}
+// workingElement draws PiG's working indicator as the dock row Tern reads
+// as a running turn (chatPart "working"): a spinner and PiG's message as
+// the label child. Tern animates the spinner, so PiG's ticks send nothing.
+// Tern spinners have fixed styles: PiG's default frames are Tern's braille,
+// and an extension's own frames draw as braille too; an extension that
+// hides the spinner (no frames) leaves the label alone. The retry countdown
+// takes the warning tone that PiG draws it in. Later changes of the message
+// and tone go to the label as raw props (see queueWorking).
+//
+// Options.WorkingRenderer draws the indicator in its place. The omp look
+// has a row of its own (ompWorkingElement).
+//
+// The row holds no Stop of its own: Tern's Stop is the composer's (see
+// queueStoppable), and its styles hide a working row's.
+func (s *session) workingElement(id string, working fe.Working, startedAt time.Time) tern.Element {
+	if s.workingRenderer != nil {
+		var interruptFn func()
+		if working.Interruptible && s.env.Interrupt != nil {
+			interruptFn = s.interrupt
+		}
+		if el, ok := s.workingRenderer(WorkingContext{
+			ID:        id,
+			Working:   working,
+			StartedAt: startedAt,
+			Interrupt: interruptFn,
+		}); ok && el != nil {
+			return el
+		}
 	}
-	common.Tone = h.tone
-	return ui.Spinner{Common: common, Style: ui.SpinnerBraille, Label: ui.T(h.text)}
+	h := workingHot(working)
+	children := make([]tern.Element, 0, 2)
+	if !spinnerless(working) {
+		children = append(children, ui.Spinner{Common: ui.Common{Key: "spinner"}, Style: ui.SpinnerBraille})
+	}
+	children = append(children, ui.Text{Common: ui.Common{Key: "label", Role: "pig.working.label", Tone: h.tone}, Text: h.text})
+	return ui.Row{Common: ui.Common{Key: id, Role: "pig.working", Props: map[string]any{"chatPart": "working"}}, Gap: ui.GapSM, Children: children}
+}
+
+// queueStoppable queues the composer's tone when it changed: "pending"
+// exactly while PiG shows a working indicator it can abort. Tern reads that
+// tone on the node with composerPart "composer", PiG's editor, as a turn
+// that runs (app/tern-surface/src/agents.rs), and its Stop then sends the
+// editor the action "interrupt" (see interrupt). An editor draws the same
+// with the tone. Like the editor's text, it is a raw prop: a fresh editor's
+// view holds none.
+//
+// The omp look's composer is a column that holds the tone in its view
+// while PiG works (ompComposerElement), so nothing is queued for it.
+func (s *session) queueStoppable() {
+	if s.ompRoles {
+		return
+	}
+	stoppable := slices.ContainsFunc(s.dock, func(e *entry) bool {
+		working, ok := e.node.(fe.Working)
+		return ok && working.Interruptible
+	})
+	for _, e := range s.dock {
+		if _, ok := e.node.(fe.Editor); ok && e.raw.pending != stoppable {
+			e.raw.pending = stoppable
+			s.queue(tern.OpSet(e.tid, map[string]any{"tone": nullable(pendingTone(stoppable))}))
+		}
+	}
+}
+
+// pendingTone is the composer's tone while a turn runs, or none.
+func pendingTone(stoppable bool) string {
+	if stoppable {
+		return string(ui.TonePending)
+	}
+	return ""
+}
+
+// interrupt stops what PiG works on, from Tern's Stop or a Stop control of
+// the omp look or a custom working row, through the path Escape takes while
+// PiG works (Env.Interrupt): PiG does nothing with it once idle.
+func (s *session) interrupt() {
+	s.mu.Lock()
+	ok := !s.closed && !s.fellBack
+	fn := s.env.Interrupt
+	s.mu.Unlock()
+	if ok && fn != nil {
+		fn()
+	}
 }
 
 // spinnerless reports an indicator whose extension hid the spinner.
@@ -42,22 +111,23 @@ func workingHot(working fe.Working) hot {
 	return h
 }
 
-// queueWorking queues a change of the indicator's message, as the spinner's
-// label or the text, and of its tone. A fresh indicator's view holds them.
+// queueWorking queues a change of the indicator's message and tone, on
+// the row's label. A fresh indicator's view holds them.
 func (s *session) queueWorking(e *entry, working fe.Working, fresh bool) {
-	h := workingHot(working)
-	switch {
-	case fresh:
-		e.raw.text, e.raw.hot = h.text, h
-	case s.ompRoles:
-		// omp's row keeps the message and tone on its label child.
-		s.setProps(e.tid+".label", "text", &e.raw.hot, h)
-	case spinnerless(working):
-		s.patchText(e.tid, e.raw.text, h.text)
-		e.raw.text = h.text
-	default:
-		s.setProps(e.tid, "label", &e.raw.hot, h)
+	if s.ompRoles {
+		s.queueOmpWorking(e, working, fresh)
+		return
 	}
+	if s.workingRenderer != nil {
+		// Custom working renderer rebuilds its view on change (see restructured).
+		return
+	}
+	h := workingHot(working)
+	if fresh {
+		e.raw.hot = h
+		return
+	}
+	s.setProps(e.tid+".label", "text", &e.raw.hot, h)
 }
 
 // The footer's segments and glyphs with raw props, and their keys under
@@ -117,11 +187,18 @@ func footerHot(footer fe.Footer) (slots [footerSlots]hot, statuses []hot) {
 // A click on the model runs PiG's /model and one on the effort glyph runs
 // /thinking, through run (see runCommand), so their pickers open as when
 // typed.
+// footerParts names the footer segments Tern reads as composer parts, so
+// cx.agents and the phone know PiG's model, thinking level and usage.
+var footerParts = map[string]string{"model": "model", "effort": "effort", "usage": "usage"}
+
 func footerElement(id string, footer fe.Footer, ompRoles bool, run func(command string)) tern.Element {
 	slots, statuses := footerHot(footer)
 	wide := &ui.Bounds{W: ui.Ch(12)}
 	common := func(key string, h hot) ui.Common {
 		c := ui.Common{Key: key, Tone: h.tone, Hidden: h.hidden}
+		if part := footerParts[key]; part != "" {
+			c.Props = map[string]any{"composerPart": part}
+		}
 		if ompRoles {
 			c.Role = footerRoles[key]
 		}
@@ -171,6 +248,10 @@ func footerElement(id string, footer fe.Footer, ompRoles bool, run func(command 
 // from prev; each segment is derived only when the fields it shows changed.
 // A fresh footer's view, and a new status segment's, holds their props.
 func (s *session) queueFooter(e *entry, prev, next fe.Footer, fresh bool) {
+	if s.ompFooterSuppressed() {
+		s.reportCwd(next.Cwd)
+		return
+	}
 	f := &e.raw.footer
 	if fresh {
 		for i, key := range footerKeys {
@@ -250,7 +331,11 @@ func (s *session) setCwd(f *footerProps, cwd string) {
 	if f.slots[segCwd].text == cwd {
 		return
 	}
-	s.queue(tern.OpSet(f.ids[segCwd], map[string]any{"spans": cwdSpans(cwd), "href": cwdHref(cwd)}))
+	spans := cwdSpans(cwd)
+	if s.ompRoles {
+		spans = ompPathSpans(cwd)
+	}
+	s.queue(tern.OpSet(f.ids[segCwd], map[string]any{"spans": spans, "href": cwdHref(cwd)}))
 	f.slots[segCwd].text = cwd
 }
 

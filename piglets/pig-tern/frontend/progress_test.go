@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
+	fe "github.com/Pi-in-Go/PiG/extensions/sdk/frontend"
 )
 
 // Tern reads an agent's working state from OSC 9;4 progress, so the member

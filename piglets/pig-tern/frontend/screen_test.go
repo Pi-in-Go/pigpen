@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
+	fe "github.com/Pi-in-Go/PiG/extensions/sdk/frontend"
 )
 
 // cutColumns cuts at cells, carries the SGR sequences before a cut into the

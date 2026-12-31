@@ -1,0 +1,483 @@
+package frontend
+
+import (
+	"fmt"
+	"maps"
+	"strings"
+
+	fe "github.com/Pi-in-Go/PiG/extensions/sdk/frontend"
+	"github.com/stencil-hq/tern/sdk/go/tern"
+	"github.com/stencil-hq/tern/sdk/go/tern/ui"
+)
+
+// formCardState tracks live user edits for an active inline fe.FormCard in
+// RegionMain so Submit/Cancel actions resolve via Env.SubmitForm.
+type formCardState struct {
+	card   fe.FormCard
+	values map[string]any
+	notes  map[string]string
+	custom bool
+}
+
+func newFormCardState(card fe.FormCard) *formCardState {
+	st := &formCardState{
+		card:   card,
+		values: map[string]any{},
+		notes:  map[string]string{},
+	}
+	for _, sec := range card.Sections {
+		for _, f := range sec.Fields {
+			if f.Default != nil {
+				st.values[f.ID] = f.Default
+			}
+		}
+	}
+	return st
+}
+
+// formCardNode maps a fe.FormCard to a native TSP card[pig.form] with
+// interactive controls whose events resolve through Env.SubmitForm.
+func (s *session) formCardNode(id string, card fe.FormCard) tern.WireNode {
+	if s.forms == nil {
+		s.forms = map[string]*formCardState{}
+	}
+	st, ok := s.forms[id]
+	if !ok || st.card.FormID != card.FormID {
+		st = newFormCardState(card)
+		s.forms[id] = st
+	} else {
+		st.card = card
+	}
+
+	if s.formCardRenderer != nil && s.formCardRenderer.Build != nil {
+		ctx := s.formCardContextLocked(id, st)
+		if custom, ok := s.formCardRenderer.Build(ctx); ok && custom.K != "" {
+			st.custom = true
+			if custom.ID == "" {
+				custom.ID = id
+			}
+			return custom
+		}
+	}
+	st.custom = false
+
+	var children []tern.WireNode
+	for si, sec := range card.Sections {
+		secID := id + ".s" + fmt.Sprintf("%d", si)
+		if sec.Title != "" {
+			children = append(children, tern.WireNode{
+				ID: secID + ".title",
+				K:  tern.KindText,
+				P:  map[string]any{"spans": []any{map[string]any{"t": sec.Title, "s": "strong"}}},
+			})
+		}
+		if sec.Description != "" {
+			children = append(children, tern.WireNode{
+				ID: secID + ".desc",
+				K:  tern.KindText,
+				P:  map[string]any{"spans": []any{map[string]any{"t": sec.Description, "s": "muted"}}},
+			})
+		}
+		for _, f := range sec.Fields {
+			children = append(children, formFieldWireNode(id, f, st.values[f.ID]))
+		}
+	}
+
+	submitLabel := strings.TrimSpace(card.SubmitText)
+	if submitLabel == "" {
+		submitLabel = "Submit"
+	}
+	children = append(children, tern.WireNode{
+		ID: id + ".actions",
+		K:  tern.KindRow,
+		P:  map[string]any{"gap": "sm", "align": "center"},
+		C: []tern.WireNode{
+			{
+				ID: id + ".cancel",
+				K:  tern.KindButton,
+				P: map[string]any{
+					"text":    "Cancel",
+					"variant": string(ui.ButtonQuiet),
+					"actions": map[string]any{"click": "form.cancel"},
+				},
+			},
+			{
+				ID: id + ".submit",
+				K:  tern.KindButton,
+				P: map[string]any{
+					"text":    submitLabel,
+					"variant": string(ui.ButtonPrimary),
+					"actions": map[string]any{"click": "form.submit"},
+				},
+			},
+		},
+	})
+
+	props := map[string]any{
+		"role": "pig.form",
+	}
+	if card.Title != "" {
+		props["head"] = card.Title
+	}
+	return tern.WireNode{ID: id, K: tern.KindCard, P: props, C: children}
+}
+
+func formFieldWireNode(cardID string, f fe.FormField, cur any) tern.WireNode {
+	fieldID := cardID + ".f." + f.ID
+	ctrlID := fieldID + ".ctrl"
+	var ctrl tern.WireNode
+	switch f.Kind {
+	case "radio":
+		opts := make([]tern.WireNode, 0, len(f.Options))
+		curStr, _ := cur.(string)
+		for oi, opt := range f.Options {
+			label := opt.Label
+			if label == "" {
+				label = opt.Value
+			}
+			opts = append(opts, tern.WireNode{
+				ID: fmt.Sprintf("%s.o.%d", ctrlID, oi),
+				K:  tern.KindEl,
+				P: map[string]any{
+					"tag":     "input",
+					"type":    "radio",
+					"name":    f.ID,
+					"value":   opt.Value,
+					"checked": curStr == opt.Value,
+					"aria":    label,
+				},
+			})
+		}
+		ctrl = tern.WireNode{ID: ctrlID, K: tern.KindCol, P: map[string]any{"gap": "xs"}, C: opts}
+	case "checkbox":
+		if len(f.Options) == 0 {
+			checked, _ := cur.(bool)
+			ctrl = tern.WireNode{
+				ID: ctrlID,
+				K:  tern.KindSwitch,
+				P: map[string]any{
+					"on":    checked,
+					"label": f.Label,
+				},
+			}
+		} else {
+			selected := map[string]bool{}
+			switch v := cur.(type) {
+			case []string:
+				for _, s := range v {
+					selected[s] = true
+				}
+			case []any:
+				for _, item := range v {
+					if s, ok := item.(string); ok {
+						selected[s] = true
+					}
+				}
+			}
+			opts := make([]tern.WireNode, 0, len(f.Options))
+			for oi, opt := range f.Options {
+				label := opt.Label
+				if label == "" {
+					label = opt.Value
+				}
+				opts = append(opts, tern.WireNode{
+					ID: fmt.Sprintf("%s.o.%d", ctrlID, oi),
+					K:  tern.KindEl,
+					P: map[string]any{
+						"tag":     "input",
+						"type":    "checkbox",
+						"name":    f.ID,
+						"value":   opt.Value,
+						"checked": selected[opt.Value],
+						"aria":    label,
+					},
+				})
+			}
+			ctrl = tern.WireNode{ID: ctrlID, K: tern.KindCol, P: map[string]any{"gap": "xs"}, C: opts}
+		}
+	case "select":
+		opts := make([]any, 0, len(f.Options))
+		for _, opt := range f.Options {
+			m := map[string]any{"value": opt.Value}
+			if opt.Label != "" {
+				m["label"] = opt.Label
+			}
+			if opt.Description != "" {
+				m["detail"] = opt.Description
+			}
+			opts = append(opts, m)
+		}
+		p := map[string]any{"options": opts}
+		if s, ok := cur.(string); ok && s != "" {
+			p["value"] = s
+		}
+		if f.Placeholder != "" {
+			p["placeholder"] = f.Placeholder
+		}
+		ctrl = tern.WireNode{ID: ctrlID, K: tern.KindSelect, P: p}
+	case "textarea":
+		p := map[string]any{}
+		if s, ok := cur.(string); ok && s != "" {
+			p["text"] = s
+		}
+		if f.Placeholder != "" {
+			p["placeholder"] = f.Placeholder
+		}
+		ctrl = tern.WireNode{ID: ctrlID, K: tern.KindEditor, P: p}
+	default: // "text", "number", etc.
+		p := map[string]any{}
+		if cur != nil {
+			p["text"] = fmt.Sprint(cur)
+		}
+		if f.Placeholder != "" {
+			p["placeholder"] = f.Placeholder
+		}
+		ctrl = tern.WireNode{ID: ctrlID, K: tern.KindInput, P: p}
+	}
+
+	fieldProps := map[string]any{"label": f.Label}
+	if f.Description != "" {
+		fieldProps["hint"] = f.Description
+	}
+	if f.Required {
+		fieldProps["required"] = true
+	}
+	return tern.WireNode{ID: fieldID, K: tern.KindField, P: fieldProps, C: []tern.WireNode{ctrl}}
+}
+
+// formCardContextLocked builds a FormCardContext for cardID while s.mu is held.
+func (s *session) formCardContextLocked(cardID string, st *formCardState) FormCardContext {
+	formID := st.card.FormID
+	return FormCardContext{
+		ID:     cardID,
+		Card:   st.card,
+		Values: maps.Clone(st.values),
+		Notes:  maps.Clone(st.notes),
+		Submit: func(submitted bool, values map[string]any, notes map[string]string) {
+			s.submitFormCard(cardID, formID, submitted, values, notes)
+		},
+		Refresh: func() {
+			s.refreshFormCard(cardID)
+		},
+	}
+}
+
+// submitFormCard forwards a form resolution through Env.SubmitForm if the
+// session is still active. Safe to call from any goroutine.
+func (s *session) submitFormCard(cardID, formID string, submitted bool, values map[string]any, notes map[string]string) {
+	s.mu.Lock()
+	closed := s.closed || s.fellBack
+	submitFn := s.env.SubmitForm
+	if formID == "" {
+		if st := s.forms[cardID]; st != nil {
+			formID = st.card.FormID
+		}
+	}
+	s.mu.Unlock()
+	if closed || submitFn == nil || formID == "" {
+		return
+	}
+	submitFn(fe.FormSubmit{
+		FormID:    formID,
+		Submitted: submitted,
+		Values:    maps.Clone(values),
+		Notes:     maps.Clone(notes),
+	})
+}
+
+// refreshFormCard re-renders an active inline FormCard in place in RegionMain.
+// Safe to call from any goroutine.
+func (s *session) refreshFormCard(cardID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.fellBack {
+		return
+	}
+	pigID, ok := strings.CutPrefix(cardID, "n.")
+	if !ok {
+		return
+	}
+	e := s.sent[pigID]
+	if e == nil || e.gone {
+		return
+	}
+	card, ok := e.node.(fe.FormCard)
+	if !ok {
+		return
+	}
+	idx := -1
+	for i, oid := range s.order {
+		if oid == e.id {
+			idx = i
+			break
+		}
+	}
+	before := ""
+	if idx >= 0 {
+		before = s.liveFrom(idx + 1)
+	}
+	s.queue(tern.OpDel(e.id), tern.OpAdd("main", before, s.formCardNode(e.id, card)))
+	_ = s.flushLocked()
+}
+
+// findFormCardLocked returns the active form card whose TSP ID equals nodeID
+// or is a dot-delimited prefix of nodeID.
+func (s *session) findFormCardLocked(nodeID string) (string, *formCardState) {
+	for cid, st := range s.forms {
+		if nodeID == cid || strings.HasPrefix(nodeID, cid+".") {
+			return cid, st
+		}
+	}
+	return "", nil
+}
+
+// handleFormEvent handles Action, Change, and Edit events targeting an active
+// inline FormCard in main, forwarding submit/cancel to Env.SubmitForm and
+// routing custom-rendered card events to FormCardRenderer handlers.
+func (s *session) handleFormEvent(in tern.Input) bool {
+	switch ev := in.(type) {
+	case *tern.Action:
+		if ev.SF != surfaceID {
+			return false
+		}
+		if ev.Act == "form.submit" || ev.Act == "form.cancel" {
+			cardID := strings.TrimSuffix(ev.ID, ".submit")
+			cardID = strings.TrimSuffix(cardID, ".cancel")
+			s.mu.Lock()
+			st := s.forms[cardID]
+			if st == nil {
+				cardID, st = s.findFormCardLocked(ev.ID)
+			}
+			submitFn := s.env.SubmitForm
+			var formID string
+			var vals map[string]any
+			var notes map[string]string
+			if st != nil {
+				formID = st.card.FormID
+				vals = maps.Clone(st.values)
+				if len(ev.Values) > 0 {
+					if vals == nil {
+						vals = map[string]any{}
+					}
+					maps.Copy(vals, ev.Values)
+				}
+				notes = maps.Clone(st.notes)
+			}
+			closed := s.closed || s.fellBack
+			s.mu.Unlock()
+			if st == nil || closed || submitFn == nil {
+				return st != nil
+			}
+			submitFn(fe.FormSubmit{
+				FormID:    formID,
+				Submitted: ev.Act == "form.submit",
+				Values:    vals,
+				Notes:     notes,
+			})
+			return true
+		}
+		s.mu.Lock()
+		var onAction func(FormCardContext, *tern.Action)
+		var ctx FormCardContext
+		if s.formCardRenderer != nil && s.formCardRenderer.OnAction != nil {
+			if cardID, st := s.findFormCardLocked(ev.ID); st != nil && st.custom {
+				onAction = s.formCardRenderer.OnAction
+				ctx = s.formCardContextLocked(cardID, st)
+			}
+		}
+		closed := s.closed || s.fellBack
+		s.mu.Unlock()
+		if onAction == nil || closed {
+			return false
+		}
+		onAction(ctx, ev)
+		return true
+
+	case *tern.Change:
+		if ev.SF != surfaceID {
+			return false
+		}
+		if cardID, fieldID, ok := parseFormFieldID(ev.ID); ok {
+			s.mu.Lock()
+			st := s.forms[cardID]
+			if st != nil {
+				if len(ev.Values) > 0 {
+					maps.Copy(st.values, ev.Values)
+				} else if ev.Name != "" {
+					st.values[ev.Name] = ev.Value
+				} else if ev.Value != nil {
+					st.values[fieldID] = ev.Value
+				}
+			}
+			s.mu.Unlock()
+			if st != nil {
+				return true
+			}
+		}
+		s.mu.Lock()
+		var onChange func(FormCardContext, *tern.Change)
+		var ctx FormCardContext
+		if s.formCardRenderer != nil && s.formCardRenderer.OnChange != nil {
+			if cardID, st := s.findFormCardLocked(ev.ID); st != nil && st.custom {
+				onChange = s.formCardRenderer.OnChange
+				ctx = s.formCardContextLocked(cardID, st)
+			}
+		}
+		closed := s.closed || s.fellBack
+		s.mu.Unlock()
+		if onChange == nil || closed {
+			return false
+		}
+		onChange(ctx, ev)
+		return true
+
+	case *tern.Edit:
+		if ev.SF != surfaceID {
+			return false
+		}
+		if cardID, fieldID, ok := parseFormFieldID(ev.ID); ok {
+			s.mu.Lock()
+			st := s.forms[cardID]
+			if st != nil {
+				cur, _ := st.values[fieldID].(string)
+				next := applyUTF16Edit(cur, ev.From, ev.To, ev.Text)
+				st.values[fieldID] = next
+				s.queue(tern.OpText(ev.ID, "replace", next))
+				_ = s.flushLocked()
+				s.mu.Unlock()
+				return true
+			}
+			s.mu.Unlock()
+		}
+		s.mu.Lock()
+		var onEdit func(FormCardContext, *tern.Edit)
+		var ctx FormCardContext
+		if s.formCardRenderer != nil && s.formCardRenderer.OnEdit != nil {
+			if cardID, st := s.findFormCardLocked(ev.ID); st != nil && st.custom {
+				onEdit = s.formCardRenderer.OnEdit
+				ctx = s.formCardContextLocked(cardID, st)
+			}
+		}
+		closed := s.closed || s.fellBack
+		s.mu.Unlock()
+		if onEdit == nil || closed {
+			return false
+		}
+		onEdit(ctx, ev)
+		return true
+	}
+	return false
+}
+
+// parseFormFieldID splits "<cardID>.f.<fieldID>.ctrl..." into (cardID, fieldID).
+func parseFormFieldID(id string) (cardID, fieldID string, ok bool) {
+	before, after, found := strings.Cut(id, ".f.")
+	if !found {
+		return "", "", false
+	}
+	field, _, found := strings.Cut(after, ".ctrl")
+	if !found || field == "" {
+		return "", "", false
+	}
+	return before, field, true
+}

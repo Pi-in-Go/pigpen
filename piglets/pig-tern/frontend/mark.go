@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
+	fe "github.com/Pi-in-Go/PiG/extensions/sdk/frontend"
 )
 
 // PiG's mark, the pig head of its active sprite, is the brand of its

@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
+	fe "github.com/Pi-in-Go/PiG/extensions/sdk/frontend"
 )
 
 // The footer's "~"-abbreviated directory reaches Tern as an absolute file

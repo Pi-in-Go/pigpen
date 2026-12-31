@@ -1,8 +1,48 @@
 [
   {
+    "id": "freehand-minimal",
+    "name": "freehand-minimal",
+    "description": "Go port of Microsoft Research's Freehand v0.2.2 harness (arXiv:2612.02442) for PiG 1.0.0 as a fused Piglet: ~200-word prompt, single bash(command, timeout_s?, description?) primitive, editable transcript.json memory, and per-turn resource meter.",
+    "maintainer": "Pi-in-Go",
+    "official": false,
+    "featured": false,
+    "status": "planned",
+    "languages": [
+      "go"
+    ],
+    "repository": "https://github.com/Pi-in-Go/pig-freehand",
+    "source": {
+      "type": "git",
+      "spec": "git:https://github.com/Pi-in-Go/pig-freehand.git",
+      "url": "https://github.com/Pi-in-Go/pig-freehand/tree/master/piglets/freehand-minimal"
+    },
+    "manifestSha256": "252a2493e9693954ab9fa08a9f727dbf5ca8640e527a3d63cea2ffa0c03eb8e1",
+    "updatedAt": "2026-12-31"
+  },
+  {
+    "id": "oh-my-pig",
+    "name": "oh-my-pig",
+    "description": "An homage to omp (oh-my-pi v19.9.1) on PiG 1.0.0: omp's tools, prompt and commands as a Go extension, drawn natively in Tern with omp's look. Unofficial; parity with omp is a goal, not a promise.",
+    "maintainer": "Pi-in-Go",
+    "official": false,
+    "featured": false,
+    "status": "planned",
+    "languages": [
+      "go"
+    ],
+    "repository": "https://github.com/Pi-in-Go/oh-my-pig",
+    "source": {
+      "type": "git",
+      "spec": "git:https://github.com/Pi-in-Go/oh-my-pig.git",
+      "url": "https://github.com/Pi-in-Go/oh-my-pig/tree/main/piglets/oh-my-pig"
+    },
+    "manifestSha256": "d73afb350bd03879a5178bab01709daaf5aa15ea508e0cfdcce8b0e78c5e5f39",
+    "updatedAt": "2026-12-31"
+  },
+  {
     "id": "pig-atelier",
     "name": "pig-atelier",
-    "description": "Go port of michaelmjhhhh/pi-atelier on PiG v0.9.0: responsive status rail, live activity sidebar, workspace pulse, session recap, completion notifications, and /atelier controls as a fused binary.",
+    "description": "Go port of michaelmjhhhh/pi-atelier v0.23.0 on PiG 1.0.0: responsive status rail, live activity sidebar, workspace pulse, session recap, completion notifications, and /atelier controls as a fused binary.",
     "maintainer": "Pi-in-Go",
     "official": false,
     "featured": false,
@@ -16,13 +56,93 @@
       "spec": "git:https://github.com/Pi-in-Go/pig-atelier.git",
       "url": "https://github.com/Pi-in-Go/pig-atelier/tree/main/piglets/pig-atelier"
     },
-    "manifestSha256": "c2c148c815058c979a8a5e2970e14e29dde940c7a22b9debcb558a1ca5fcff20",
-    "updatedAt": "2026-12-02"
+    "manifestSha256": "25ef34a5cf2bcb007599abd6a4e8913f7f2af8f10a996af800a310b5787e26b6",
+    "updatedAt": "2026-12-31"
+  },
+  {
+    "id": "pig-codewhale",
+    "name": "pig-codewhale",
+    "description": "Unofficial Go port of CodeWhale v0.10.6 (145663f1, MIT) for PiG 1.0.0 as a fused Piglet with 5-mode permission posture (Shift+Tab), multi-model fleets, Auto-Review checks and decision-model receipts, SHA-256 verifiable turn receipts, workspace snapshots/undo, session roles, bidirectional session takeover, and a native D91 CodeWhale TUI frontend.",
+    "maintainer": "Pi-in-Go",
+    "official": false,
+    "featured": false,
+    "status": "planned",
+    "languages": [
+      "go"
+    ],
+    "repository": "https://github.com/Pi-in-Go/pig-codewhale",
+    "source": {
+      "type": "git",
+      "spec": "git:https://github.com/Pi-in-Go/pig-codewhale.git",
+      "url": "https://github.com/Pi-in-Go/pig-codewhale/tree/main/piglets/pig-codewhale"
+    },
+    "manifestSha256": "09ea74fa5d14b86fc4afcee271e1d87cadb96703d4f14d5b444cca144f31698c",
+    "updatedAt": "2026-12-31"
+  },
+  {
+    "id": "pig-codex",
+    "name": "pig-codex",
+    "description": "Unofficial Go port of OpenAI Codex CLI rust-v0.180.0 (Apache-2.0) for PiG 1.0.0 as a fused Piglet with V4A apply_patch, ~/.codex/config.toml read-only drop-in, approval/sandbox policies, /goal + /persistent state, and a native D91 Codex TUI frontend.",
+    "maintainer": "Pi-in-Go",
+    "official": false,
+    "featured": false,
+    "status": "planned",
+    "languages": [
+      "go"
+    ],
+    "repository": "https://github.com/Pi-in-Go/pig-codex",
+    "source": {
+      "type": "git",
+      "spec": "git:https://github.com/Pi-in-Go/pig-codex.git",
+      "url": "https://github.com/Pi-in-Go/pig-codex/tree/main/piglets/pig-codex"
+    },
+    "manifestSha256": "6f9375533b4994a41ce056729115ff30d501c3803d7345ae4f8e3c2866bf002e",
+    "updatedAt": "2026-12-31"
+  },
+  {
+    "id": "pig-community-packs",
+    "name": "pig-community-packs",
+    "description": "Pure-Go fused PiG Piglet bundling the top 3 community Pi extensions for PiG 1.0.0 (SDK v0.9.6): pig-sleep 0.8.31 (3-tier reviewable memory), pig-plan-mode 0.70.0 (read-only collaboration mode), and pig-btw 0.11.1 (parallel isolated side-question thread).",
+    "maintainer": "Pi-in-Go",
+    "official": false,
+    "featured": false,
+    "status": "planned",
+    "languages": [
+      "go"
+    ],
+    "repository": "https://github.com/Pi-in-Go/pig-community-packs",
+    "source": {
+      "type": "git",
+      "spec": "git:https://github.com/Pi-in-Go/pig-community-packs.git",
+      "url": "https://github.com/Pi-in-Go/pig-community-packs/tree/main/piglets/pig-community-packs"
+    },
+    "manifestSha256": "6afa02c219ef5479d8cf01fd14fd6998854593ffbd1b678d8f5a86d3b74d49c5",
+    "updatedAt": "2026-12-31"
+  },
+  {
+    "id": "pig-dsh",
+    "name": "pig-dsh",
+    "description": "Unofficial Go port of DeepSeek Harness (dsh-v0.4.1-alpha.1, MIT) as a fused PiG 1.0.0 Piglet with read-only $DSH_HOME Cordis profile/patch loader (incl. auxiliary-model slots and session-search-sqlite), 4 agent presets, 3 permission presets + Auto per-response review + Plan Mode, GoalBar, background job tools with descriptions/timeout promotion, bidirectional DSH v4 session takeover, native D91 PiG-DSH TUI, and Piggy/mygo web+desktop bridge.",
+    "maintainer": "Pi-in-Go",
+    "official": false,
+    "featured": false,
+    "status": "planned",
+    "languages": [
+      "go"
+    ],
+    "repository": "https://github.com/Pi-in-Go/pig-dsh",
+    "source": {
+      "type": "git",
+      "spec": "git:https://github.com/Pi-in-Go/pig-dsh.git",
+      "url": "https://github.com/Pi-in-Go/pig-dsh/tree/main/piglets/pig-dsh"
+    },
+    "manifestSha256": "59337fc55894c01bfdc9c8c1f5f5e6bc8ddc3af53944d8b9bb370ca6b8e2c951",
+    "updatedAt": "2026-12-31"
   },
   {
     "id": "pig-hermes",
     "name": "pig-hermes",
-    "description": "An homage to Nous Research's Hermes Agent on PiG: Hermes's tools, bounded memory, skills, three-tier prompt, session search, delegation, cron, web/MCP, and slash commands as a single fused Go binary. Unofficial; not affiliated with Nous Research.",
+    "description": "An homage to Nous Research's Hermes Agent v1.1.2 on PiG 1.0.0: Hermes's tools, bounded memory, skills, three-tier prompt, session search, delegation, cron, web/MCP, 250-turn goals, per-tool allow/ask/deny approvals, saved SSH machines, file version history, memory-change review, and slash commands as a single fused Go binary. Unofficial; not affiliated with Nous Research.",
     "maintainer": "Pi-in-Go",
     "official": false,
     "featured": false,
@@ -36,13 +156,33 @@
       "spec": "git:https://github.com/Pi-in-Go/pig-hermes.git",
       "url": "https://github.com/Pi-in-Go/pig-hermes/tree/main/piglets/pig-hermes"
     },
-    "manifestSha256": "9aa12f4ea42818bc805995b30ed16b39dfb9f930b21546f0edd606a009d0f52a",
-    "updatedAt": "2026-12-02"
+    "manifestSha256": "2c85eba52196c184022379fb0affb424220a3ecd2fa188e3fcb745e3a4ea613f",
+    "updatedAt": "2026-12-31"
+  },
+  {
+    "id": "pig-lens",
+    "name": "pig-lens",
+    "description": "Fast, zero-Node, pure-Go PiG 1.0.0 port of pi-lens v4.9.1 (MIT) with read-before-edit guard, real-time post-write diagnostics, secrets scan, structural complexity/fan-out checks, generated-file detection, impact cascade, commit-gate coverage, and TDI project reports.",
+    "maintainer": "Pi-in-Go",
+    "official": false,
+    "featured": false,
+    "status": "planned",
+    "languages": [
+      "go"
+    ],
+    "repository": "https://github.com/Pi-in-Go/pig-lens",
+    "source": {
+      "type": "git",
+      "spec": "git:https://github.com/Pi-in-Go/pig-lens.git",
+      "url": "https://github.com/Pi-in-Go/pig-lens/tree/main/piglets/pig-lens"
+    },
+    "manifestSha256": "dcfcff754177f7c35a697179e20e6936255e1d0009ed5c5949138465e477e796",
+    "updatedAt": "2026-12-31"
   },
   {
     "id": "pig-opencode",
     "name": "pig-opencode",
-    "description": "An homage to Anomaly's OpenCode v2.4.3 on PiG v0.9.0: OpenCode's 12 default wire tools, drop-in opencode.json coexistence, Build/Plan/Explore/General agents with real child-session subagents, 47 themes, interactive keybinds, slash commands, and native D91 TUI as a single fused Go binary. Unofficial; not affiliated with Anomaly.",
+    "description": "An homage to Anomaly's OpenCode v2.7.0 on PiG 1.0.0: OpenCode's 11 default wire tools with Code Mode fetch(), drop-in opencode.json coexistence, Build/Plan/Explore/General agents with real child-session subagents, 47 themes, interactive keybinds, slash commands, and native D91 TUI as a single fused Go binary. Unofficial; not affiliated with Anomaly.",
     "maintainer": "Pi-in-Go",
     "official": false,
     "featured": false,
@@ -56,13 +196,13 @@
       "spec": "git:https://github.com/Pi-in-Go/pig-opencode.git",
       "url": "https://github.com/Pi-in-Go/pig-opencode/tree/main/piglets/pig-opencode"
     },
-    "manifestSha256": "676198840b817ce59307355e3370f73347766fdc2ce664b4ac533ea8455f5371",
-    "updatedAt": "2026-12-02"
+    "manifestSha256": "f77949a447ae1daeb5f31ac110d50c54f203d060f97444381001876df26199b7",
+    "updatedAt": "2026-12-31"
   },
   {
     "id": "pig-rea",
     "name": "pig-rea",
-    "description": "The REA harness: Reverse Engineer Anything as one executable with REA's MCP tools, skill and dashboard, on a pinned Node.",
+    "description": "The REA harness: Reverse Engineer Anything (rea-agents 7.2.0) as one PiG 1.0.0 executable with REA's MCP tools, skill and dashboard, on a pinned Node.",
     "maintainer": "Pi-in-Go",
     "official": false,
     "featured": false,
@@ -76,13 +216,13 @@
       "spec": "git:https://github.com/Pi-in-Go/pig-rea.git",
       "url": "https://github.com/Pi-in-Go/pig-rea/tree/main/piglets/pig-rea"
     },
-    "manifestSha256": "4ba5960f241158036c56ba7efaecb97de54ebc0b7a946f880801cb38c9c868e4",
-    "updatedAt": "2026-12-02"
+    "manifestSha256": "19063a9bb7a7da4f9b399e85dea45760281bcdb2d61aa4224ca253b956eb2e33",
+    "updatedAt": "2026-12-31"
   },
   {
     "id": "pig-slate",
     "name": "pig-slate",
-    "description": "PiG with pi-slate fused as a single Go binary: 63 themes, live split-pane session sidebar, transcript windowing, grouped tool cards, split/unified diff cards, GitHub callouts, and bordered composer with working animations.",
+    "description": "PiG 1.0.0 with pi-slate (v0.4.5, c578e342) fused as a single Go binary: 63 themes, live split-pane session sidebar, inline SPEED headline with speed graph, renderer-only edit/write/read diff cards that leave external tool owners intact, transcript windowing, grouped tool cards, GitHub callouts, and bordered composer with working animations.",
     "maintainer": "Pi-in-Go",
     "official": false,
     "featured": false,
@@ -96,7 +236,7 @@
       "spec": "git:https://github.com/Pi-in-Go/pig-slate.git",
       "url": "https://github.com/Pi-in-Go/pig-slate/tree/main/piglets/pig-slate"
     },
-    "manifestSha256": "36b93e1861bdf414abd19410082019c35ef323f71989d65690f32fd23fc514f3",
-    "updatedAt": "2026-12-02"
+    "manifestSha256": "2df765e59fdaa6c138ab31afc12f9dfd221ee282f3f0190934019473d5a13fc6",
+    "updatedAt": "2026-12-31"
   }
 ]

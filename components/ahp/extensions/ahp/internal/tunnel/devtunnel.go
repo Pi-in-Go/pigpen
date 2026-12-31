@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // Error is a failure of the devtunnel CLI or of what it printed; its message is meant for the user.
@@ -28,7 +29,13 @@ type CommandResult struct {
 	Signal string
 	Stdout string
 	Stderr string
+	// TimedOutAfterMs is how long the command had when it was ended for not finishing.
+	TimedOutAfterMs int
 }
+
+// CommandTimeout bounds one devtunnel command. One answers in a few seconds; one that takes far
+// longer is stuck, as on a system prompt nobody answers.
+const CommandTimeout = 30 * time.Second
 
 // Runner runs `devtunnel` with args. It returns an error only when the process could not be run
 // at all.
@@ -62,13 +69,28 @@ func missingCLIError() error {
 // Spawn is the real runner: `devtunnel` found on PATH, run to completion with captured output.
 func Spawn(args []string) (CommandResult, error) { return SpawnContext(context.Background(), args) }
 
-// SpawnContext is [Spawn] that stops the process when ctx ends.
+// SpawnContext is [Spawn] that stops the process when ctx ends or CommandTimeout elapses.
 func SpawnContext(ctx context.Context, args []string) (CommandResult, error) {
-	cmd := exec.CommandContext(ctx, "devtunnel", args...)
+	return RunCommand(ctx, "devtunnel", args, CommandTimeout)
+}
+
+// RunCommand runs a command and ends it after timeoutMs, reporting a timeout in the result.
+func RunCommand(ctx context.Context, file string, args []string, timeout time.Duration) (CommandResult, error) {
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	cmd := exec.CommandContext(ctx, file, args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
 	result := CommandResult{Stdout: stdout.String(), Stderr: stderr.String()}
+	if timeout > 0 && ctx.Err() == context.DeadlineExceeded {
+		result.TimedOutAfterMs = int(timeout / time.Millisecond)
+		result.Signal = "SIGKILL"
+		return result, nil
+	}
 	if err == nil {
 		zero := 0
 		result.Status = &zero
@@ -259,6 +281,9 @@ func (c *CLI) run(command string, args ...string) (CommandResult, error) {
 	result, err := c.runner(args)
 	if err != nil {
 		return CommandResult{}, err
+	}
+	if result.TimedOutAfterMs > 0 {
+		return CommandResult{}, errorf("devtunnel %s did not finish within %ds; check for a system prompt waiting for an answer", command, result.TimedOutAfterMs/1000)
 	}
 	if result.Status == nil || *result.Status != 0 {
 		return CommandResult{}, errorf("devtunnel %s failed:\n%s", command, failureDetail(result))

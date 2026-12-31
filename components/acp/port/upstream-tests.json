@@ -1,4 +1,24 @@
 {
+ "component/agent-dir-resources": [
+  "startup info lists extensions from the ${custom ? 'custom' : 'default'} agent directory"
+ ],
+ "component/agent-session-steering": [
+  "PiAcpAgent: advertises steering support on initialize",
+  "PiAcpAgent: _session/steering injects into a running turn",
+  "PiAcpAgent: _session/steering reports failed when pi rejects the steer",
+  "PiAcpAgent: _session/steering honors promptRequired when idle",
+  "PiAcpAgent: _session/steering starts a new turn when idle",
+  "PiAcpAgent: _session/steering is not injected once pi has settled the turn",
+  "PiAcpAgent: _session/steering injects into a run pi started on its own, even after a cancel",
+  "PiAcpAgent: _session/steering sends a command typed after spaces as a command",
+  "PiAcpAgent: _session/steering runs built-in commands when idle",
+  "PiAcpAgent: _session/steering shows an error from the turn it started",
+  "PiAcpAgent: unknown extension methods are rejected",
+  "PiAcpSession: cancel clears queued steering messages before aborting",
+  "PiAcpSession: cancel clears the queue after steers pi is still queueing",
+  "PiAcpAgent: _session/steering does not inject into a cancelled turn",
+  "PiAcpSession: cancel sends abort without waiting for clear_queue"
+ ],
  "component/agent-steering-followup-modes": [
   "PiAcpAgent: /steering reports current steeringMode",
   "PiAcpAgent: /steering sets steering mode",
@@ -7,6 +27,32 @@
   "PiAcpAgent: /follow-up sets follow-up mode",
   "PiAcpAgent: /follow-up rejects invalid value"
  ],
+ "component/prompt-error-wire": [
+  "ACP serializes provider failure after partial output and allows the next prompt",
+  "ACP serializes a manual command failure with its reason",
+  "ACP serializes a token limit after delivering partial output",
+  "ACP serializes ${source} authentication failures with the reason and login methods",
+  "ACP preserves an RPC quota failure without requesting login"
+ ],
+ "component/session-announce": [
+  "PiAcpSession: holds output until the client knows the session, then sends startup info first",
+  "PiAcpSession: held extension messages the replayed history showed are not sent again",
+  "PiAcpSession: an extension dialog waits until the client knows the session",
+  "PiAcpSession: an extension notification keeps its place among the output that follows it",
+  "PiAcpSession: a notification sent while the session starts keeps its place in the held output",
+  "PiAcpSession: a prompt waiting for the session to be announced rejects when it closes",
+  "PiAcpSession: a prompt cancelled while waiting for the session to be announced never reaches pi",
+  "PiAcpSession: text still being batched when the session is announced follows the startup info"
+ ],
+ "component/session-auto-title": [
+  "PiAcpSession: names a new session when its first prompt starts",
+  "PiAcpSession: ${stopReason} completion does not wait for the initial title",
+  "PiAcpSession: preserves an existing session name",
+  "PiAcpSession: does not overwrite a manual name assigned during the first prompt",
+  "PiAcpSession: auto-title failures do not fail the prompt",
+  "PiAcpSession: forwards Pi session name changes to ACP",
+  "PiAcpSession: ignores duplicate and malformed names but forwards a cleared name"
+ ],
  "component/session-diff": [
   "PiAcpSession: emits ACP diff content for edit tool from actual before/after file contents",
   "PiAcpSession: does not turn requested edit args into finalized ACP diffs at tool start",
@@ -14,11 +60,50 @@
   "PiAcpSession: emits write diff content from actual before/after file contents on completion",
   "PiAcpSession: emits write diff content for new files on completion"
  ],
+ "component/session-errors": [
+  "final assistant failure reaches the caller: ${reason ?? 'missing reason'}",
+  "final failure stays rejected after context usage is published",
+  "recovered retry waits for settlement and clears the provisional failure",
+  "the last assistant completion determines the stop reason: ${reasons.join(', ')}",
+  "a final failure overrides an earlier token limit",
+  "cancellation overrides a token limit",
+  "a token limit does not carry over to the next queued prompt",
+  "authentication failure stays provisional until the turn is ${outcome}",
+  "retry exhaustion reports finalError without claiming to resume",
+  "retry exhaustion without finalError retains the last provider explanation",
+  "retry exhaustion omits missing or invalid attempt counts",
+  "${eventType} ${reason ?? 'legacy'} failure is visible and never reported as successful",
+  "compaction followed by successful assistant recovery clears the earlier model error",
+  "cancellation wins over a failed attempt and exhausted retry",
+  "cancelled compaction does not claim success or override explicit prompt cancellation",
+  "manual compaction emits no duplicate progress, and a failed tool does not fail the prompt",
+  "manual compaction ${aborted ? 'cancellation' : 'failure'} preserves successful and queued prompts",
+  "manual compaction emits no event messages while idle",
+  "final failure rejects the queue and a later explicit prompt can succeed",
+  "${failure} rejection waits for already streamed updates"
+ ],
  "component/session-events": [
   "PiAcpSession: emits agent_message_chunk for text_delta",
   "PiAcpSession: emits agent_thought_chunk for thinking_delta",
+  "PiAcpSession: sends the first delta at once and coalesces the burst that follows",
+  "PiAcpSession: batches deltas while slow ACP delivery applies backpressure",
+  "PiAcpSession: text streamed before an extension dialog reaches the client first",
+  "PiAcpSession: keeps reasoning that arrives after the answer started in one thought block",
+  "PiAcpSession: releases held answer text at message end and holds again in the next message",
+  "PiAcpSession: a new thinking block after the held answer text releases it first",
+  "PiAcpSession: unrelated events and earlier messages do not end the hold for a new message",
+  "PiAcpSession: late reasoning cannot hold the answer for more than a few hold periods",
+  "PiAcpSession: releases held answer text when the turn settles",
+  "PiAcpSession: PI_ACP_THINK_HOLD_MS=0 streams answer text without holding",
   "PiAcpSession: emits tool_call + tool_call_update + completes",
+  "PiAcpSession: a tool without partial output is in_progress from start to end",
+  "PiAcpSession: a started tool is pending while a gate dialog is open and resumes on approval",
+  "PiAcpSession: a tool declined at a gate dialog never returns to in_progress",
+  "PiAcpSession: a tool already producing output is not held by a dialog",
+  "PiAcpSession: select option ${JSON.stringify(label)} is typed ${kind}",
+  "PiAcpSession: a declining select option is typed reject_once",
   "PiAcpSession: emits tool locations from pi path args",
+  "PiAcpSession: preserves locations through streaming and execution for ${name}",
   "PiAcpSession: handles extension select via ACP permission request",
   "PiAcpSession: handles extension confirm via ACP permission request",
   "PiAcpSession: sends cancelled response when ACP confirm is cancelled",
@@ -26,12 +111,13 @@
   "PiAcpSession: emits agent_message_chunk for auto_retry_start with attempt/maxAttempts and rounded delay",
   "PiAcpSession: formats a positive sub-second auto_retry_start delay as waiting 1s",
   "PiAcpSession: falls back to a generic retry message when auto_retry_start fields are missing or malformed",
-  "PiAcpSession: omits raw errorMessage content from surfaced auto_retry_start status text",
+  "PiAcpSession: reports the reason for each retry, including retries with malformed timing",
   "PiAcpSession: emits agent_message_chunk for auto_retry_end",
   "PiAcpSession: emits agent_message_chunk for auto_compaction_start",
   "PiAcpSession: emits agent_message_chunk for auto_compaction_end",
   "PiAcpSession: preserves ordering when auto_retry_start is interleaved with text_delta events",
-  "PiAcpSession: emits streamed tool locations from pi path args",
+  "PiAcpSession: waits for streamed tool paths to complete before emitting locations",
+  "PiAcpSession: surfaces a streamed tool call from the slim toolcall_start of pi >= 0.84",
   "PiAcpSession: emits edit tool line when oldText matches uniquely",
   "PiAcpSession: emits edit tool line from edits array when oldText matches uniquely",
   "PiAcpSession: emits edit tool line from stringified edits array",
@@ -41,7 +127,6 @@
   "PiAcpSession: cancel flips stopReason to cancelled",
   "PiAcpSession: queues concurrent prompt and starts it after agent_settled",
   "PiAcpSession: cancel clears queued prompts",
-  "PiAcpSession: expands /command before sending to pi",
   "PiAcpSession: tags extension notify chunks with severity in _meta",
   "PiAcpSession: defaults notify severity to info when notifyType is absent",
   "PiAcpSession: emits usage_update from contextUsage before resolving prompt on agent_settled",
@@ -51,8 +136,31 @@
   "PiAcpSession: get_session_stats timeout does not block the prompt",
   "PiAcpSession: cancelled turn still reports cancelled after usage publish"
  ],
+ "component/session-handled-input": [
+  "handled input completes and advances queued and subsequent prompts",
+  "handled acknowledgment waits for model settlement (agent_end=${endBeforeAck})",
+  "non-terminal disposition ${disposition} waits for settlement",
+  "cancelled handled input completes as cancelled",
+  "late ${lateOutcome} response cannot settle a successor",
+  "handled completion and duplicate settlement cannot advance the queue twice",
+  "model work starting during auxiliary usage collection prevents idle completion"
+ ],
+ "component/session-lifecycle": [
+  "session/${operation} preserves a running neighbor and its queued turn",
+  "acknowledged prompt and queued prompt reject when the real subprocess exits",
+  "reloading the same session cancels its pending turns and leaves its neighbor alive",
+  "client disconnect terminates all Pi subprocesses",
+  "the next prompt restarts pi for a session whose process exited",
+  "a session whose pi exited before saving anything keeps its exit error",
+  "deleting a running session ends its turn and stops only its own process"
+ ],
  "component/session-list-and-load": [
   "PiAcpAgent: listSessions lists pi sessions and loadSession replays history"
+ ],
+ "component/session-list-cache": [
+  "listSessions re-reads only session files that changed since the previous call",
+  "listSessions retries a session file whose read failed instead of caching the failure",
+  "listSessions keeps listing a session whose title could not be read, and retries it"
  ],
  "component/session-list-custom-session-dir": [
   "listPiSessions: respects sessionDir from pi settings.json"
@@ -61,13 +169,24 @@
   "PiAcpAgent: listSessions defaults to lastSessionCwd when cwd param is omitted"
  ],
  "component/session-load-toolresult": [
-  "PiAcpAgent: loadSession replays toolResult as tool_call + tool_call_update"
+  "PiAcpAgent: loadSession replays toolResult as tool_call + tool_call_update",
+  "PiAcpAgent: loadSession takes replayed tool arguments from the assistant toolCall with the same id",
+  "PiAcpAgent: loadSession replays custom messages an extension displayed, in order",
+  "PiAcpAgent: a failed history replay closes the session rather than leaving it silent"
  ],
  "component/session-queue-cancel": [
-  "PiAcpSession: cancel clears queued prompts"
+  "PiAcpSession: cancel clears queued prompts",
+  "PiAcpSession: cancel during settlement does not start a queued prompt"
+ ],
+ "component/session-restored-title": [
+  "PiAcpAgent: ${mode} restores ${titleState} title without renaming history"
  ],
  "component/session-slash-commands": [
-  "PiAcpSession: expands /command before sending to pi"
+  "PiAcpSession: sends slash commands to pi unexpanded, since pi expands them",
+  "PiAcpSession: shows custom messages an extension asks pi to display",
+  "PiAcpSession: shows extension errors, naming a failed command or skill",
+  "PiAcpSession: a prompt waits for a run pi started on its own, such as an extension command",
+  "PiAcpSession: a run pi starts while the previous turn settles also delays the next prompt"
  ],
  "component/session-thinking-modes": [
   "PiAcpAgent: setSessionMode maps to pi setThinkingLevel + emits current_mode_update"
@@ -75,8 +194,17 @@
  "component/session-title-long-session": [
   "listPiSessions: finds session_info.name even when it is outside the tail window"
  ],
+ "component/session-unfinished-tool-calls": [
+  "a tool call whose stream was aborted is closed as failed when the run settles",
+  "executed tool calls are not touched when the run settles",
+  "a running tool call is closed as failed when pi exits"
+ ],
  "component/session-updatedAt-message-only": [
   "listPiSessions: updatedAt prefers last message timestamp over later non-message entries"
+ ],
+ "unit/agent-dir-tilde": [
+  "expandHome expands a leading ~ like pi and leaves other paths alone",
+  "PI_CODING_AGENT_DIR and sessionDir starting with ~ resolve against the home directory"
  ],
  "unit/auth-methods-terminal-auth-meta": [
   "getAuthMethods: includes Zed terminal-auth metadata when enabled",
@@ -84,18 +212,32 @@
  ],
  "unit/builtin-commands": [
   "PiAcpAgent: /steering is handled adapter-side",
-  "PiAcpAgent: /name sets session display name adapter-side"
+  "PiAcpAgent: /name sets session display name adapter-side",
+  "PiAcpAgent: a slash command typed after spaces reaches pi as a command, as in pi"
  ],
  "unit/context-usage": [
   "PiAcpSession: context usage request specifies the auxiliary timeout",
+  "PiAcpSession: usage_update carries the session cost in USD",
+  "PiAcpSession: usage_update omits a missing, zero or unusable cost",
   "PiAcpAgent: newSession publishes context usage only after the response is returned",
   "PiAcpAgent: newSession tolerates a failing get_session_stats",
   "PiAcpAgent: switching the model config option refreshes context usage",
   "PiAcpAgent: unstable_setSessionModel refreshes context usage",
-  "PiAcpAgent: switching the thinking level does not publish context usage"
+  "PiAcpAgent: switching the thinking level does not publish context usage",
+  "PiAcpSession: context usage refreshes as each message of a turn ends",
+  "PiAcpSession: messages that end during a stats request share one follow-up request",
+  "PiAcpSession: explicit context usage publishes repeat an unchanged value",
+  "PiAcpSession: settling waits for a fresh request when a message ended during the one in flight",
+  "PiAcpSession: settling shares the request in flight when nothing changed since it started",
+  "PiAcpSession: settling waits at most one stats timeout for context usage",
+  "PiAcpSession: an explicit publish does not reuse a request started before it"
  ],
  "unit/merge-commands": [
   "mergeCommands: preserves order and de-dupes (first wins)"
+ ],
+ "unit/model-display-names": [
+  "model display names never equal their ids",
+  "current model is always among the advertised models"
  ],
  "unit/model-thinking-levels": [
   "${legacy ? 'legacy' : 'config'} reasoning setter reports actual max for ${requested}",
@@ -123,7 +265,8 @@
   "shouldUseShellForPiCommand: keeps shell disabled on non-Windows"
  ],
  "unit/pi-commands": [
-  "toAvailableCommandsFromPiGetCommands: hides extension commands by default and filters skill commands"
+  "parsePiCommands: keeps file paths, drops built-in sources and malformed entries",
+  "toAvailableCommands: lists every pi command as taking optional arguments and hides skills when skill commands are off"
  ],
  "unit/pi-enable-embed-context-flag": [
   "PI_ACP_ENABLE_EMBEDDED_CONTEXT: defaults embeddedContext to false when undefined",
@@ -134,6 +277,15 @@
   "normalizePiMessageText: supports string",
   "normalizePiMessageText: joins text blocks",
   "normalizePiAssistantText: joins only text blocks"
+ ],
+ "unit/pi-rpc-framing": [
+  "PiRpcProcess framing: U+2028 and U+2029 inside JSON strings do not split a message",
+  "PiRpcProcess framing: reassembles lines and multi-byte characters split across chunks",
+  "PiRpcProcess framing: strips CRLF and dispatches an unterminated final line at end of stream",
+  "PiRpcProcess: the first listener receives events pi sent before anyone listened, in order"
+ ],
+ "unit/pi-rpc-prompt-disposition": [
+  "prompt preserves only known dispositions: ${JSON.stringify(data)}"
  ],
  "unit/pi-rpc-request-timeout": [
   "PiRpcProcess: auxiliary context usage has a one-second timeout",
@@ -146,14 +298,32 @@
   "PiRpcProcess passes distinct session paths intact to the pi launcher",
   "PiRpcProcess keeps a simulated Windows cmd session path intact"
  ],
+ "unit/pi-rpc-stderr": [
+  "PiRpcProcess forwards pi's stderr and non-JSON stdout lines to stderr, tagged with pi's pid",
+  "PiRpcProcess keeps running when writing to stderr throws",
+  "PiRpcProcess adds pi's last stderr lines to the exit error, even when they arrive after 'exit'",
+  "PiRpcProcess exit error stays plain when pi wrote nothing to stderr"
+ ],
  "unit/pi-tools": [
   "toolResultToText: extracts text from content blocks",
   "toolResultToText: prefers details.diff when present",
   "toolResultToText: falls back to JSON",
   "toolResultToText: extracts bash stdout/stderr from details"
  ],
+ "unit/prompt-error": [
+  "authentication failures preserve the provider reason and offer terminal authentication",
+  "authentication JSON is normalized and bounded without forwarding provider fields",
+  "quota, billing, configuration, and permission failures do not request authentication",
+  "provider quota JSON becomes a useful generic ACP error, without forwarding the response object",
+  "nested provider errors use the same path",
+  "missing reason has a generic fallback without serializing arbitrary objects",
+  "error messages are bounded and specialized ACP errors retain their semantics"
+ ],
  "unit/prompt-to-pi-message": [
   "promptToPiMessage: concatenates text and resource links",
+  "promptToSessionTitle: normalizes text blocks and ignores non-text context",
+  "promptToSessionTitle: limits titles to 80 Unicode characters",
+  "promptToSessionTitle: returns null without text",
   "promptToPiMessage: includes embedded resource text as marker",
   "promptToPiMessage: includes embedded resource blob as marker",
   "promptToPiMessage: includes audio as marker",
@@ -162,7 +332,12 @@
  "unit/session-config-options": [
   "PiAcpAgent: newSession returns configOptions for model and thinking selectors",
   "PiAcpAgent: setSessionConfigOption maps model changes to pi and emits config_option_update",
-  "PiAcpAgent: setSessionConfigOption maps thought level changes to pi and emits sync updates"
+  "PiAcpAgent: setSessionConfigOption resolves model ids whose provider or id contains a slash",
+  "PiAcpAgent: setSessionConfigOption accepts a bare model id and rejects an unknown one",
+  "PiAcpAgent: setSessionConfigOption never resolves a provider/model value to another provider",
+  "PiAcpAgent: setSessionConfigOption maps thought level changes to pi and emits sync updates",
+  "PiAcpAgent: setSessionConfigOption rejects an empty model id and surfaces a failed catalog lookup",
+  "PiAcpAgent: setSessionConfigOption switches to the current model when the catalog lacks it"
  ],
  "unit/session-delete": [
   "PiAcpAgent: deleteSession removes stored session and session file",
@@ -176,16 +351,18 @@
   "PiAcpAgent: cancel ignores stale session IDs without spawning a restore process"
  ],
  "unit/slash-commands": [
-  "parseCommandArgs: handles quotes",
-  "substituteArgs: replaces $1.. and $@",
-  "expandSlashCommand: expands known command",
-  "toAvailableCommands: de-dupes by name (first wins)"
+  "parseCommandArgs: handles quotes"
  ],
  "unit/startup-info-env": [
-  "PiAcpAgent: quietStartup=true disables startup info generation/emission"
+  "PiAcpAgent: quietStartup=true and update checks disabled suppress startup info"
  ],
  "unit/startup-info-load-session": [
   "PiAcpAgent: does not emit startup info on loadSession"
+ ],
+ "unit/startup-info-pi-commands": [
+  "PiAcpAgent: startup info lists the skills and prompts pi reports as loaded",
+  "PiAcpAgent: startup info leaves out skills and prompts when pi cannot list its commands",
+  "PiAcpAgent: session/new bounds its wait for the command list"
  ],
  "unit/startup-info-project-packages": [
   "PiAcpAgent: startup info includes project-level packages from .pi/settings.json"
@@ -197,5 +374,9 @@
   "thinking RPC preserves returned levels ${levels}",
   "thinking RPC rejects malformed payload ${JSON.stringify(data)}",
   "thinking RPC propagates unsuccessful responses and transport rejection"
+ ],
+ "unit/update-check-env": [
+  "isUpdateCheckEnabled: on by default",
+  "isUpdateCheckEnabled: follows pi's PI_SKIP_VERSION_CHECK and PI_OFFLINE rules"
  ]
 }

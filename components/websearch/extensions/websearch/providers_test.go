@@ -710,6 +710,7 @@ func TestUpstream_duckduckgo_provider(t *testing.T) {
 
 	tw(t, f, "DuckDuckGo enforces local domain filters and accepts filtered empty results", func(t *testing.T) {
 		isolate(t)
+		resetDuckDuckGoRateLimit(&duckDuckGoRateLimitOptions{minIntervalMs: 0, windowMs: 60_000, maxStarts: 100, cooldownMs: 1000, maxCooldownMs: 1000, timeoutMs: 10_000})
 		useNet(t, func(netCall) netReply { return reply(200, ddgResultHTML) })
 		allowed, err := SearchWithDuckDuckGo(bg(), "example", SearchOptions{DomainFilter: []string{"example.net"}, NumResults: nf(3)})
 		noErr(t, err)
@@ -722,6 +723,7 @@ func TestUpstream_duckduckgo_provider(t *testing.T) {
 
 	tw(t, f, "DuckDuckGo invalid HTML fails directly and falls through configured invalid-response routing", func(t *testing.T) {
 		_, dir := isolate(t)
+		resetDuckDuckGoRateLimit(&duckDuckGoRateLimitOptions{minIntervalMs: 0, windowMs: 60_000, maxStarts: 100, cooldownMs: 1000, maxCooldownMs: 1000, timeoutMs: 10_000})
 		writeConfig(t, dir, `{"searchRouting":{"providers":["duckduckgo","tavily"],"fallbackOn":["invalid-response"]}}`)
 		t.Setenv("TAVILY_API_KEY", "tavily-test-key")
 		fn := useNet(t, func(c netCall) netReply {

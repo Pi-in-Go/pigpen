@@ -13,6 +13,8 @@ const (
 	// ThinkingActivity and RespondingActivity are the two model-side activities.
 	ThinkingActivity   = "Thinking"
 	RespondingActivity = "Responding"
+	// CompactingActivity is shown while Pi compacts the conversation.
+	CompactingActivity = "Compacting conversation"
 
 	maxLength = 60
 )

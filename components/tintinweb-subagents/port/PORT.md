@@ -2,10 +2,10 @@
 
 | Input | Identity |
 |---|---|
-| Original | `@tintinweb/pi-subagents` 0.19.0 by tintinweb, https://github.com/tintinweb/pi-subagents, commit `4f572eaa04c09d3dbc16e4a5f13a16b295e84e14`, MIT |
-| Oracle | Pi 1.0.3, Node 24.19.0, with the unmodified package at `port/oracle` (dependencies from npm: `croner`, `nanoid`, `typebox`) |
-| Target | PiG 0.4.1+1.0.3 (release v0.4.1, commit `3ee745c8cda3c1a9a8d71112c140790c4d64d78d`), go1.27.1 |
-| Original's tests | 2029 cases in 105 files (`port/upstream-tests.json`). **122 exact twins** (`agent-types` 46, `custom-agents` 76), no skips; **1907 deferred by name** in `port/slices.json`, each file with its reason |
+| Original | `@tintinweb/pi-subagents` 0.27.0 by tintinweb, https://github.com/tintinweb/pi-subagents, commit `932d68939b89f6c2a2fa05b1e3d880870aa51fc7`, MIT (first ported at v0.19.0, commit `4f572eaa04c09d3dbc16e4a5f13a16b295e84e14`) |
+| Oracle | Pi 1.0.3, Node 24.19.0, with the v0.19.0 snapshot and its tests at `port/oracle` (dependencies from npm: `croner`, `nanoid`, `typebox`); the v0.27.0 source was read at the commit above for this sync |
+| Target | PiG 0.4.1+1.0.3 (release v0.4.1, commit `3ee745c8cda3c1a9a8d71112c140790c4d64d78d`), go1.27.1, SDK v0.9.6 |
+| Original's tests | The v0.19.0 ledger remains in `port/upstream-tests.json`: 2029 cases in 105 files, **122 exact twins** (`agent-types` 46, `custom-agents` 76), no skips; **1907 deferred by name** in `port/slices.json`, each file with its reason |
 | Kind | 1: an extension, no CLI built-in, no provider |
 | Not this | `nicobailon/pi-subagents`, ported as `components/subagents`. A different project |
 
@@ -15,11 +15,22 @@ The original is 21,000 lines: an in-process agent runtime on Pi's SDK, a JS work
 isolation, `@mention` agents, persistent memory, and a TUI of widgets, a fleet view and a conversation viewer. A Go
 extension cannot host a Pi session, so the shipped slice is the part that has a faithful Go form:
 
-- the three tools `Agent`, `get_subagent_result`, `steer_subagent` with the original's text and schemas;
+- the three tools `Agent`, `get_subagent_result`, `steer_subagent` with the original's text and schemas (the Agent
+  schema includes `isolation` as a plain string enum);
 - agent types: the three defaults, custom agent files (three directories, strict mode, warn-once), settings
-  (`maxConcurrent`, `defaultMaxTurns`, `fallbackSubagent`, `disableDefaultAgents`), the spawn policy (#183);
+  (`maxConcurrent`, `defaultMaxTurns`, `fallbackSubagent`, `disableDefaultAgents`, `sessionLayout`, `cacheRetention`),
+  the spawn policy (#183); Claude Code tool names (case-insensitive, `Glob` → `find`, `MultiEdit` → `edit`), the
+  `disallowedTools` alias, bare `mcp__` selectors (server or tool, `*` patterns), refusal of a tool list resolving to
+  nothing, authoritative agent-file `isolated:`/`isolation:`, and `cache_retention:`;
 - background by default, a concurrency limit and a FIFO queue, handles (`explore`, `explore-2`) and names, a held
-  completion notification that a read of the result cancels, the event-bus protocol v2 `pi-tasks` speaks;
+  completion notification that a read of the result cancels, the event-bus protocol v2 `pi-tasks` speaks: ping with
+  `features`, spawn, stop with `settleTimeoutMs` → `{settled}`, consume, steer, get and list (with
+  `notificationPending` while a notification is held), plus the `ready`, `created`, `completed`, `failed`,
+  `steered`, `usage` and `disposed` events;
+- `get_subagent_result` answering from the session's saved `subagents:record` after eviction or reload, with the
+  agent's id and status in the tool result `details` and a `Finished:` time/age on saved results; human durations
+  (`12m 43s`, `3h 37m 17s`) in results; a child abort fails the run as an error; a resumed agent starts with a fresh
+  turn budget and inherits the parent's thinking level when unset;
 - `/agents`: the types and the agents of the session.
 
 Everything else is deferred, by name, in `port/slices.json` (reasons per file). The Agent tool is advertised **as the
@@ -41,6 +52,12 @@ original advertises it with workflows, scheduling and worktree isolation switche
 | M9 | `cross-extension-rpc.ts`: ping, spawn, stop, consume | `bus.go` | `bus_test.go` |
 | M10 | completion events and the held notification (`index.ts` `formatTaskNotification`, `getStatusLabel`; `status-note.ts`; `xml.ts`) | `extension.go` | `tools_test.go`, `extra_test.go`, `turnlimit_test.go` |
 | M11 | the Agent, result and steer tools' behavior and texts | `tools.go` | `agent-not-found`, `agent-unknown-type-strict`; `tools_test.go` |
+| M12 | Claude Code tool names, `disallowedTools`, `mcp__` selectors, `cache_retention` frontmatter (`custom-agents.ts`) | `agents.go` | `sync_v027_test.go` (loader cases) |
+| M13 | empty-resolving `tools:` refusal, authoritative `isolated:`/`isolation:`, cache retention on the child (`agent-runner.ts`, `cache-retention.ts`) | `bus.go`, `runner.go` | `sync_v027_test.go`; `childArgs` |
+| M14 | saved `subagents:record` entries, `get_subagent_result` fallback/details, `Finished:` age (`agent-record-entry.ts`, `subagent-info.ts`, `index.ts`) | `manager.go`, `records.go`, `tools.go` | `sync_v027_test.go` |
+| M15 | RPC `features`, `steer`, `get`, `list`, stop `settleTimeoutMs`/`{settled}`, `notificationPending` (`cross-extension-rpc.ts`) | `bus.go`, `manager.go` | `sync_v027_test.go`; `bus_test.go` |
+| M16 | `subagents:usage`, `subagents:disposed`, timer disposal at shutdown, `session_end` stops (`index.ts`, `status-note.ts`) | `extension.go`, `manager.go` | `sync_v027_test.go`; `extra_test.go` |
+| M17 | human durations and ages (`workflow/progress.ts` formatElapsed, `formatAge`) | `extension.go`, `records.go`, `tools.go` | `sync_v027_test.go` |
 
 ## SDK gap check (`pigeq gaps --ts port/oracle/src`)
 
@@ -49,7 +66,7 @@ is accepted in `port/accepted-gaps.json` with the approval it rests on: the lane
 MDT to ship a tested slice and defer the rest by name. `PARTIAL tool.renderResult`: the original's renderers return TUI
 components; this port registers none.
 
-## Results (this revision)
+## Results (0.19.0 port record)
 
 - `go test -race ./...` passes, also `-count=24` (twice). A later `-count=24` run found a data race the first `-count=25` run had missed: `manager.run` set an agent's cancel func without the lock that `abort` reads it under (stopping an agent right after spawning it, as a session end does); fixed, with `TestAbortRightAfterSpawnIsRaceFree` red first. The runner tests re-execute the test binary as a fake `pig --mode rpc`.
 - `pigeq check` against goldens **recorded from the original under Pi 1.0.3**: 3 of 3 scenarios, plus `port-gaps` and
@@ -125,3 +142,36 @@ components; this port registers none.
    before it registered (`connection closed before register`), so `pig-essentials` did not start on Windows. The values now
    go into the decoded strings (`fillStrings`). `extra_test.go` runs this with a Windows-style `PIG_CODING_AGENT_DIR` and
    an agent type named with a quote and a backslash, on any host; only a native Windows run shows the Binary itself loading.
+12. **v0.19.0 → v0.27.0 sync: what stayed deferred and what differs.**
+   - **Worktree isolation** is still deferred. The `Agent` schema carries `isolation` as the upstream plain string
+     enum (`off`/`worktree`); an effective `worktree` (from the call/RPC or authoritative agent-file `isolation:`) is
+     refused with a message, while `off` runs in the current checkout. An agent file's `isolation: off` overrides a
+     caller's `worktree`.
+   - **Child sessions** still run with `--no-session` by default (so `resume` keeps its prompt-with-earlier-answer
+     emulation). An agent file with `persist_session: true` keeps its session; its directory follows `sessionLayout`
+     (`per-parent` default: `<parent session dir>/<parent session id>/`; `flat` lets pi choose) with `session_dir:`
+     winning. `cacheRetention`/`cache_retention` reaches the child as `PI_CACHE_RETENTION`; PiG's provider layer reads
+     `long`, so `none`/`short` are recorded and forwarded for children that honor them.
+   - **RPC lifecycle events** carry the `SubagentInfo` shape (id/type/description/status/depth/startedAt/durationMs/
+     toolUses/result/error/usage). `subagents:usage` is emitted once per run at settle from the child's session stats
+     (the child process exposes totals, not per-assistant-message usage). `subagents:rpc:ping`'s `features` lists the
+     additions this build supports; workflow and nested-ownership features are absent as those slices are deferred.
+   - **Saved records:** every settled agent appends a `subagents:record` entry to the parent session. A missing live
+     record (eviction, reload, restart) is answered from the latest entry by id, or by handle/alias case-insensitively
+     only when no id matches; a saved queued/running entry reads as stopped by the session ending. In-memory eviction
+     is not implemented (records live for the process); the fallback is exercised by evicting the record in tests.
+   - **Durations:** results and saved-record answers use upstream's `formatElapsed` (`12m 43s`, `3h 37m 17s`,
+     `1d 2h 3m`) and `formatAge` (`<1m`, `42m`, `5h`, `3d`). The completion notification keeps its XML
+     `<duration_ms>` element, as upstream does for model-facing text.
+
+## Results (0.27.0 sync)
+
+- `TMPDIR=/tmp go test -race -count=1 ./...` passes in `extensions/tintinweb-subagents`, including the new
+  `sync_v027_test.go` covering: Claude Code tool-name and `disallowedTools` mapping, `mcp__` selectors and
+  round-trip, cache retention frontmatter/setting/child environment, `sessionLayout` and child session dir, the
+  plain string-enum `isolation` schema, authoritative agent-file `isolated:`/`isolation:`, zero-tool refusal,
+  saved-record fallback and details, saved-record ages/outcomes, RPC `features`/`steer`/`get`/`list`/
+  `notificationPending`/`stop` settle timeout, `subagents:usage`/`disposed` and timer disposal, child-abort
+  failure, resume budget/thinking inheritance, and human durations/ages.
+- The original's golden scenarios, mutations and equivalence oracle remain the v0.19.0 port record above; they were
+  not regenerated for this sync (the v0.27.0 source was read from a temporary clone, removed afterwards).

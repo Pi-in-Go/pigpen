@@ -45,6 +45,7 @@ type ToolConfig struct {
 	ToolActivation   string
 	AllowedProviders []string
 	Commands         map[string]bool
+	RetrievalOnly    RetrievalOnlyPolicy
 	// Warning is set when web-search.json could not be read at registration; the tools then
 	// register with defaults, as the original does.
 	Warning string
@@ -86,6 +87,14 @@ func LoadToolConfig() (*ToolConfig, error) {
 	cfg.Root = root
 	path := ConfigPath()
 
+	// retrieval-only policy from the environment or the config (a malformed config that is
+	// already reported as a Warning still honors the environment).
+	policy, err := resolveRetrievalOnlyPolicy(root, path)
+	if err != nil {
+		return nil, err
+	}
+	cfg.RetrievalOnly = policy
+
 	// fetch modes
 	fetch := subObject(root, "fetch")
 	modes := any(nil)
@@ -120,29 +129,75 @@ func LoadToolConfig() (*ToolConfig, error) {
 			cfg.DefaultMode, _ = d.(string)
 		}
 	}
+	if cfg.RetrievalOnly.Enabled {
+		var skipped []string
+		for _, m := range cfg.AllowedModes {
+			if isModelFetchMode(m) {
+				skipped = append(skipped, m)
+			}
+		}
+		var kept []string
+		for _, m := range cfg.AllowedModes {
+			if !isModelFetchMode(m) {
+				kept = append(kept, m)
+			}
+		}
+		if len(kept) == 0 {
+			return nil, retrievalOnlyExhaustedError("fetch mode", skipped, cfg.RetrievalOnly)
+		}
+		if isModelFetchMode(cfg.DefaultMode) {
+			if sliceHas(kept, "readable") {
+				cfg.DefaultMode = "readable"
+			} else {
+				cfg.DefaultMode = kept[0]
+			}
+		}
+		cfg.AllowedModes = kept
+	}
 	if !sliceHas(cfg.AllowedModes, cfg.DefaultMode) {
 		return nil, fmt.Errorf("fetch.defaultMode in %s must be one of fetch.allowedModes", path)
 	}
 
-	cfg.ToolActivation = "dynamic"
+	cfg.ToolActivation = "auto"
 	if v, present := root["toolActivation"]; present && v != nil {
 		s, _ := v.(string)
-		if s != "dynamic" && s != "eager" {
-			return nil, fmt.Errorf(`toolActivation in %s must be "dynamic" or "eager"`, path)
+		if s != "auto" && s != "dynamic" && s != "eager" && s != "none" {
+			return nil, fmt.Errorf(`toolActivation in %s must be "auto", "dynamic", "eager", or "none"`, path)
 		}
 		cfg.ToolActivation = s
 	}
+	custom, err := parseCustomSearchProviders(root["customSearchProviders"], path)
+	if err != nil {
+		return nil, err
+	}
 	if _, present := root["webSearch"]; present {
 		if _, has := subObject(root, "webSearch")["allowedProviders"]; has {
-			allowed, err := AllowedSearchProviders()
+			rawList, _ := subObject(root, "webSearch")["allowedProviders"].([]any)
+			allowed, err := normalizeResolvedProviderList(rawList, "webSearch.allowedProviders in "+path, custom)
 			if err != nil {
 				return nil, err
+			}
+			if cfg.RetrievalOnly.Enabled {
+				var skipped []string
+				for _, p := range allowed {
+					if isModelSearchProvider(p) {
+						skipped = append(skipped, p)
+					}
+				}
+				allowed = withoutModelSearchProviders(allowed)
+				if len(allowed) == 0 {
+					return nil, retrievalOnlyExhaustedError("search", skipped, cfg.RetrievalOnly)
+				}
 			}
 			cfg.AllowedProviders = allowed
 		}
 	}
 	if cfg.AllowedProviders == nil {
-		cfg.AllowedProviders = ResolvedProviders
+		allowed := combinedProviders(custom)
+		if cfg.RetrievalOnly.Enabled {
+			allowed = withoutModelSearchProviders(allowed)
+		}
+		cfg.AllowedProviders = allowed
 	}
 
 	cfg.WebSearch = isToolEnabledIn(root, "webSearch")

@@ -27,6 +27,7 @@ type FetchOptions struct {
 	AnswerModel string
 	Auth        *AuthSpec
 	Proxy       *string
+	Redirects   string
 }
 
 // NormalizedFetchContentParams is the result of NormalizeFetchContentParams.
@@ -83,7 +84,22 @@ func NormalizeFetchContentParams(params map[string]any) (NormalizedFetchContentP
 		return out, err
 	}
 	o.Proxy = proxy
+	redirects, err := normalizeRedirectsParam(params["redirects"], params)
+	if err != nil {
+		return out, err
+	}
+	o.Redirects = redirects
 	return out, nil
+}
+
+func normalizeRedirectsParam(v any, params map[string]any) (string, error) {
+	if _, present := params["redirects"]; !present {
+		return "", nil
+	}
+	if s, ok := v.(string); ok && s == "same-origin" {
+		return s, nil
+	}
+	return "", errors.New(`redirects must be "same-origin"`)
 }
 
 func singleURL(v any) []string {

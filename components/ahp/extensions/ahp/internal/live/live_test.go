@@ -54,8 +54,8 @@ func TestSteeringIsReportedConsumedWhenItsUserMessageArrives(t *testing.T) {
 		return map[string]any{"message": map[string]any{"role": "user", "content": []any{map[string]any{"type": "text", "text": text}}}}
 	}
 	s.deliver("message_start", user("first"))
-	// the user message itself, then the synthesised queue_update carrying what is still pending
-	if len(*got) != 2 || (*got)[1]["type"] != "queue_update" || !reflect.DeepEqual((*got)[1]["steering"], []any{"second"}) {
+	// the synthesised queue_update carrying what is still pending, then the user message itself
+	if len(*got) != 2 || (*got)[0]["type"] != "queue_update" || !reflect.DeepEqual((*got)[0]["steering"], []any{"second"}) {
 		t.Fatalf("events %v", *got)
 	}
 	s.deliver("message_start", user("not queued"))

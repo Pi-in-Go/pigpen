@@ -363,7 +363,7 @@
   "suite": [
    "chat driver"
   ],
-  "title": "anchors a cancelled turn before resuming queued work",
+  "title": "anchors a cancelled turn and leaves pending input waiting",
   "ok": true
  },
  {
@@ -1029,7 +1029,7 @@
   "suite": [
    "event mapper \u2014 usage and schema"
   ],
-  "title": "carries token usage onto the turn",
+  "title": "counts cached input as input and names the model as the model list does",
   "ok": true
  },
  {
@@ -1038,7 +1038,7 @@
   "suite": [
    "event mapper \u2014 usage and schema"
   ],
-  "title": "keeps the usage fields the protocol has no slot for",
+  "title": "keeps the last counted usage when a reply is aborted, fails or reports no tokens",
   "ok": true
  },
  {
@@ -1299,7 +1299,7 @@
   "suite": [
    "read state after hydration"
   ],
-  "title": "reports every catalogue entry as read",
+  "title": "defaults a catalogued session to unread",
   "ok": true
  },
  {
@@ -1308,7 +1308,7 @@
   "suite": [
    "read state after hydration"
   ],
-  "title": "reports a hydrated session as read",
+  "title": "hydrates a session as unread by default",
   "ok": true
  },
  {
@@ -3828,6 +3828,15 @@
   "serial": false,
   "suite": [],
   "title": "closing the journal settles pending assertions and the sole subscription reader",
+  "ok": true
+ },
+ {
+  "file": "hydrated-session-lifecycle",
+  "serial": false,
+  "suite": [
+   "read state after hydration"
+  ],
+  "title": "keeps the session and its chat on the same read and archive state",
   "ok": true
  }
 ]

@@ -34,11 +34,20 @@ func TestChatDriverSurvivesPanickingPrompt(t *testing.T) {
 }
 
 func TestChatDriverSurvivesPanickingSteer(t *testing.T) {
-	backend := funcBackend{steer: func(context.Context, string) error { panic("decoder exploded") }}
+	attempted := make(chan struct{})
+	backend := funcBackend{steer: func(context.Context, string) error {
+		close(attempted)
+		panic("decoder exploded")
+	}}
 	f := startFixture(t, backend)
 	f.turnStarted("t1", userMessage("long running"))
 	testkit.Eventually(t, "the turn to be active", func() bool { return f.chat().ActiveTurn != nil })
 	f.pending("steering", "steer-1", userMessage("focus"))
-	testkit.Eventually(t, "the steering message to enter protocol state", func() bool { return f.chat().SteeringMessage != nil })
-	testkit.Eventually(t, "the failed steering message to leave protocol state", func() bool { return f.chat().SteeringMessage == nil })
+	<-attempted
+	f.client.Ping()
+	// A panic is treated like Pi refusing steering: the entry stays pending so the user can retry
+	// or withdraw it, and the host keeps serving.
+	if f.chat().SteeringMessage == nil {
+		t.Fatal("a steering message Pi never took must stay pending")
+	}
 }

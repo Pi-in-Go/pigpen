@@ -28,6 +28,7 @@ var forwarded = []string{
 	sdk.EventMessageStart, sdk.EventMessageUpdate, sdk.EventMessageEnd,
 	sdk.EventToolExecutionStart, sdk.EventToolExecutionUpdate, sdk.EventToolExecutionEnd,
 	sdk.EventAgentEnd, sdk.EventAgentSettled,
+	"compaction_start", "compaction_end",
 }
 
 // Session is the live PiG session as the AHP host sees it.
@@ -141,10 +142,12 @@ func (s *Session) deliver(name string, data map[string]any) {
 			queueUpdate = s.consumeSteering(msg)
 		}
 	}
-	s.emit(event)
+	// Pi shrinks its steering queue just before injecting the message it took; emit that
+	// delivery ahead of the user message so the mapper can retire the matching pending entry.
 	if queueUpdate != nil {
 		s.emit(queueUpdate)
 	}
+	s.emit(event)
 }
 
 func (s *Session) emit(event mapper.Event) {
@@ -258,6 +261,26 @@ func (s *Session) Abort(context.Context) error {
 	}
 	sdkCtx.Abort()
 	return nil
+}
+
+// Compact implements pi.Compactor: runs Pi's manual compaction and waits for its outcome.
+func (s *Session) Compact(ctx context.Context, instructions string) error {
+	sdkCtx, err := s.Context()
+	if err != nil {
+		return err
+	}
+	done := make(chan error, 1)
+	sdkCtx.CompactWithOptions(sdk.CompactOptions{
+		CustomInstructions: instructions,
+		OnComplete:         func(map[string]any) { done <- nil },
+		OnError:            func(err error) { done <- err },
+	})
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case err := <-done:
+		return err
+	}
 }
 
 // SelectModel implements pi.ModelSelector.

@@ -25,19 +25,31 @@ func serializeAgentFile(c *agentConfig) string {
 	if c.Color != "" {
 		f = append(f, "color: "+jsonStr(c.Color))
 	}
+	selectors := append(append([]string{}, c.ExtSelectors...), c.McpToolPatterns...)
 	switch {
 	case c.BuiltinToolNames == nil:
-		f = append(f, "tools: all")
+		if len(selectors) > 0 {
+			f = append(f, "tools: "+strings.Join(append([]string{"*"}, selectors...), ", "))
+		} else {
+			f = append(f, "tools: all")
+		}
 	case len(c.BuiltinToolNames) == 0:
-		f = append(f, "tools: none")
+		if len(selectors) > 0 {
+			f = append(f, "tools: "+strings.Join(selectors, ", "))
+		} else {
+			f = append(f, "tools: none")
+		}
 	default:
-		f = append(f, "tools: "+strings.Join(c.BuiltinToolNames, ", "))
+		f = append(f, "tools: "+strings.Join(append(append([]string{}, c.BuiltinToolNames...), selectors...), ", "))
 	}
 	if c.Model != "" {
 		f = append(f, "model: "+c.Model)
 	}
 	if c.Thinking != "" {
 		f = append(f, "thinking: "+c.Thinking)
+	}
+	if c.CacheRetention != "" {
+		f = append(f, "cache_retention: "+c.CacheRetention)
 	}
 	if c.MaxTurns != nil && *c.MaxTurns != 0 {
 		f = append(f, fmt.Sprintf("max_turns: %d", *c.MaxTurns))
@@ -82,6 +94,12 @@ func serializeAgentFile(c *agentConfig) string {
 	}
 	if c.Isolated != nil && *c.Isolated {
 		f = append(f, "isolated: true")
+	}
+	if c.PersistSession != nil {
+		f = append(f, fmt.Sprintf("persist_session: %t", *c.PersistSession))
+	}
+	if c.SessionDir != "" {
+		f = append(f, "session_dir: "+jsonStr(c.SessionDir))
 	}
 	if c.Memory != "" {
 		f = append(f, "memory: "+c.Memory)

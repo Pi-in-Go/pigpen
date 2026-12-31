@@ -91,14 +91,14 @@
       "upstream": {
         "name": "pi-web-access",
         "url": "https://github.com/nicobailon/pi-web-access",
-        "commit": "9a734ed195da2f4cccc2fb5e7128f6774a380f47",
+        "commit": "33ee3567650038168ddca0ecaa42e8177eaec29a",
         "license": "MIT",
         "author": "Nico Bailon"
       },
       "targetPackage": "components/websearch",
       "lane": "pigpen-websearch",
       "status": "done",
-      "credit": "Go port of pi-web-access 0.33.0, https://github.com/nicobailon/pi-web-access, by Nico Bailon (MIT), at commit 9a734ed195da2f4cccc2fb5e7128f6774a380f47.",
+      "credit": "Go port of pi-web-access 0.49.0, https://github.com/nicobailon/pi-web-access, by Nico Bailon (MIT), at commit 33ee3567650038168ddca0ecaa42e8177eaec29a.",
       "notes": "npm 483,117 in 30 days, 1,562 stars (2026-09-29). No browser-cookie access by default; no paid fallback without configuration. Reviewed and merged for the first release."
     },
     {
@@ -109,7 +109,7 @@
       "upstream": {
         "name": "pi-acp",
         "url": "https://github.com/svkozak/pi-acp",
-        "commit": "b0581c9c1d675e634234674484247008b03d69b4",
+        "commit": "0f7cafcf761949d6b9a5d2d8e9a4d90a279066f1",
         "license": "MIT",
         "author": "Sergii Kozak"
       },
@@ -129,7 +129,7 @@
       ],
       "lane": "pigpen-acp",
       "status": "done",
-      "credit": "Go port of pi-acp 0.0.34, https://github.com/svkozak/pi-acp, by Sergii Kozak (MIT), at commit b0581c9c1d675e634234674484247008b03d69b4. The protocol schema is from Agent Client Protocol, https://github.com/agentclientprotocol/typescript-sdk, by Zed Industries (Apache-2.0), commit 73bc30649b650de320340c782733bf69a545bd28.",
+      "credit": "Go port of pi-acp 0.0.36, https://github.com/svkozak/pi-acp, by Sergii Kozak (MIT), at commit 0f7cafcf761949d6b9a5d2d8e9a4d90a279066f1. The protocol schema is from Agent Client Protocol, https://github.com/agentclientprotocol/typescript-sdk, by Zed Industries (Apache-2.0), commit 73bc30649b650de320340c782733bf69a545bd28.",
       "notes": "npm 300,748 in 30 days. Port from the ACP spec, not from pi-acp's unmerged pull requests. Reviewed and merged for the first release."
     },
     {
@@ -140,7 +140,7 @@
       "upstream": {
         "name": "pi-ahp",
         "url": "https://github.com/Qusic/pi-ahp",
-        "commit": "4065e98309b03c1d2d916300856c3c21a9c10674",
+        "commit": "fe1bde9d5b1845efc0b354fe38709252e537d8e8",
         "license": "MIT",
         "author": "Bang Lee (Qusic)"
       },
@@ -157,7 +157,7 @@
       "targetPackage": "components/ahp",
       "lane": "pigpen-ahp",
       "status": "done",
-      "credit": "Go port of pi-ahp, https://github.com/Qusic/pi-ahp, by Bang Lee (Qusic) (MIT), at commit 4065e98309b03c1d2d916300856c3c21a9c10674. The protocol types and reducers are from Agent Host Protocol, https://github.com/microsoft/agent-host-protocol, by Microsoft Corporation (MIT), commit 296b25e7b698a4a84a0ee5a28d9573e70048a0bf.",
+      "credit": "Go port of pi-ahp v0.10.0, https://github.com/Qusic/pi-ahp, by Bang Lee (Qusic) (MIT), at commit fe1bde9d5b1845efc0b354fe38709252e537d8e8. The protocol types and reducers are from Agent Host Protocol, https://github.com/microsoft/agent-host-protocol, by Microsoft Corporation (MIT), commit 296b25e7b698a4a84a0ee5a28d9573e70048a0bf.",
       "notes": "Lowest demand of the protocol rows (1,206 npm downloads in 30 days); the protocol is Microsoft's and VS Code uses it. Reviewed and merged for the first release."
     },
     {
@@ -619,7 +619,7 @@
       "upstream": {
         "name": "pi-subagents",
         "url": "https://github.com/tintinweb/pi-subagents",
-        "commit": "4f572eaa04c09d3dbc16e4a5f13a16b295e84e14",
+        "commit": "932d68939b89f6c2a2fa05b1e3d880870aa51fc7",
         "license": "MIT",
         "author": "tintinweb",
         "path": "src"
@@ -627,7 +627,7 @@
       "targetPackage": "components/tintinweb-subagents",
       "lane": "pig-essentials",
       "status": "review",
-      "credit": "Go port of @tintinweb/pi-subagents 0.19.0, https://github.com/tintinweb/pi-subagents, by tintinweb (MIT, Copyright (c) 2026 tintinweb), at commit 4f572eaa04c09d3dbc16e4a5f13a16b295e84e14.",
+      "credit": "Go port of @tintinweb/pi-subagents 0.27.0, https://github.com/tintinweb/pi-subagents, by tintinweb (MIT, Copyright (c) 2026 tintinweb), at commit 932d68939b89f6c2a2fa05b1e3d880870aa51fc7.",
       "notes": "Part of the pig-essentials Piglet (no Node). Partial: a tested slice. Not ported: the JS workflow runtime, scheduling, worktree isolation, @mentions, widget/fleet/viewer UI, memory, nested delegation. 122 twins (agent-types, custom-agents), 1907 cases deferred by name, 3 Pi-recorded scenarios, 81 mutations killed. Agents run as child pig processes. Different project from the nicobailon port."
     },
     {

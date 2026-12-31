@@ -41,7 +41,7 @@ func TestHandshake(t *testing.T) {
 	twin.Run(t, "handshake", "negotiates the client's most-preferred supported version", func(t *testing.T) {
 		c := testkit.Connect(t, h)
 		res := c.Initialize(nextClientID(), nil)
-		if res.ProtocolVersion != "0.9.0" {
+		if res.ProtocolVersion != "1.0.0" {
 			t.Fatalf("protocolVersion = %q", res.ProtocolVersion)
 		}
 		if res.ServerInfo == nil || res.ServerInfo.Name != "pi-ahp" {
@@ -74,8 +74,37 @@ func TestHandshake(t *testing.T) {
 		var data struct {
 			SupportedVersions []string `json:"supportedVersions"`
 		}
-		if err := json.Unmarshal(rpcErr.Data, &data); err != nil || !reflect.DeepEqual(data.SupportedVersions, []string{"0.9.0"}) {
+		if err := json.Unmarshal(rpcErr.Data, &data); err != nil || !reflect.DeepEqual(data.SupportedVersions, []string{"1.0.0", "0.9.0"}) {
 			t.Fatalf("error data = %s (%v)", rpcErr.Data, err)
+		}
+		if !c.ServerClosed() {
+			t.Fatal("the host must close the connection after an unsupported-version response")
+		}
+	})
+
+	t.Run("accepts 1.x and selects the highest compatible version", func(t *testing.T) {
+		c := testkit.Connect(t, h)
+		res := c.Initialize(nextClientID(), map[string]any{"protocolVersions": []string{"1.2.3", "1.0.0", "0.9.4"}})
+		if res.ProtocolVersion != "1.2.3" {
+			t.Fatalf("protocolVersion = %q, want 1.2.3", res.ProtocolVersion)
+		}
+		c2 := testkit.Connect(t, h)
+		res = c2.Initialize(nextClientID(), map[string]any{"protocolVersions": []string{"0.9.4", "1.0.0"}})
+		if res.ProtocolVersion != "1.0.0" {
+			t.Fatalf("protocolVersion = %q, want 1.0.0", res.ProtocolVersion)
+		}
+	})
+
+	t.Run("rejects malformed protocol versions as invalid params", func(t *testing.T) {
+		c := testkit.Connect(t, h)
+		for _, offer := range [][]string{{"01.0.0"}, {"1.0.0-beta.1"}, {"1.0"}} {
+			rpcErr := c.ExpectError("initialize", rootParams(map[string]any{"clientId": nextClientID(), "protocolVersions": offer}), wire.CodeInvalidParams)
+			if rpcErr.Code != wire.CodeInvalidParams {
+				t.Fatalf("offer %v: %+v", offer, rpcErr)
+			}
+		}
+		if c.ServerClosed() {
+			t.Fatal("malformed initialize must not close the connection")
 		}
 	})
 
@@ -121,7 +150,7 @@ func TestHandshake(t *testing.T) {
 			}
 			c.ExpectError("initialize", params, wire.CodeInvalidParams)
 		}
-		if res := c.Initialize(nextClientID(), nil); res.ProtocolVersion != "0.9.0" {
+		if res := c.Initialize(nextClientID(), nil); res.ProtocolVersion != "1.0.0" {
 			t.Fatalf("the connection must still accept a valid handshake, got %q", res.ProtocolVersion)
 		}
 	})
@@ -173,7 +202,7 @@ func TestHandshake(t *testing.T) {
 			}
 			c.ExpectError("reconnect", params, wire.CodeInvalidParams)
 		}
-		if res := c.Initialize(nextClientID(), nil); res.ProtocolVersion != "0.9.0" {
+		if res := c.Initialize(nextClientID(), nil); res.ProtocolVersion != "1.0.0" {
 			t.Fatalf("protocolVersion = %q", res.ProtocolVersion)
 		}
 	})
@@ -189,7 +218,7 @@ func TestHandshake(t *testing.T) {
 			"initialSubscriptions": []any{"pi:/" + id, 42},
 		}), wire.CodeInvalidParams)
 		res := c.Initialize(nextClientID(), map[string]any{"initialSubscriptions": []string{canonical}})
-		if res.ProtocolVersion != "0.9.0" {
+		if res.ProtocolVersion != "1.0.0" {
 			t.Fatalf("protocolVersion = %q", res.ProtocolVersion)
 		}
 		if len(res.Snapshots) != 1 || res.Snapshots[0].Resource != canonical {

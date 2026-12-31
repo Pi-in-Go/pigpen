@@ -20,6 +20,7 @@ type ServicesOptions struct {
 	DeleteFile              func(path string) (SessionFileDeletionResult, error)
 	WrapStore               func(sessionID string, opened SessionStore) SessionStore
 	AdoptForeignTurns       bool
+	Metadata                *MetadataStore
 	Log                     func(format string, args ...any)
 }
 
@@ -32,11 +33,11 @@ type Services struct {
 
 // NewServices builds the session services.
 func NewServices(opts ServicesOptions) *Services {
-	catalogue := NewCatalogue(opts.SessionRoot)
+	catalogue := NewCatalogue(opts.SessionRoot, opts.Metadata)
 	registry := NewRegistry(RegistryOptions{
 		Host: opts.Host, DefaultWorkingDirectory: opts.DefaultWorkingDirectory, CreateBackend: opts.CreateBackend,
 		CreateSessionManager: opts.CreateSessionManager, DefaultSelection: opts.DefaultSelection, DeleteFile: opts.DeleteFile,
-		FindSessionFile: catalogue.FindSessionFile, AdoptForeignTurns: opts.AdoptForeignTurns, Log: opts.Log,
+		FindSessionFile: catalogue.FindSessionFile, AdoptForeignTurns: opts.AdoptForeignTurns, Metadata: opts.Metadata, Log: opts.Log,
 	})
 	hydrator := NewHydrator(HydratorOptions{
 		Host: opts.Host, Catalogue: catalogue,
@@ -45,6 +46,7 @@ func NewServices(opts ServicesOptions) *Services {
 		FallbackSelection: opts.DefaultSelection,
 		Adopt:             func(a AdoptedSession) { registry.Adopt(a) },
 		WrapStore:         opts.WrapStore,
+		Metadata:          opts.Metadata,
 		Log:               opts.Log,
 	})
 	return &Services{Registry: registry, Catalogue: catalogue, Hydrator: hydrator}
@@ -66,5 +68,6 @@ func (p turnPaging) FetchTurns(ctx context.Context, params ahptypes.FetchTurnsPa
 func (s *Services) Capabilities() host.Capabilities {
 	return host.Capabilities{
 		Catalogue: liveCatalogue{s}, Sessions: s.Registry, Hydrator: s.Hydrator, TurnPaging: turnPaging{s.Registry},
+		SessionMetadata: s.Registry.RouteColdMetadata,
 	}
 }

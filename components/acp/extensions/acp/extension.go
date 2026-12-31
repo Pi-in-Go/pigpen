@@ -56,8 +56,8 @@ func zedSnippet() string {
 }
 
 func limits() string {
-	return "Supported: sessions (new, load, list, delete), streaming text and thinking, tool calls with diffs and terminal output, " +
-		"cancel, model and thinking-level selection, context usage, permission requests for extension select and confirm dialogs.\n" +
+	return "Supported: sessions (new, load, list, close, delete), streaming text and thinking, tool calls with diffs and terminal output, " +
+		"cancel, steering, model and thinking-level selection, context usage, permission requests for extension select and confirm dialogs.\n" +
 		"Not supported: file system and terminal delegation to the editor, MCP servers passed by the editor " +
-		"(accepted, never started), extension slash commands, input and editor dialogs (cancelled with a notice)."
+		"(accepted, never started), input and editor dialogs (cancelled with a notice)."
 }

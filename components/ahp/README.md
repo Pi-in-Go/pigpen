@@ -1,11 +1,12 @@
 # ahp (Go port of pi-ahp)
 
 A Go extension for PiG that serves the **running session** to remote clients over Microsoft's
-[Agent Host Protocol](https://github.com/microsoft/agent-host-protocol) (AHP, protocol 0.9.0,
-pinned): a WebSocket host with multi-client state, reconnect with replay or fresh snapshots,
-token authentication, an origin check, model and session-config discovery, `@`-mentions, the
-session catalogue with history paging, and live mirroring of the agent's turns, including prompts
-typed locally.
+[Agent Host Protocol](https://github.com/microsoft/agent-host-protocol) (AHP 1.1 wire surface,
+accepting `1.x` and `0.9.x` clients): a WebSocket host with multi-client state, reconnect with
+replay or fresh snapshots, token authentication, an origin check, model and session-config
+discovery, `@`-mentions, the session catalogue with persisted read/archive flags and history
+paging, `/compact`, and live mirroring of the agent's turns (including reasoning timing and
+prompts typed locally).
 
 It is a port of **pi-ahp** by Bang Lee (see [CREDITS.md](CREDITS.md)). pi-ahp is a standalone
 host that embeds Pi and runs many sessions; a PiG extension lives inside one session, so this port
@@ -17,10 +18,13 @@ for every deviation and gap.
 - **No listener** exists unless you start one: `pig --ahp`, or `/ahp start`. Installing the
   extension opens nothing and creates no file.
 - Starting creates `<pig home>/ahp/settings.json` (mode 0600) with a free loopback port and a random
-  token, if it is missing. Clients connect to `ws://127.0.0.1:<port>/?token=<token>`; the listener also
+  token, if it is missing (set `PI_AHP_DIR` to an absolute directory to root settings and session
+  metadata elsewhere). Clients connect to `ws://127.0.0.1:<port>/?token=<token>`; the listener also
   takes the token as `?tkn=`, the spelling Visual Studio Code uses (see below).
-  A non-loopback `host` without a token is refused; a browser `Origin` is refused unless listed in
-  `allowedOrigins`.
+  A non-loopback `host` without a token is refused; a tokenless listener refuses a browser `Origin`
+  unless it is listed in `allowedOrigins`, while a valid token permits browser origins.
+- When standard output is not a terminal the listening notice omits the token and points at the
+  settings file instead.
 - **Remote filesystem, watches, terminals and session deletion are separate opt-ins** in the same
   file, all off unless set:
 
@@ -140,9 +144,9 @@ window's log directory (it is off by default in stable builds).
 What to expect, and the limits that apply to this port:
 
 - VS Code 1.140 offers protocol 0.9.0 first, then 0.7.0 down to 0.5.1; later builds offer 0.10.0 first and still 0.9.0. This host
-  speaks only 0.9.0 and negotiates it; a VS Code that stops offering 0.9.0 will report the host as incompatible. A wrong
-  or missing token is refused at the upgrade with HTTP 403, as VS Code's own agent host refuses one (pi-ahp answers 401; see
-  [proof/PORT.md](proof/PORT.md), deviation 15). A browser `Origin` that is not allowed also gets 403.
+  accepts the caret-compatible ranges of 1.0.0 and 0.9.0, so it negotiates 0.9.0 with those clients and 1.x/0.9.x with
+  AHP 1.1 clients. A wrong or missing token is refused at the upgrade with HTTP 403, as VS Code's own agent host refuses one
+  (pi-ahp answers 401; see [proof/PORT.md](proof/PORT.md), deviation 15).
 - The host serves **the one running session** as one agent (`pi`). Other sessions are readable from their files; they are not
   running agents. If the session is replaced (new, resume, fork, reload) clients are dropped (see Commands and flags).
 - Git changesets: when the session's working directory is inside a git work tree, the session advertises two changesets, **Latest Commit**
@@ -153,15 +157,19 @@ What to expect, and the limits that apply to this port:
 
 ## Other AHP clients
 
-Any client that speaks AHP 0.9.0 over WebSocket text frames can connect with `ws://127.0.0.1:<port>/?token=<token>` (or `?tkn=`).
+Any client that speaks AHP `1.x` or `0.9.x` over WebSocket text frames can connect with
+`ws://127.0.0.1:<port>/?token=<token>` (or `?tkn=`). Clients can also send `/compact [instructions]`
+as a message to trigger Pi's compaction instead of a model prompt, and the session catalogue
+persists read/archive flags (a cold session can be archived without loading its history).
 Two others are named for trying; **neither has been tried against this host**, and what they support has not been checked here:
 
 - **agent-host-protocol-ui**
 - **copilot-remote-host**
 
-Two things decide whether a client works: it must offer protocol 0.9.0 (this host does not down-convert from another version), and,
-if it runs in a browser, its `Origin` must be listed in `allowedOrigins` in the settings file, because the host refuses a browser
-`Origin` it does not know.
+Two things decide whether a client works: it must offer a version in the 1.x or 0.9.x supported ranges (the host does not
+down-convert from another major/minor baseline), and, if it runs in a browser on a tokenless listener, its `Origin` must be
+listed in `allowedOrigins` because the host refuses an unknown browser `Origin`; a client presenting a valid token may use
+any browser `Origin`.
 
 ## Install
 
@@ -178,6 +186,6 @@ It builds from source on first use (Go toolchain required), or fuses into a Pigl
 state, sequencing, replay, connections), `ws` (RFC 6455 server), `mapper` (Pi events to AHP
 actions), `pi` (chat driver, session registry, catalogue, hydration, history, models, completions),
 `svc` (resources, watches, terminals, PTY), `live` (the running PiG session behind the SDK),
-`compose` (wiring), `settings`. The Microsoft AHP Go types and reducers are vendored byte for byte
-under `third_party/`. Tests are twins of pi-ahp's 430 test cases (`internal/twin`); `twins_test.go`
-fails if one has neither a Go test nor a named skip.
+`compose` (wiring), `settings`. The Microsoft AHP Go types and reducers live under `third_party/`,
+with the AHP 1.1 deliverables added for v0.10.0's wire surface. Tests are twins of the 431 mapped
+pi-ahp cases (`internal/twin`); `twins_test.go` fails if one has neither a Go test nor a named skip.

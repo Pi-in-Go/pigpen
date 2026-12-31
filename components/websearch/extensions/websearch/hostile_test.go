@@ -186,7 +186,7 @@ func TestSearchWithProvidersRecoversProviderPanic(t *testing.T) {
 		search: func(context.Context, string, SearchOptions) (*SearchResponse, error) {
 			return &SearchResponse{Answer: "fine"}, nil
 		}}
-	resp, err := searchWithProviders(bg(), "q", FullSearchOptions{}, []string{"exa", "perplexity"})
+	resp, err := searchWithProviders(bg(), "q", FullSearchOptions{}, []string{"exa", "perplexity"}, &searchConfig{custom: map[string]*customSearchProvider{}, allowed: []string{"exa", "perplexity"}})
 	if err != nil {
 		t.Fatalf("one surviving provider must still answer: %v", err)
 	}

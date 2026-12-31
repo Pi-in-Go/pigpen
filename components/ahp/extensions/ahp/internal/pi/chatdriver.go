@@ -3,6 +3,7 @@ package pi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -54,11 +55,15 @@ type ChatDriver struct {
 	cancellationGen    int
 	persistedInputTurn map[string]bool
 	quiesced           bool
-	pendingSteeringID  string
-	steeringQueueLen   int
-	inflight           int
-	idle               *sync.Cond
-	unsubscribe        func()
+	runCompact         bool
+	// handedOff holds steering ids handed to Pi this run and still in its queue, in delivery
+	// order; taken holds ids Pi took from its queue to inject next (oldest first).
+	handedOff        []string
+	taken            []string
+	steeringQueueLen int
+	inflight         int
+	idle             *sync.Cond
+	unsubscribe      func()
 }
 
 // NewChatDriver subscribes to the backend and returns the driver.
@@ -169,6 +174,23 @@ func (d *ChatDriver) Resume() {
 	d.consumeNextQueuedMessage()
 }
 
+// HoldsSteering reports whether Pi already has this steering message, so it can no longer change.
+func (d *ChatDriver) HoldsSteering(id string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, h := range d.handedOff {
+		if h == id {
+			return true
+		}
+	}
+	for _, t := range d.taken {
+		if t == id {
+			return true
+		}
+	}
+	return false
+}
+
 // Dispose releases the backend.
 func (d *ChatDriver) Dispose() {
 	if d.unsubscribe != nil {
@@ -214,13 +236,24 @@ func (d *ChatDriver) HandleClientAction(channel string, action ahptypes.StateAct
 	case *ahptypes.ChatTurnCancelledAction:
 		d.cancelTurn(a.TurnId)
 	case *ahptypes.ChatPendingMessageSetAction:
-		if a.Kind == ahptypes.PendingMessageKindSteering {
-			d.mu.Lock()
-			d.pendingSteeringID = a.Id
-			ctx := d.turnCtx
-			d.mu.Unlock()
-			message := a.Message
-			d.track(func() { d.steer(ctx, message) })
+		// Steering goes to the model run Pi is working on, once. Anything else waits in
+		// protocol state and starts at once if the chat is idle, including steering while a
+		// cancellation settles or a compaction runs, and a /compact, which runs on its own.
+		d.mu.Lock()
+		active := d.mapper != nil
+		compacting := d.runCompact
+		cancelling := d.cancellation != nil
+		ctx := d.turnCtx
+		d.mu.Unlock()
+		_, isCompact := parseCompact(a.Message.Text)
+		if a.Kind == ahptypes.PendingMessageKindSteering && active && !compacting && !cancelling && !isCompact {
+			if !d.HoldsSteering(a.Id) {
+				d.mu.Lock()
+				d.handedOff = append(d.handedOff, a.Id)
+				d.mu.Unlock()
+				message, id := a.Message, a.Id
+				d.track(func() { d.steer(ctx, message, id) })
+			}
 		} else {
 			d.consumeNextQueuedMessage()
 		}
@@ -228,7 +261,19 @@ func (d *ChatDriver) HandleClientAction(channel string, action ahptypes.StateAct
 	return true
 }
 
-func (d *ChatDriver) steer(ctx context.Context, message ahptypes.Message) {
+func (d *ChatDriver) releaseHandedOff(id string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for i, h := range d.handedOff {
+		if h == id {
+			d.handedOff = append(d.handedOff[:i:i], d.handedOff[i+1:]...)
+			return true
+		}
+	}
+	return false
+}
+
+func (d *ChatDriver) steer(ctx context.Context, message ahptypes.Message, id string) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -249,26 +294,33 @@ func (d *ChatDriver) steer(ctx context.Context, message ahptypes.Message) {
 		return d.opts.Backend.Steer(ctx, input.Text, input.Images)
 	})
 	if err != nil {
-		d.logf("steer failed: %v", err)
-		d.clearPendingSteering()
+		// Pi refuses some input as steering, such as extension commands, but takes it as a
+		// prompt: it stays pending and runs after this turn.
+		if d.releaseHandedOff(id) {
+			d.logf("pi would not take steering, so it waits: %v", err)
+		}
 	}
 }
 
 func (d *ChatDriver) newMapper(turnID string) *mapper.TurnMapper {
-	return mapper.NewTurnMapper(turnID, time.Now().UnixMilli(), mapper.Options{WorkingDirectory: d.opts.WorkingDirectory})
+	return mapper.NewTurnMapper(turnID, time.Now().UnixMilli(), mapper.Options{
+		WorkingDirectory: d.opts.WorkingDirectory,
+		TakeSteering:     d.takeInjectedSteering,
+	})
 }
 
 func (d *ChatDriver) startTurn(turnID string, message ahptypes.Message) {
 	m := d.newMapper(turnID)
 	ctx, cancel := context.WithCancel(context.Background())
+	_, compact := parseCompact(message.Text)
 	d.mu.Lock()
 	d.persistedInputTurn = map[string]bool{}
-	d.mapper, d.turnCtx, d.turnCancel = m, ctx, cancel
+	d.mapper, d.turnCtx, d.turnCancel, d.runCompact = m, ctx, cancel, compact
 	d.mu.Unlock()
-	d.runPrompt(m, message, "prompt", ctx)
+	d.runPrompt(m, message, "prompt", ctx, compact)
 }
 
-func (d *ChatDriver) runPrompt(m *mapper.TurnMapper, message ahptypes.Message, label string, ctx context.Context) {
+func (d *ChatDriver) runPrompt(m *mapper.TurnMapper, message ahptypes.Message, label string, ctx context.Context, compact bool) {
 	operation := make(chan struct{})
 	d.mu.Lock()
 	d.turnOperation = operation
@@ -297,6 +349,36 @@ func (d *ChatDriver) runPrompt(m *mapper.TurnMapper, message ahptypes.Message, l
 			}
 		}
 		if !d.stillCurrent(m, ctx) {
+			return
+		}
+		if compact {
+			err := callBackend(func() error {
+				input, err := messageInput(message)
+				if err != nil {
+					return err
+				}
+				if input.Text != message.Text || len(input.Images) > 0 {
+					return errors.New("/compact only accepts text instructions")
+				}
+				compactor, ok := d.opts.Backend.(Compactor)
+				if !ok {
+					return errors.New("This backend does not support manual compaction")
+				}
+				instructions, _ := parseCompact(message.Text)
+				return compactor.Compact(ctx, instructions)
+			})
+			d.mu.Lock()
+			current := d.mapper == m
+			d.mu.Unlock()
+			if !current {
+				return
+			}
+			if err != nil {
+				d.logf("%s failed: %v", label, err)
+				d.finishTurn(mapper.OutcomeError, err.Error())
+				return
+			}
+			d.finishTurn(mapper.OutcomeDefault, "")
 			return
 		}
 		err := callBackend(func() error {
@@ -341,7 +423,8 @@ func (d *ChatDriver) onAgentEvent(event mapper.Event) {
 			return
 		}
 	}
-	d.dispatchAll(m.Handle(event))
+	actions := m.Handle(event)
+	d.dispatchAll(actions)
 	if event["type"] == "message_end" {
 		if msg, _ := event["message"].(map[string]any); msg["role"] == "user" {
 			d.mu.Lock()
@@ -356,11 +439,24 @@ func (d *ChatDriver) onAgentEvent(event mapper.Event) {
 		d.mu.Lock()
 		d.persistedInputTurn = map[string]bool{}
 		if d.mapper == m {
-			d.mapper, d.turnCancel, d.turnCtx = nil, nil, nil
+			d.mapper, d.turnCancel, d.turnCtx, d.runCompact = nil, nil, nil, false
 		}
 		d.mu.Unlock()
-		d.consumeNextQueuedMessage()
+		d.takeBackSteering()
+		// Like Pi itself, only a run that completed moves on to the next input.
+		if hasTurnComplete(actions) {
+			d.consumeNextQueuedMessage()
+		}
 	}
+}
+
+func hasTurnComplete(actions []ahptypes.StateAction) bool {
+	for _, a := range actions {
+		if _, ok := a.Value.(*ahptypes.ChatTurnCompleteAction); ok {
+			return true
+		}
+	}
+	return false
 }
 
 var foreignTurnCounter atomic.Int64
@@ -385,7 +481,7 @@ func (d *ChatDriver) adoptForeignTurn(event mapper.Event) *mapper.TurnMapper {
 	m := d.newMapper(turnID)
 	ctx, cancel := context.WithCancel(context.Background())
 	d.persistedInputTurn = map[string]bool{}
-	d.mapper, d.turnCtx, d.turnCancel = m, ctx, cancel
+	d.mapper, d.turnCtx, d.turnCancel, d.runCompact = m, ctx, cancel, false
 	d.mu.Unlock()
 	d.dispatch(ahptypes.StateAction{Value: &ahptypes.ChatTurnStartedAction{
 		Type: ahptypes.ActionTypeChatTurnStarted, TurnId: turnID, StartedAt: time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
@@ -399,25 +495,65 @@ func (d *ChatDriver) adoptForeignTurn(event mapper.Event) *mapper.TurnMapper {
 func (d *ChatDriver) reconcileSteering(event mapper.Event) {
 	steering, _ := event["steering"].([]any)
 	d.mu.Lock()
-	consumed := len(steering) < d.steeringQueueLen
+	taken := d.steeringQueueLen - len(steering)
+	if taken < 0 {
+		taken = 0
+	}
+	if taken > len(d.handedOff) {
+		taken = len(d.handedOff)
+	}
+	if taken > 0 {
+		// Pi takes messages off its queue right before injecting them, so the shrinking queue
+		// says how many of ours come next.
+		d.taken = append(d.taken, d.handedOff[:taken]...)
+		d.handedOff = d.handedOff[taken:]
+	}
 	d.steeringQueueLen = len(steering)
 	d.mu.Unlock()
-	if consumed {
-		d.clearPendingSteering()
-	}
 }
 
-func (d *ChatDriver) clearPendingSteering() {
+// takeInjectedSteering returns the pending entry Pi is injecting, when this host handed it over.
+func (d *ChatDriver) takeInjectedSteering() (ahptypes.Message, string, bool) {
 	d.mu.Lock()
-	id := d.pendingSteeringID
-	d.pendingSteeringID = ""
+	var id string
+	if len(d.taken) > 0 {
+		id = d.taken[0]
+		d.taken = d.taken[1:]
+	}
 	d.mu.Unlock()
 	if id == "" {
+		return ahptypes.Message{}, "", false
+	}
+	state := d.opts.Host.Store().Chat(d.opts.ChatChannel)
+	if state == nil {
+		return ahptypes.Message{}, "", false
+	}
+	for _, m := range state.QueuedMessages {
+		if m.Id == id {
+			return m.Message, id, true
+		}
+	}
+	if state.SteeringMessage != nil && state.SteeringMessage.Id == id {
+		return state.SteeringMessage.Message, id, true
+	}
+	return ahptypes.Message{}, "", false
+}
+
+// takeBackSteering releases steering Pi has not injected when a run ends; the entries stay
+// pending as steering so the user may edit or withdraw them.
+func (d *ChatDriver) takeBackSteering() {
+	d.mu.Lock()
+	had := len(d.handedOff) > 0 || len(d.taken) > 0
+	d.handedOff, d.taken, d.steeringQueueLen = nil, nil, 0
+	d.mu.Unlock()
+	if !had {
 		return
 	}
-	d.dispatch(ahptypes.StateAction{Value: &ahptypes.ChatPendingMessageRemovedAction{
-		Type: ahptypes.ActionTypeChatPendingMessageRemoved, Kind: ahptypes.PendingMessageKindSteering, Id: id,
-	}})
+	if clearer, ok := d.opts.Backend.(QueueClearer); ok {
+		if err := clearer.ClearQueue(); err != nil {
+			d.logf("clearQueue failed: %v", err)
+		}
+	}
 }
 
 // finishTurn closes the running turn from the host's side: a failed prompt, or disposal.
@@ -430,23 +566,27 @@ func (d *ChatDriver) finishTurn(outcome mapper.Outcome, message string) {
 		d.evMu.Unlock()
 		return
 	}
-	d.dispatchAll(m.Finish(outcome, message))
+	actions := m.Finish(outcome, message)
+	d.dispatchAll(actions)
 	d.evMu.Unlock()
 	d.mu.Lock()
 	persisted := d.persistedInputTurn[m.TurnID()]
 	d.persistedInputTurn = map[string]bool{}
 	if d.mapper == m {
-		d.mapper, d.turnCancel, d.turnCtx = nil, nil, nil
+		d.mapper, d.turnCancel, d.turnCtx, d.runCompact = nil, nil, nil, false
 	}
 	d.mu.Unlock()
 	if persisted && d.opts.RecordTurnAnchor != nil {
 		d.opts.RecordTurnAnchor(m.TurnID())
 	}
-	d.clearPendingSteering()
-	d.consumeNextQueuedMessage()
+	d.takeBackSteering()
+	if hasTurnComplete(actions) {
+		d.consumeNextQueuedMessage()
+	}
 }
 
-// consumeNextQueuedMessage starts the head of the queue as its own turn, once the chat is idle.
+// consumeNextQueuedMessage starts the next pending message as a turn once the chat is idle:
+// steering first, as it missed the run it was meant for, then the queue.
 func (d *ChatDriver) consumeNextQueuedMessage() {
 	d.mu.Lock()
 	if d.quiesced || d.cancellation != nil || d.mapper != nil {
@@ -454,24 +594,52 @@ func (d *ChatDriver) consumeNextQueuedMessage() {
 		return
 	}
 	state := d.opts.Host.Store().Chat(d.opts.ChatChannel)
-	if state == nil || len(state.QueuedMessages) == 0 {
+	if state == nil {
 		d.mu.Unlock()
 		return
 	}
-	next := state.QueuedMessages[0]
-	turnID := "turn-" + next.Id
+	var next *ahptypes.PendingMessage
+	for i := range state.QueuedMessages {
+		if pendingKind(state.QueuedMessages[i]) == ahptypes.PendingMessageKindSteering {
+			next = &state.QueuedMessages[i]
+			break
+		}
+	}
+	if next == nil {
+		for i := range state.QueuedMessages {
+			if pendingKind(state.QueuedMessages[i]) == ahptypes.PendingMessageKindQueued {
+				next = &state.QueuedMessages[i]
+				break
+			}
+		}
+	}
+	if next == nil {
+		d.mu.Unlock()
+		return
+	}
+	message := next.Message
+	id := next.Id
+	turnID := "turn-" + id
 	m := d.newMapper(turnID)
 	ctx, cancel := context.WithCancel(context.Background())
+	_, compact := parseCompact(message.Text)
 	d.persistedInputTurn = map[string]bool{}
-	d.mapper, d.turnCtx, d.turnCancel = m, ctx, cancel
+	d.mapper, d.turnCtx, d.turnCancel, d.runCompact = m, ctx, cancel, compact
 	d.mu.Unlock()
 
-	queued := next.Id
+	queued := id
 	d.dispatch(ahptypes.StateAction{Value: &ahptypes.ChatTurnStartedAction{
 		Type: ahptypes.ActionTypeChatTurnStarted, TurnId: turnID,
-		StartedAt: time.Now().UTC().Format("2006-01-02T15:04:05.000Z"), Message: next.Message, QueuedMessageId: &queued,
+		StartedAt: time.Now().UTC().Format("2006-01-02T15:04:05.000Z"), Message: message, QueuedMessageId: &queued,
 	}})
-	d.runPrompt(m, next.Message, "queued prompt", ctx)
+	d.runPrompt(m, message, "queued prompt", ctx, compact)
+}
+
+func pendingKind(m ahptypes.PendingMessage) ahptypes.PendingMessageKind {
+	if m.Kind == "" {
+		return ahptypes.PendingMessageKindQueued
+	}
+	return m.Kind
 }
 
 func (d *ChatDriver) cancelTurn(turnID string) {
@@ -487,7 +655,7 @@ func (d *ChatDriver) cancelTurn(turnID string) {
 	if d.turnCancel != nil {
 		d.turnCancel()
 	}
-	d.turnCancel, d.turnCtx, d.mapper = nil, nil, nil
+	d.turnCancel, d.turnCtx, d.mapper, d.runCompact = nil, nil, nil, false
 	d.cancellationGen++
 	gen := d.cancellationGen
 	previous := d.cancellation
@@ -495,7 +663,7 @@ func (d *ChatDriver) cancelTurn(turnID string) {
 	d.cancellation = done
 	d.mu.Unlock()
 
-	d.clearPendingSteering()
+	d.takeBackSteering()
 	if st := d.opts.Host.Store().Chat(d.opts.ChatChannel); st != nil && st.Activity != nil {
 		d.dispatch(ahptypes.StateAction{Value: &ahptypes.ChatActivityChangedAction{Type: ahptypes.ActionTypeChatActivityChanged}})
 	}
@@ -520,9 +688,6 @@ func (d *ChatDriver) cancelTurn(turnID string) {
 		}
 		d.mu.Unlock()
 		close(done)
-		if latest {
-			d.consumeNextQueuedMessage()
-		}
 	})
 }
 

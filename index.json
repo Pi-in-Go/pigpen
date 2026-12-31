@@ -370,7 +370,7 @@
         "spec": "git:https://github.com/MichaelKinsy/pigpen.git",
         "url": "https://github.com/MichaelKinsy/pigpen/tree/main/piglets/pig-essentials"
       },
-      "manifestSha256": "4fb0fdf99cc1166199795bac4f5ce90f63c64b49b1ba24c9651bf97de8884e38",
+      "manifestSha256": "64514f48376782e9e20baf0df5c8ca3adac1b9f04fa87e270553cfb57bc0f741",
       "releases": [],
       "notes": [
         "Not released yet: no signed Piglet Binary is published and no remote install command is offered. The source composition is in this repository; see RELEASE-BLOCKERS.md.",

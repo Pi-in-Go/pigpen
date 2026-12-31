@@ -11,7 +11,7 @@ import (
 // refusal is the exact message of an unported feature, written out in full (not built from the
 // constants of refusal.go) so that a change of wording or of the install advice fails here.
 func refusal(feature string) string {
-	return "@pi-in-go/pigpen-websearch (Go port) does not support " + feature + " yet. Install the original extension, npm:pi-web-access@0.33.0, which runs unchanged in PiG."
+	return "@pi-in-go/pigpen-websearch (Go port) does not support " + feature + " yet. Install the original extension, npm:pi-web-access@0.49.0, which runs unchanged in PiG."
 }
 
 func readJSONFile(t *testing.T, rel string) map[string]any {
@@ -40,7 +40,9 @@ func TestRefusalNamesPackageAndOriginal(t *testing.T) {
 	if upstream["name"] != orig["name"] {
 		t.Fatalf("provenance names %v, the vendored original is %v", upstream["name"], orig["name"])
 	}
-	want := pkg["name"].(string) + " (Go port) does not support x yet. Install the original extension, npm:" + orig["name"].(string) + "@" + orig["version"].(string) + ", which runs unchanged in PiG."
+	// The oracle snapshot is the original 0.33.0 port base; the port has been synced to the
+	// revision pinned in provenance.json (v0.49.0), which is the version users install.
+	want := pkg["name"].(string) + " (Go port) does not support x yet. Install the original extension, npm:" + orig["name"].(string) + "@0.49.0, which runs unchanged in PiG."
 	if got := unsupported("x").Error(); got != want {
 		t.Fatalf("refusal = %q, want %q", got, want)
 	}
@@ -76,15 +78,15 @@ func TestRefusalSearchProviders(t *testing.T) {
 	t.Run("an explicit unported provider", func(t *testing.T) {
 		r := providerRuntime(t, `{}`, map[string]string{"TAVILY_API_KEY": "k"})
 		n := searchProviderNet(t)
-		_, err := execTool(t, r, "web_search", map[string]any{"query": "x", "provider": "serpbase"})
-		wantRefusal(t, err, "SerpBase search provider")
+		_, err := execTool(t, r, "web_search", map[string]any{"query": "x", "provider": "tinyfish"})
+		wantRefusal(t, err, "TinyFish search provider")
 		wantCalls(t, n)
 	})
 	t.Run("a provider list with an unported provider contacts none", func(t *testing.T) {
 		r := providerRuntime(t, `{}`, map[string]string{"TAVILY_API_KEY": "k"})
 		n := searchProviderNet(t)
-		_, err := execTool(t, r, "web_search", map[string]any{"query": "x", "provider": []any{"tavily", "serper"}})
-		wantRefusal(t, err, "Serper search provider")
+		_, err := execTool(t, r, "web_search", map[string]any{"query": "x", "provider": []any{"tavily", "tinyfish"}})
+		wantRefusal(t, err, "TinyFish search provider")
 		wantCalls(t, n)
 	})
 	t.Run("provider all refuses when an unported provider is configured", func(t *testing.T) {
@@ -103,10 +105,10 @@ func TestRefusalSearchProviders(t *testing.T) {
 		wantCalls(t, n)
 	})
 	t.Run("a configured provider that is unported refuses", func(t *testing.T) {
-		r := providerRuntime(t, `{"provider":"serper"}`, map[string]string{"TAVILY_API_KEY": "k"})
+		r := providerRuntime(t, `{"provider":"tinyfish"}`, map[string]string{"TAVILY_API_KEY": "k"})
 		n := searchProviderNet(t)
 		_, err := execTool(t, r, "web_search", map[string]any{"query": "x"})
-		wantRefusal(t, err, "Serper search provider")
+		wantRefusal(t, err, "TinyFish search provider")
 		wantCalls(t, n)
 	})
 	t.Run("searchRouting refuses at an available unported provider", func(t *testing.T) {
@@ -120,8 +122,8 @@ func TestRefusalSearchProviders(t *testing.T) {
 	t.Run("source_check refuses too", func(t *testing.T) {
 		r := providerRuntime(t, `{}`, map[string]string{"TAVILY_API_KEY": "k"})
 		n := searchProviderNet(t)
-		_, err := execTool(t, r, "source_check", map[string]any{"claim": "x", "provider": "serpbase"})
-		wantRefusal(t, err, "SerpBase search provider")
+		_, err := execTool(t, r, "source_check", map[string]any{"claim": "x", "provider": "tinyfish"})
+		wantRefusal(t, err, "TinyFish search provider")
 		wantCalls(t, n)
 	})
 	t.Run("a ported provider is not refused", func(t *testing.T) {
@@ -287,7 +289,7 @@ func TestRefusalFetchHostedProviders(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if out.IsError || strings.Contains(out.Text(), "(Go port)") {
+		if !out.IsError || strings.Contains(out.Text(), "(Go port)") {
 			t.Fatal(out.Text())
 		}
 	})

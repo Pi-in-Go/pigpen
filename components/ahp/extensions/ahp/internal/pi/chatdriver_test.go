@@ -206,21 +206,25 @@ func TestChatDriver(t *testing.T) {
 		message["model"] = obj{"id": "pi/test-model"}
 		f.turnStarted("t-select-cancel", message)
 		testkit.Eventually(t, "model selection to start", func() bool { return b.count(func(b *scriptedBackend) int { return b.selections }) == 1 })
-		f.pending("queued", "after-select-cancel", userMessage("run after selection cancellation"))
 		f.cancel("t-select-cancel")
 		testkit.Eventually(t, "preflight cancellation to reach the backend", func() bool { return b.count(func(b *scriptedBackend) int { return b.aborts }) == 1 })
+		f.turnStarted("t-after-select-cancel", userMessage("run after selection cancellation"))
+		f.client.Ping()
+		if got := b.promptList(); len(got) != 0 {
+			t.Fatalf("the next turn ran before the cancelled one settled: %v", got)
+		}
 
 		b.selectionGate.open()
-		testkit.Eventually(t, "queued work to complete after cancelled preflight settles", turnCount(f, 2))
+		testkit.Eventually(t, "the next turn to complete after cancellation settles", turnCount(f, 2))
 		if got := b.promptList(); !reflect.DeepEqual(got, []string{"run after selection cancellation"}) {
 			t.Fatalf("prompts = %v", got)
 		}
 		completed := f.chat()
 		want := []turnShape{
 			{"t-select-cancel", "do not run", ahptypes.TurnStateCancelled},
-			{"turn-after-select-cancel", "run after selection cancellation", ahptypes.TurnStateComplete},
+			{"t-after-select-cancel", "run after selection cancellation", ahptypes.TurnStateComplete},
 		}
-		testkit.Eventually(t, "the queued turn to complete", func() bool { return f.chat().Turns[1].State == ahptypes.TurnStateComplete })
+		testkit.Eventually(t, "the next turn to complete", func() bool { return f.chat().Turns[1].State == ahptypes.TurnStateComplete })
 		completed = f.chat()
 		if got := turnShapes(completed.Turns); !reflect.DeepEqual(got, want) {
 			t.Fatalf("turns = %+v, want %+v", got, want)
@@ -243,12 +247,16 @@ func TestChatDriver(t *testing.T) {
 		message["attachments"] = []any{embeddedImage("screenshot.png")}
 		f.turnStarted("t-preflight-cancel", message)
 		testkit.Eventually(t, "backend preflight to start", func() bool { return b.count(func(b *scriptedBackend) int { return b.promptCalls }) == 1 })
-		f.pending("queued", "after-preflight-cancel", userMessage("run after image preflight"))
 		f.cancel("t-preflight-cancel")
 		testkit.Eventually(t, "preflight cancellation to reach the backend", func() bool { return b.count(func(b *scriptedBackend) int { return b.aborts }) == 1 })
+		f.turnStarted("t-after-preflight-cancel", userMessage("run after image preflight"))
+		f.client.Ping()
+		if got := b.promptList(); len(got) != 0 {
+			t.Fatalf("the next turn ran before the cancelled preflight settled: %v", got)
+		}
 
 		b.promptGate.open()
-		testkit.Eventually(t, "queued work to complete after backend preflight settles", func() bool {
+		testkit.Eventually(t, "the next turn to complete after backend preflight settles", func() bool {
 			c := f.chat()
 			return len(c.Turns) == 2 && c.Turns[1].State == ahptypes.TurnStateComplete
 		})
@@ -257,14 +265,14 @@ func TestChatDriver(t *testing.T) {
 		}
 		want := []turnShape{
 			{"t-preflight-cancel", "do not run", ahptypes.TurnStateCancelled},
-			{"turn-after-preflight-cancel", "run after image preflight", ahptypes.TurnStateComplete},
+			{"t-after-preflight-cancel", "run after image preflight", ahptypes.TurnStateComplete},
 		}
 		if got := turnShapes(f.chat().Turns); !reflect.DeepEqual(got, want) {
 			t.Fatalf("turns = %+v, want %+v", got, want)
 		}
 	})
 
-	twin.Run(t, "chat-driver", "anchors a cancelled turn before resuming queued work", func(t *testing.T) {
+	twin.Run(t, "chat-driver", "anchors a cancelled turn and leaves pending input waiting", func(t *testing.T) {
 		b := scripted(t)
 		f := startFixture(t, b)
 		f.turnStarted("t-cancel", userMessage("long running"))
@@ -290,18 +298,23 @@ func TestChatDriver(t *testing.T) {
 		}
 
 		f.pending("queued", "after-cancel", userMessage("run after cancel"))
+		f.pending("steering", "steer-later", userMessage("steer later"))
 		f.cancel("t-cancel")
 		testkit.Eventually(t, "cancellation to reach the backend", func() bool { return b.count(func(b *scriptedBackend) int { return b.aborts }) == 1 })
-		testkit.Eventually(t, "queued work to complete after backend cancellation", func() bool {
-			c := f.chat()
-			return len(c.Turns) == 2 && c.Turns[1].State == ahptypes.TurnStateComplete
-		})
+		f.client.Ping()
 		chat := f.chat()
-		if chat.Turns[0].Id != "t-cancel" || chat.Turns[0].State != ahptypes.TurnStateCancelled {
+		if len(chat.Turns) != 1 || chat.Turns[0].Id != "t-cancel" || chat.Turns[0].State != ahptypes.TurnStateCancelled {
 			t.Fatalf("turns = %+v", turnShapes(chat.Turns))
 		}
-		if chat.Turns[1].Message.Text != "run after cancel" {
-			t.Fatalf("turns = %+v", turnShapes(chat.Turns))
+		if got := b.promptList(); !reflect.DeepEqual(got, []string{"long running"}) {
+			t.Fatalf("pending input must wait after cancellation: prompts = %v", got)
+		}
+		var got []string
+		for _, m := range chat.QueuedMessages {
+			got = append(got, m.Id+":"+string(m.Kind))
+		}
+		if !reflect.DeepEqual(got, []string{"after-cancel:queued", "steer-later:steering"}) {
+			t.Fatalf("pending after cancel = %v", got)
 		}
 		testkit.Eventually(t, "the session summary to follow the chat", func() bool { return f.session().Chats[0].Status == f.chat().Status })
 
@@ -390,7 +403,11 @@ func TestChatDriverBackendFailure(t *testing.T) {
 				mu.Unlock()
 				return func() {}
 			},
-			prompt: func(context.Context, string) error { emit(`{"type":"agent_start"}`); return nil },
+			prompt: func(context.Context, string) error {
+				emit(`{"type":"agent_start"}`)
+				emit(`{"type":"message_start","message":{"role":"assistant","content":[]}}`)
+				return nil
+			},
 			// pi acknowledges the message by growing its queue...
 			steer: func(context.Context, string) error {
 				emit(`{"type":"queue_update","steering":["focus on tests"],"followUp":[]}`)
@@ -405,12 +422,60 @@ func TestChatDriverBackendFailure(t *testing.T) {
 		// The side effect runs on its own goroutine here (upstream's runs inline in the same
 		// tick), so wait for pi's acknowledgement before consuming.
 		<-steered
-		// ...and consumes it by shrinking the queue right before injecting.
+		// ...and consumes it by shrinking the queue right before injecting the user message.
 		emit(`{"type":"queue_update","steering":[],"followUp":[]}`)
+		emit(`{"type":"message_start","message":{"role":"user","content":"focus on tests"}}`)
 		testkit.Eventually(t, "the consumed steering message to leave protocol state", func() bool { return f.chat().SteeringMessage == nil })
-		// The text itself is not recorded here: pi delivers it as an ordinary user message, and
-		// the mapper turns that into its own turn. Only the pending slot is cleared by this path.
 	})
+}
+
+type compactBackend struct {
+	*scriptedBackend
+	compactions []string
+}
+
+func (b *compactBackend) Compact(_ context.Context, instructions string) error {
+	b.mu.Lock()
+	b.compactions = append(b.compactions, instructions)
+	b.mu.Unlock()
+	b.emit(mapper.Event{"type": "compaction_start", "reason": "manual"})
+	b.emit(mapper.Event{"type": "compaction_end", "reason": "manual", "aborted": false,
+		"result": map[string]any{"summary": "s", "firstKeptEntryId": "a1", "tokensBefore": 100}})
+	return nil
+}
+
+func TestChatDriverCompactCommand(t *testing.T) {
+	b := &compactBackend{scriptedBackend: newScriptedBackend(func(string) []mapper.Event { return nil })}
+	f := startFixture(t, b)
+	f.turnStarted("compact-turn", userMessage("/compact keep the test results"))
+	testkit.Eventually(t, "the compaction turn to complete", func() bool {
+		c := f.chat()
+		return len(c.Turns) == 1 && c.Turns[0].State == ahptypes.TurnStateComplete
+	})
+	if got := b.promptList(); len(got) != 0 {
+		t.Fatalf("/compact must not reach the model as a prompt: %v", got)
+	}
+	b.mu.Lock()
+	compactions := append([]string(nil), b.compactions...)
+	b.mu.Unlock()
+	if !reflect.DeepEqual(compactions, []string{"keep the test results"}) {
+		t.Fatalf("compactions = %v", compactions)
+	}
+	parts := f.chat().Turns[0].ResponseParts
+	if len(parts) != 1 {
+		t.Fatalf("response parts = %+v", parts)
+	}
+	notice, ok := parts[0].Value.(*ahptypes.SystemNotificationResponsePart)
+	if !ok || !strings.Contains(notificationText(notice), mapper.CompactionNotice) {
+		t.Fatalf("compaction notification = %+v", parts[0].Value)
+	}
+}
+
+func notificationText(n *ahptypes.SystemNotificationResponsePart) string {
+	if n == nil {
+		return ""
+	}
+	return n.Content.AsText()
 }
 
 var _ = host.Options{}

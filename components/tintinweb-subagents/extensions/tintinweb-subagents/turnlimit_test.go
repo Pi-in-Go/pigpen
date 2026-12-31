@@ -3,6 +3,7 @@ package tintinweb_subagents
 import (
 	"context"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -172,7 +173,7 @@ func TestAQueuedAgentHasARunningDuration(t *testing.T) {
 	r.must("Agent", obj{"prompt": "p", "description": "first", "subagent_type": "Plan"})
 	id := idFrom(t, r.must("Agent", obj{"prompt": "p", "description": "second", "subagent_type": "Plan"}))
 	out := r.must("get_subagent_result", obj{"agent_id": id})
-	eq(t, strings.Contains(out, "Status: queued | Tool uses: 0 | Duration: 0.0s (running)\n"), true)
+	eq(t, regexp.MustCompile(`Status: queued \| Tool uses: 0 \| Duration: \d+s \(running\)\n`).MatchString(out), true)
 }
 
 func TestGraceTurnsReachTheChild(t *testing.T) {

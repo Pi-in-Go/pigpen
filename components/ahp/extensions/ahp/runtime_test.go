@@ -2,6 +2,7 @@ package ahp
 
 import (
 	"net/url"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -64,21 +65,44 @@ func TestSessionDeletionIsGuarded(t *testing.T) {
 // VS Code's "Agents: Add Remote Agent Host..." takes ws://<host>:<port>?tkn=<token>; the notice prints that form first and the
 // generic one after it, and prints no token form for a listener without a token.
 func TestListenNoticePrintsTheVSCodeAddress(t *testing.T) {
-	got := listenNotice("127.0.0.1:7117", "s3cret")
+	got := listenNotice("127.0.0.1:7117", "s3cret", "/x/settings.json", true)
 	for _, want := range []string{"AHP listening on ws://127.0.0.1:7117?tkn=s3cret ", "VS Code", "Agents: Add Remote Agent Host...", "ws://127.0.0.1:7117/?token=s3cret"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("notice %q lacks %q", got, want)
 		}
 	}
-	if got := listenNotice("127.0.0.1:7117", ""); got != "AHP listening on ws://127.0.0.1:7117" {
+	if got := listenNotice("127.0.0.1:7117", "", "/x/settings.json", true); got != "AHP listening on ws://127.0.0.1:7117" {
 		t.Errorf("a tokenless notice = %q", got)
 	}
 }
 
 func TestListenNoticeEscapesAToken(t *testing.T) {
-	got := listenNotice("127.0.0.1:1", "a b&c")
+	got := listenNotice("127.0.0.1:1", "a b&c", "/x/settings.json", true)
 	if !strings.Contains(got, "?token=a+b%26c") || !strings.Contains(got, "?tkn=a+b%26c") {
 		t.Errorf("a token with reserved characters must be query-escaped: %q", got)
+	}
+}
+
+func TestPI_AHP_DIROverridesTheHostSettingsRoot(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PI_AHP_DIR", dir)
+	path, err := settingsPath(nil)
+	if err != nil || path != filepath.Join(dir, "settings.json") {
+		t.Fatalf("settingsPath = %q, %v", path, err)
+	}
+	t.Setenv("PI_AHP_DIR", "relative/path")
+	if _, err := settingsPath(nil); err == nil || !strings.Contains(err.Error(), "PI_AHP_DIR must be an absolute path") {
+		t.Fatalf("relative PI_AHP_DIR error = %v", err)
+	}
+}
+
+func TestListenNoticeHidesTheTokenWhenNotATTY(t *testing.T) {
+	got := listenNotice("127.0.0.1:7117", "s3cret", "/x/settings.json", false)
+	if strings.Contains(got, "s3cret") {
+		t.Fatalf("non-TTY notice leaked the token: %q", got)
+	}
+	if !strings.Contains(got, "<token in /x/settings.json>") {
+		t.Fatalf("non-TTY notice should point at the settings file: %q", got)
 	}
 }
 
@@ -88,7 +112,7 @@ func TestListenNoticeEscapesAToken(t *testing.T) {
 var vsCodeSSHListeningURL = regexp.MustCompile(`ws://(?:127\.0\.0\.1|localhost):(\d+)(?:\?tkn=([^\s&]+))?`)
 
 func TestListenNoticeIsReadByVSCodeSSHLauncher(t *testing.T) {
-	m := vsCodeSSHListeningURL.FindStringSubmatch(listenNotice("127.0.0.1:7117", "s3cret"))
+	m := vsCodeSSHListeningURL.FindStringSubmatch(listenNotice("127.0.0.1:7117", "s3cret", "/x/settings.json", true))
 	if m == nil || m[1] != "7117" || m[2] != "s3cret" {
 		t.Fatalf("VS Code's SSH launcher reads port and token %q from the notice, want 7117 and s3cret", m)
 	}
@@ -98,7 +122,7 @@ func TestListenNoticeIsReadByVSCodeSSHLauncher(t *testing.T) {
 // of the query into the connection token: parseRemoteAgentHostInput in microsoft/vscode
 // src/vs/platform/agentHost/common/remoteAgentHostService.ts. Pasting the whole notice must give the right token.
 func TestListenNoticeIsReadByAddRemoteAgentHost(t *testing.T) {
-	notice := listenNotice("127.0.0.1:7117", "s3cret")
+	notice := listenNotice("127.0.0.1:7117", "s3cret", "/x/settings.json", true)
 	candidate := strings.TrimRight(regexp.MustCompile(`(?i)(?:https?|wss?)://\S+`).FindString(notice), "),.;]")
 	u, err := url.Parse(candidate)
 	if err != nil {
@@ -114,7 +138,7 @@ func TestCreateStoreRefusesOtherSessionsWithTheExactWording(t *testing.T) {
 	rt := newRuntime()
 	_, err := rt.createStore("/work", "some-other-session")
 	want := "@pi-in-go/pigpen-ahp (Go port) does not support creating a session from a client (only the running PiG session has an agent) yet. " +
-		"The original, git:github.com/Qusic/pi-ahp@4065e98309b03c1d2d916300856c3c21a9c10674, is a standalone Node host and runs on its own, outside PiG."
+		"The original, git:github.com/Qusic/pi-ahp@fe1bde9d5b1845efc0b354fe38709252e537d8e8, is a standalone Node host and runs on its own, outside PiG."
 	if err == nil || err.Error() != want {
 		t.Fatalf("error = %v", err)
 	}

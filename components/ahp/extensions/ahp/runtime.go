@@ -55,7 +55,8 @@ func (rt *runtime) status() string {
 	case rt.tunnelStarting:
 		return "AHP dev tunnel is starting"
 	case rt.server == nil:
-		return "AHP listener is off. /ahp start opens it (settings: " + settingsPath(nil) + ")"
+		path, _ := settingsPath(nil)
+		return "AHP listener is off. /ahp start opens it (settings: " + path + ")"
 	}
 	return rt.addr
 }
@@ -65,31 +66,56 @@ func (rt *runtime) status() string {
 // "Agents: Add Remote Agent Host..." both read the first ws:// URL in the text, and the launcher's token runs to the next
 // space or '&'. The generic form (/?token=) follows for other AHP clients; the listener takes either. hostport is the
 // listener's address. A listener without a token has one address and no token form.
-func listenNotice(hostport, token string) string {
+func listenNotice(hostport, token, settingsFile string, isTTY bool) string {
 	if token == "" {
 		return "AHP listening on ws://" + hostport
+	}
+	if !isTTY {
+		// Output that is not a terminal, such as a service log, can outlive the token's secrecy:
+		// point at the settings file instead of printing the credential.
+		return "AHP listening on ws://" + hostport + "?tkn=<token in " + settingsFile + ">"
 	}
 	escaped := url.QueryEscape(token)
 	return "AHP listening on ws://" + hostport + "?tkn=" + escaped +
 		" - for VS Code, paste it into \"Agents: Add Remote Agent Host...\"; other AHP clients can also use ws://" + hostport + "/?token=" + escaped
 }
 
-// settingsPath is the settings file: the --ahp-settings flag, else <pig home>/ahp/settings.json.
-func settingsPath(ctx *sdk.Context) string {
+// ahpDirFromEnv returns PI_AHP_DIR when set; it must be an absolute path.
+func ahpDirFromEnv() (string, error) {
+	configured, ok := os.LookupEnv("PI_AHP_DIR")
+	if !ok {
+		return "", nil
+	}
+	if configured == "" || !filepath.IsAbs(configured) {
+		return "", errors.New("PI_AHP_DIR must be an absolute path")
+	}
+	return filepath.Clean(configured), nil
+}
+
+// settingsPath is the settings file: the --ahp-settings flag, else PI_AHP_DIR/settings.json,
+// else <pig home>/ahp/settings.json.
+func settingsPath(ctx *sdk.Context) (string, error) {
 	if ctx != nil {
 		if v, err := ctx.GetFlag(flagSettings); err == nil {
 			if path, ok := v.(string); ok && path != "" {
-				return path
+				return path, nil
 			}
 		}
 	}
+	dir, err := ahpDirFromEnv()
+	if err != nil {
+		return "", err
+	}
+	if dir != "" {
+		return filepath.Join(dir, "settings.json"), nil
+	}
 	if home := os.Getenv("PIG_HOME"); home != "" {
-		return filepath.Join(home, "ahp", "settings.json")
+		return filepath.Join(home, "ahp", "settings.json"), nil
 	}
-	if dir, err := os.UserHomeDir(); err == nil {
-		return filepath.Join(dir, ".pig", "ahp", "settings.json")
+	if home, err := os.UserHomeDir(); err == nil {
+		return filepath.Join(home, ".pig", "ahp", "settings.json"), nil
 	}
-	return filepath.Join(".pig", "ahp", "settings.json")
+	return filepath.Join(".pig", "ahp", "settings.json"), nil
 }
 
 // onSessionStart opens the listener when --ahp was given. PiG emits session_shutdown before a
@@ -169,7 +195,10 @@ func (rt *runtime) start(ctx sdk.Context) (string, error) {
 	if rt.live.ID() == "" {
 		return "", errors.New("no PiG session is running yet")
 	}
-	path := settingsPath(&ctx)
+	path, err := settingsPath(&ctx)
+	if err != nil {
+		return "", err
+	}
 	direct, err := settings.LoadDirect(path)
 	if err != nil {
 		return "", err
@@ -193,6 +222,14 @@ func (rt *runtime) start(ctx sdk.Context) (string, error) {
 func (rt *runtime) listen(ctx sdk.Context, access settings.Access, host string, port int, token string) (string, error) {
 	cwd := rt.live.WorkingDirectory()
 	sessionRoot := sessionRootOf(ctx)
+	settingsFile, err := settingsPath(&ctx)
+	if err != nil {
+		return "", err
+	}
+	metadata, err := pi.NewMetadataStore(filepath.Dir(settingsFile))
+	if err != nil {
+		return "", err
+	}
 	opts := compose.Options{
 		ServerInfo:       &ahptypes.Implementation{Name: "pigpen-ahp", Version: strPtr(Version)},
 		WorkingDirectory: cwd, SessionRoot: sessionRoot,
@@ -203,6 +240,7 @@ func (rt *runtime) listen(ctx sdk.Context, access settings.Access, host string, 
 		DeleteFile:           rt.deleteFile(access),
 		WrapStore:            rt.wrapStore,
 		AdoptForeignTurns:    true,
+		Metadata:             metadata,
 		Log: func(format string, args ...any) {
 			msg := "ahp: " + fmt.Sprintf(format, args...)
 			rt.mu.Lock()
@@ -231,7 +269,7 @@ func (rt *runtime) listen(ctx sdk.Context, access settings.Access, host string, 
 		built.Close()
 		return "", err
 	}
-	addr := listenNotice(server.Addr().String(), token)
+	addr := listenNotice(server.Addr().String(), token, settingsFile, ctx.HasUI())
 	rt.mu.Lock()
 	rt.server, rt.built, rt.addr = server, built, addr
 	rt.mu.Unlock()

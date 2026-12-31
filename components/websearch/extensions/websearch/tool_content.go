@@ -21,6 +21,22 @@ func marshalIndentNoEscape(v any) string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
+func isEncodedFindArray(value string) bool {
+	if !strings.HasPrefix(strings.TrimLeft(value, " \t\r\n"), "[") {
+		return false
+	}
+	var parsed []any
+	if err := json.Unmarshal([]byte(value), &parsed); err != nil {
+		return false
+	}
+	for _, item := range parsed {
+		if _, ok := item.(string); !ok {
+			return false
+		}
+	}
+	return true
+}
+
 func normalizeFindQueries(value any) ([]string, error) {
 	var raw []any
 	switch v := value.(type) {
@@ -87,6 +103,17 @@ func (r *Runtime) getSearchContent(raw map[string]any, maxChars int) (ToolOutput
 	}
 	findText, hasFind := number(params, "findText")
 	if hasFind {
+		// Bridges that fill every declared field send [] for an unused findText, often with
+		// the first findMode value; treat it as omitted.
+		if arr, ok := findText.([]any); ok && len(arr) == 0 {
+			hasFind = false
+			findText = nil
+			delete(params, "findText")
+			delete(params, "findMode")
+			findMode = ""
+		}
+	}
+	if hasFind {
 		delete(params, "offset")
 		delete(params, "limit")
 	}
@@ -97,6 +124,10 @@ func (r *Runtime) getSearchContent(raw map[string]any, maxChars int) (ToolOutput
 	responseID, _ := params["responseId"].(string)
 	rid := inputValue(params["responseId"])
 
+	if s, ok := params["findText"].(string); ok && isEncodedFindArray(s) {
+		errText := "findText is a JSON-encoded array; pass an array of strings directly. To search for the literal JSON, pass it as the only element of an array."
+		return textOutput(errText, map[string]any{"error": errText}), nil
+	}
 	if findMode != "" && !hasFind {
 		return textOutput(fmt.Sprintf("findMode %s requires findText; provide findText or omit findMode.", inputValue(string(findMode))),
 			map[string]any{"error": "findMode requires findText"}), nil
@@ -179,7 +210,7 @@ func (r *Runtime) getSearchContent(raw map[string]any, maxChars int) (ToolOutput
 		return r.searchContent(data, params, hasFind, findText, mode, maxChars, page, nextOffset), nil
 
 	case data.Type == "fetch" && data.URLs != nil:
-		return r.fetchedContent(data, params, hasFind, findText, mode, page, nextOffset), nil
+		return r.fetchedContent(data, params, hasFind, findText, mode, page, nextOffset, maxChars), nil
 	}
 	return textOutput(fmt.Sprintf("Invalid stored data for responseId %s: received type %s. Use a responseId returned by %s.", rid, inputValue(data.Type), r.storedContentSources()),
 		map[string]any{"error": "Invalid data"}), nil
@@ -226,6 +257,21 @@ func (r *Runtime) searchContent(data *StoredSearchData, params map[string]any, h
 			return textOutput(fmt.Sprintf("Query index %s is out of range for responseId %s. Received queryIndex=%s; valid indexes are 0-%d. Available queries: %s. Use one of the available indexes.", inputValue(v), rid, inputValue(v), len(data.Queries)-1, list),
 				map[string]any{"error": "Index out of range"})
 		}
+	} else if len(data.Queries) == 1 {
+		q, qIndex = &data.Queries[0], 0
+	} else if len(data.Queries) > 1 {
+		entries := make([]storedEntry, len(data.Queries))
+		for i, item := range data.Queries {
+			entries[i] = storedEntry{label: `"` + item.Query + `"`}
+			if item.Error != nil {
+				e := *item.Error
+				entries[i].err = &e
+			} else {
+				full := formatFullResults(item)
+				entries[i].content = &full
+			}
+		}
+		return r.readAllStoredEntries(params, "queryIndex", "queries", entries, maxChars)
 	} else {
 		var avail []string
 		for i, x := range data.Queries {
@@ -289,7 +335,7 @@ func (r *Runtime) searchContent(data *StoredSearchData, params map[string]any, h
 
 func str(v any) string { s, _ := v.(string); return s }
 
-func (r *Runtime) fetchedContent(data *StoredSearchData, params map[string]any, hasFind bool, findText any, mode FindMode, page pageFunc, nextOffset func(bool, int) any) ToolOutput {
+func (r *Runtime) fetchedContent(data *StoredSearchData, params map[string]any, hasFind bool, findText any, mode FindMode, page pageFunc, nextOffset func(bool, int) any, maxChars int) ToolOutput {
 	rid := inputValue(params["responseId"])
 	var u *ExtractedContent
 	sel := -1
@@ -328,6 +374,25 @@ func (r *Runtime) fetchedContent(data *StoredSearchData, params map[string]any, 
 			return textOutput(fmt.Sprintf("URL index %s is out of range for responseId %s. Received urlIndex=%s; valid indexes are 0-%d. Available URLs:\n  %s\nUse one of the available indexes.", inputValue(v), rid, inputValue(v), len(data.URLs)-1, list),
 				map[string]any{"error": "Index out of range"})
 		}
+	} else if len(data.URLs) == 1 {
+		u, sel = &data.URLs[0], 0
+	} else if len(data.URLs) > 1 {
+		entries := make([]storedEntry, len(data.URLs))
+		for i, item := range data.URLs {
+			label := item.URL
+			if item.Title != "" && item.Title != item.URL {
+				label = item.Title + " — " + item.URL
+			}
+			entries[i] = storedEntry{label: label}
+			if item.Error != nil {
+				e := *item.Error
+				entries[i].err = &e
+			} else {
+				content := item.Content
+				entries[i].content = &content
+			}
+		}
+		return r.readAllStoredEntries(params, "urlIndex", "URLs", entries, maxChars)
 	} else {
 		var avail []string
 		for i, x := range data.URLs {
@@ -380,6 +445,153 @@ func (r *Runtime) fetchedContent(data *StoredSearchData, params map[string]any, 
 	}
 	return textOutput(text, map[string]any{"url": u.URL, "title": u.Title, "contentLength": total, "offset": offset, "limit": limit,
 		"returnedChars": jsLen(slice), "nextOffset": nextOffset(hasMore, end), "truncated": hasMore})
+}
+
+type storedEntry struct {
+	label   string
+	content *string
+	err     *string
+}
+
+func capStoredText(text string, maxChars int) string {
+	if jsLen(text) <= maxChars {
+		return text
+	}
+	const marker = "\n[Output truncated.]"
+	if jsLen(marker) >= maxChars {
+		return jsSlice(text, 0, maxChars)
+	}
+	return jsSlice(text, 0, maxChars-jsLen(marker)) + marker
+}
+
+// readAllStoredEntries handles a responseId with several queries or URLs and no index: it lists
+// the entries, or runs findText over all of them, labelling each match with the index to use.
+func (r *Runtime) readAllStoredEntries(params map[string]any, indexKey, noun string, entries []storedEntry, maxChars int) ToolOutput {
+	responseID := params["responseId"]
+	rid := inputValue(responseID)
+	title := fmt.Sprintf("%d stored %s", len(entries), noun)
+	if params["findText"] == nil {
+		head := fmt.Sprintf("responseId %s holds %s. Pass %s to read one, or findText to search all of them.", rid, title, indexKey)
+		lines := make([]string, len(entries))
+		total := 0
+		for i, entry := range entries {
+			if entry.content == nil {
+				errText := ""
+				if entry.err != nil {
+					errText = *entry.err
+				}
+				lines[i] = fmt.Sprintf("%d: %s (error: %s)", i, entry.label, errText)
+			} else {
+				total += jsLen(*entry.content)
+				lines[i] = fmt.Sprintf("%d: %s (%d chars)", i, entry.label, jsLen(*entry.content))
+			}
+		}
+		notListed := func(shown int) string {
+			return fmt.Sprintf("%d more not listed (%s %d-%d).", len(entries)-shown, indexKey, shown, len(entries)-1)
+		}
+		text := strings.Join(append([]string{head}, lines...), "\n")
+		if jsLen(text) > maxChars {
+			shown := 0
+			length := jsLen(head)
+			for shown < len(lines) && length+1+jsLen(lines[shown])+1+jsLen(notListed(shown+1)) <= maxChars {
+				length += 1 + jsLen(lines[shown])
+				shown++
+			}
+			text = strings.Join(append(append([]string{head}, lines[:shown]...), notListed(shown)), "\n")
+		}
+		return textOutput(capStoredText(text, maxChars), map[string]any{"responseId": responseID, "title": title, "contentLength": total})
+	}
+	mode := FindCaseInsensitive
+	if params["findMode"] != nil {
+		if s, ok := params["findMode"].(string); ok && s != "" {
+			mode = FindMode(s)
+		}
+	}
+	queries, err := normalizeFindQueries(params["findText"])
+	if err != nil {
+		return textOutput(fmt.Sprintf("Unable to find %s in responseId %s: %s. Check findText and use a supported findMode.", inputValue(params["findText"]), rid, err.Error()),
+			map[string]any{"error": err.Error(), "responseId": responseID})
+	}
+	type foundSection struct {
+		index           int
+		text            string
+		returnedMatches int
+	}
+	var sections []foundSection
+	var noMatches []string
+	var failed []string
+	totalMatches, totalReturned := 0, 0
+	for i, entry := range entries {
+		if entry.content == nil {
+			errText := ""
+			if entry.err != nil {
+				errText = *entry.err
+			}
+			failed = append(failed, fmt.Sprintf("%d (%s)", i, errText))
+			continue
+		}
+		found := findContent(*entry.content, queries, mode)
+		totalMatches += found.MatchCount
+		if found.MatchCount > 0 {
+			sections = append(sections, foundSection{index: i, text: fmt.Sprintf("## %s %d: %s\n\n%s", indexKey, i, entry.label, found.Text), returnedMatches: found.ReturnedMatches})
+		} else {
+			noMatches = append(noMatches, fmt.Sprintf("%d", i))
+		}
+	}
+	var notes []string
+	if len(noMatches) > 0 {
+		notes = append(notes, fmt.Sprintf("No matches in %s %s.", indexKey, strings.Join(noMatches, ", ")))
+	}
+	if len(failed) > 0 {
+		notes = append(notes, fmt.Sprintf("Not searched (failed): %s %s.", indexKey, strings.Join(failed, ", ")))
+	}
+	heading := fmt.Sprintf("findText searched %s in responseId %s.", title, rid)
+	omittedNotice := func(omitted []string) string {
+		return fmt.Sprintf("Matches in %s %s omitted to stay under %d chars; repeat with %s to read them.", indexKey, strings.Join(omitted, ", "), maxChars, indexKey)
+	}
+	separator := "\n\n"
+	shown := sections
+	var omitted []string
+	joinText := func(parts []string) string { return strings.Join(parts, separator) }
+	build := func(shown []foundSection, omitted []string) string {
+		parts := []string{heading}
+		for _, s := range shown {
+			parts = append(parts, s.text)
+		}
+		parts = append(parts, notes...)
+		if len(omitted) > 0 {
+			parts = append(parts, omittedNotice(omitted))
+		}
+		return joinText(parts)
+	}
+	if jsLen(build(sections, nil)) > maxChars {
+		allIndices := make([]string, len(sections))
+		for i, s := range sections {
+			allIndices[i] = fmt.Sprintf("%d", s.index)
+		}
+		budget := maxChars - jsLen(joinText(append(append([]string{heading}, notes...), omittedNotice(allIndices))))
+		shown = nil
+		for _, s := range sections {
+			if len(separator)+jsLen(s.text) <= budget {
+				shown = append(shown, s)
+				budget -= len(separator) + jsLen(s.text)
+			} else {
+				omitted = append(omitted, fmt.Sprintf("%d", s.index))
+			}
+		}
+	}
+	text := capStoredText(build(shown, omitted), maxChars)
+	for _, s := range shown {
+		totalReturned += s.returnedMatches
+	}
+	details := map[string]any{
+		"responseId": responseID, "title": title, "findMode": string(mode),
+		"matchCount": totalMatches, "returnedMatches": totalReturned,
+	}
+	if len(failed) == len(entries) && len(entries) > 0 {
+		details["error"] = "Every stored entry failed"
+	}
+	return textOutput(text, details)
 }
 
 func formatFullResults(q QueryResultData) string {

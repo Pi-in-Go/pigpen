@@ -74,51 +74,67 @@ advertised neither sees no auth method, and gets an ordinary error telling it to
 | `PIG_HOME`, `PIG_CODING_AGENT_DIR`, `PIG_CODING_AGENT_SESSION_DIR`, `PIG_USE_PI_DIRS=1` | pig's own directories are used as pig uses them (a leading `~` is expanded) |
 
 The session map (ACP session id to pig session file) is `<PIG_HOME>/pig-acp/session-map.json`. Sessions are pig's own session
-files, so they show up in `pig` too. `pig-acp` reads prompt templates from `<agent dir>/prompts` and `<cwd>/.pig/prompts` and
-settings from `<agent dir>/settings.json` and `<cwd>/.pig/settings.json`. It never reads `auth.json` for itself; like pi-acp, it
-reads a file that pig's `edit` or `write` tool changes, before and after, to send the diff to the editor.
+files, so they show up in `pig` too. `pig-acp` asks pig for its loaded commands, prompt templates and skills (`get_commands`) and
+reads settings from `<agent dir>/settings.json` and `<cwd>/.pig/settings.json`; `PI_CODING_AGENT_DIR` and a `sessionDir` setting
+expand a leading `~`. It never reads `auth.json` for itself; like pi-acp, it reads a file that pig's `edit` or `write` tool
+changes, before and after, to send the diff to the editor.
 
 ## What is implemented
 
 Advertised in `initialize`, and only these: `loadSession`, prompt `image` (embedded context only by the variable above; no
-audio), `sessionCapabilities` `list` and `delete`, MCP `http` and `sse` **false**.
+audio), `sessionCapabilities` `list`, `close` and `delete`, `_meta.steering.supported`, MCP `http` and `sse` **false**.
 
-- `session/new`, `session/load` (history replayed, including tool results), `session/list` (paged by 50, scoped to the last
-  cwd), `session/delete` (idempotent), `session/prompt`, `session/cancel`, `session/set_mode` (thinking level),
-  `session/set_config_option` (model, thinking level), `session/set_model`, `authenticate`.
-- Streaming: `agent_message_chunk`, `agent_thought_chunk`, `tool_call` and `tool_call_update` with locations, structured
-  diffs for edit and write, `execute` calls with terminal output for bash, `usage_update`, `available_commands_update`,
-  `config_option_update`, `current_mode_update`, `session_info_update`.
+- `session/new`, `session/load` (history replayed, including tool results with their arguments, locations, kind and failure
+  status, and displayed extension messages), `session/list` (paged by 50, scoped to the last cwd), `session/close`,
+  `session/delete` (idempotent; stops a running session first), `session/prompt`, `session/cancel`, `session/set_mode`
+  (thinking level), `session/set_config_option` (model, thinking level), `session/set_model`, `authenticate`, and the
+  `_session/steering` extension (injects into a running turn with pig's `steer`, or runs a prompt when idle).
+- Streaming: `agent_message_chunk`, `agent_thought_chunk`, `tool_call` and `tool_call_update` with locations (including
+  `read` offsets), structured diffs for edit and write, `execute` calls with terminal output for bash, `usage_update` (with
+  the session's cost in USD when positive), `available_commands_update`, `config_option_update`, `current_mode_update`,
+  `session_info_update` (the session title is derived from the first prompt and follows pig's name changes). Streaming
+  deltas coalesce adaptively; `PI_ACP_THINK_HOLD_MS` (default 200 ms, 0 off) holds answer text while trailing reasoning may
+  arrive. Tool calls surface from pig's slim `toolcall_*` events, show as `pending` while an approval dialog is open and
+  `in_progress` after approval, and unfinished calls close as `failed` when the run settles or pig exits.
 - Adapter-side slash commands that never reach the model: `/compact`, `/autocompact`, `/session`, `/name`, `/steering`,
-  `/follow-up`, `/changelog`, `/export`. Prompt template files expand as `/name args`. `/changelog` shows a `CHANGELOG.md` that sits
-  beside the pig binary (or one directory up); PiG embeds its changelog and has no command that prints it, so without such a file
-  `/changelog` says it is not supported yet and names the original.
+  `/follow-up`, `/changelog`, `/export`. All other slash commands and prompt templates are passed to pig unexpanded; pig's
+  `get_commands` list (with a 5 s cap) feeds the advertised commands and startup skills/prompts, and leading whitespace before
+  a slash command is stripped as pig's terminal does. `/changelog` shows a `CHANGELOG.md` that sits beside the pig binary (or one
+  directory up); PiG embeds its changelog and has no command that prints it, so without such a file `/changelog` says it is not
+  supported yet and names the original.
 - **Update notice.** `session/new` runs `npm view @pi-in-go/pig version` (800 ms budget, as pi-acp does for Pi) and adds "New version
-  available: v... Run: `pig update`" to the startup block, also under `quietStartup`. It starts no npm under `PIG_OFFLINE` (1, true,
-  yes), `PI_OFFLINE`, `PI_SKIP_VERSION_CHECK` or `--pig-arg --offline`, and shows nothing when npm is not installed.
+  available: v... Run: `pig update`" to the startup block, also under `quietStartup`. It starts no npm under `PI_SKIP_VERSION_CHECK`
+  (any value), `PI_OFFLINE` or `PIG_OFFLINE` (1, true, yes), or `--pig-arg --offline`, and shows nothing when npm is not installed.
 - **Permissions.** An extension `select` or `confirm` dialog becomes `session/request_permission`; the editor's answer is
-  sent back to the extension. A client that fails or cancels means "cancelled". Nothing is ever executed locally in place of an
-  editor's answer. `input` and `editor` dialogs are cancelled with a visible notice; `notify` becomes a chunk with its level.
-- One live pig child per ACP connection: a new session or load closes the previous child. Closing stdin (or SIGINT/SIGTERM)
-  stops every child (SIGTERM, then a kill if it lingers), waits for each to exit, and exits 0. Nothing but protocol messages is written to stdout.
+  sent back to the extension. A client that fails or cancels means "cancelled"; decline labels are advertised as `reject_once`.
+  Nothing is ever executed locally in place of an editor's answer. `input` and `editor` dialogs are cancelled with a visible
+  notice; `notify` becomes a chunk with its level; `extension_error` becomes a visible error chunk.
+- **Concurrent sessions.** Each ACP session has its own pig child; `session/new` and `session/load` keep a running neighbor
+  alive. A session whose pig process exited restarts from its session file on the next request. `session/cancel` clears
+  queued steering messages (`clear_queue`) before aborting, and closing stdin (or SIGINT/SIGTERM) stops every child
+  (SIGTERM, then a kill if it lingers), waits for each to exit, and exits 0. Nothing but protocol messages is written to stdout.
+- **Failures.** Prompt failures carry the provider's message (bounded, with JSON provider bodies normalized), terminal
+  authentication failures become AUTH_REQUIRED (-32000), token limits end with `max_tokens`, and retry exhaustion reports its
+  attempt count. Terminal errors stay provisional through a retry and are cleared when the model recovers.
 
 ## Not supported (by design, as upstream)
 
 - File system and terminal delegation: `pig-acp` never calls `fs/*` or `terminal/*` on the editor; pig reads and writes files itself.
 - MCP servers passed by the editor are accepted and stored, never started (PiG's own MCP support is configured in PiG).
-- Extension slash commands (`/name` of an extension is not advertised, and as a prompt it runs without ending a turn: drive
-  extensions through tools). `session/fork`, `session/resume`, `session/close` are Method not found.
-- Compaction notices: like pi-acp 0.0.34, `pig-acp` reports `auto_compaction_start`/`auto_compaction_end`; Pi 0.84+ and PiG emit
-  `compaction_start`/`compaction_end` instead, so no compaction notice appears (as in the original; owner-approved as it is, the mapping is a tracked optional follow-up, `port/PORT.md` F1).
+- `session/fork`, `session/resume`, and other unknown methods are Method not found.
+- Compaction notices: like pi-acp 0.0.36, `pig-acp` reports `compaction_start`/`compaction_end` (and the legacy
+  `auto_compaction_*` names) for threshold/overflow compaction, leaves manual compaction to its `/compact` reply, and treats
+  a cancelled or failed compaction as a turn error.
 
 ## Evidence
 
 Everything below was first run on PiG 0.3.0 and re-run on 0.4.0 (the 11 end-to-end scenarios, the reference client's 30 checked messages, the Go tests) with a temporary `HOME`, `PIG_HOME` and agent directories.
 
-- **Twins of the upstream tests:** 124 exact twins with their upstream titles plus 1 named skip (the simulated-Windows `.cmd` spawn, which
-  Go cannot fake), checked by `pigeq twins check` against the upstream ledger (`port/upstream-tests.json`). The update notice has its own
-  tests (`updatenotice_test.go`); one more skipped test names the compaction event names; see `port/PORT.md`.
-- **Wire differential:** `port/differential/run.mjs` drives pi-acp 0.0.34 under Pi (pi-mono `1402973a`) and `pig-acp` under PiG with the same
+- **Tests:** the Go tests were synced to the upstream v0.0.36 suite (including framing, tool approval hold, orphaned tool
+  calls, session titles, steering/cancel ordering, failure classification, usage cost, slash-command delegation, delta
+  coalescing and the update-check switches), plus the port's own update-notice, end-to-end and differential suites;
+  see `port/PORT.md`.
+- **Wire differential:** `port/differential/run.mjs` drives pi-acp 0.0.36 under Pi (pi-mono `1402973a`) and `pig-acp` under PiG with the same
   scripted ACP client and the same scripted model, and compares the normalized wire transcripts of 29 scenarios: 0 unrecorded differences;
   the 7 recorded groups (identity, the login arguments, error text placement, `/changelog`, `session/set_model`, `.pig` against `.pi`) are in
   `port/differential/findings.json` and `port/PORT.md`.

@@ -4,7 +4,7 @@ package pi
 // reads when a feature of pi-ahp is not available here.
 const (
 	PackageName  = "@pi-in-go/pigpen-ahp"
-	OriginalSpec = "git:github.com/Qusic/pi-ahp@4065e98309b03c1d2d916300856c3c21a9c10674"
+	OriginalSpec = "git:github.com/Qusic/pi-ahp@fe1bde9d5b1845efc0b354fe38709252e537d8e8"
 )
 
 // Unsupported is the one wording of a refusal of something pi-ahp does and this port does not

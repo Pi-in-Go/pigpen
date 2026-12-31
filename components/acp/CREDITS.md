@@ -4,7 +4,7 @@
 **Sergii Kozak** (MIT, Copyright (c) 2025 Sergii Kozak): the Agent Client Protocol adapter for the Pi
 coding agent, which the port adapts to PiG.
 
-- Original: `src/` and `test/` of pi-acp 0.0.34, commit `b0581c9c1d675e634234674484247008b03d69b4`.
+- Original: `src/` and `test/` of pi-acp 0.0.36, commit `0f7cafcf761949d6b9a5d2d8e9a4d90a279066f1`.
 - The unmodified original, with its README, `package.json` and license, is kept at
   [`port/oracle/pi-acp`](port/oracle/pi-acp) as the oracle the Go tests were ported from. Its license is at
   [`port/oracle/pi-acp/LICENSE`](port/oracle/pi-acp/LICENSE).

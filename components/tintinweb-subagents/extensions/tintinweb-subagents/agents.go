@@ -17,11 +17,13 @@ type agentConfig struct {
 	Name, DisplayName, Color, Description string
 	BuiltinToolNames                      []string // nil: all built-in tools
 	ExtSelectors                          []string
+	McpToolPatterns                       []string // bare mcp__ entries from tools: (exact names or * patterns)
 	DisallowedTools                       []string
 	Extensions                            any // true, false or []string
 	ExcludeExtensions                     []string
 	Skills                                any // true, false or []string
 	Model, Thinking                       string
+	CacheRetention                        string // "none", "short" or "long"; overrides the cacheRetention setting
 	MaxTurns                              *int
 	SystemPrompt                          string
 	PromptMode                            string // "replace" or "append"
@@ -229,17 +231,19 @@ func loadFromDir(dir, source string, agents *agentRegistry, warnings *[]string, 
 		if name == "" {
 			name = filenameType
 		}
-		builtin, ext := parseToolsField(fm["tools"])
+		builtin, ext, mcp := parseToolsField(fm["tools"])
 		desc, hasDesc := fm["description"].(string)
 		if !hasDesc {
 			desc = name
 		}
 		cfg := &agentConfig{
 			Name: name, DisplayName: str(fm["display_name"]), Color: str(fm["color"]), Description: desc,
-			BuiltinToolNames: builtin, ExtSelectors: ext, DisallowedTools: csvOptional(fm["disallowed_tools"]),
-			Extensions: inheritField(first(fm, "extensions", "inherit_extensions")), ExcludeExtensions: csvOptional(fm["exclude_extensions"]),
+			BuiltinToolNames: builtin, ExtSelectors: ext, McpToolPatterns: mcp,
+			DisallowedTools: deniedToolNames(csvOptional(first(fm, "disallowed_tools", "disallowedTools"))),
+			Extensions:      inheritField(first(fm, "extensions", "inherit_extensions")), ExcludeExtensions: csvOptional(fm["exclude_extensions"]),
 			Skills: inheritField(first(fm, "skills", "inherit_skills")), Model: str(fm["model"]), Thinking: str(fm["thinking"]),
-			MaxTurns: nonNegativeInt(fm["max_turns"]), PersistSession: boolPtr(fm, "persist_session", true), OutputTranscript: notFalsePtr(fm, "output_transcript"),
+			CacheRetention: parseCacheRetention(fm["cache_retention"]),
+			MaxTurns:       nonNegativeInt(fm["max_turns"]), PersistSession: boolPtr(fm, "persist_session", true), OutputTranscript: notFalsePtr(fm, "output_transcript"),
 			SessionDir: str(fm["session_dir"]), AllowedSubagents: parseAllowedSubagents(fm["allowed_subagents"]), Memory: parseMemory(fm["memory"]), Isolation: parseIsolation(fm["isolation"]), SystemPrompt: strings.TrimSpace(body), PromptMode: "replace",
 			InheritContext: boolPtr(fm, "inherit_context", true), RunInBackground: boolPtr(fm, "run_in_background", true), Isolated: boolPtr(fm, "isolated", true),
 			Enabled: fm["enabled"] != false, Source: source, SourcePath: path,
@@ -325,6 +329,16 @@ func parseIsolation(v any) string {
 	return ""
 }
 
+// parseCacheRetention reads the cache_retention frontmatter: "none", "short" or "long". "inherit" and anything
+// else are dropped, so the cacheRetention setting applies. upstream: custom-agents.ts.
+func parseCacheRetention(v any) string {
+	switch v {
+	case "none", "short", "long":
+		return v.(string)
+	}
+	return ""
+}
+
 // parseCsvField is a comma list; "none" and empty read as none. upstream: custom-agents.ts parseCsvField.
 func parseCsvField(v any) []string {
 	if v == nil {
@@ -372,18 +386,64 @@ func csvList(v any, defaults []string) []string {
 
 func isWildcard(e string) bool { return e == "*" || strings.ToLower(e) == "all" }
 
-// parseToolsField splits `tools:` into built-in names and `ext:` selectors. upstream: custom-agents.ts parseToolsField.
-func parseToolsField(v any) (builtin, ext []string) {
+// claudeCodeToolAliases maps Claude Code tool names whose pi built-in is named differently. Keys are lowercase.
+var claudeCodeToolAliases = map[string]string{"glob": "find", "multiedit": "edit"}
+
+// normalizeToolName is a tool name as pi spells it: built-ins match case-insensitively, and a Claude Code name
+// with a differently named pi built-in maps to it. Anything else is returned unchanged. upstream: custom-agents.ts.
+func normalizeToolName(name string) string {
+	lower := strings.ToLower(name)
+	if slices.Contains(builtinToolNames, lower) {
+		return lower
+	}
+	if alias, ok := claudeCodeToolAliases[lower]; ok {
+		return alias
+	}
+	return name
+}
+
+// deniedToolNames is a deny list as the runner applies it: each entry denies the tool with exactly that name and
+// the pi built-in it maps to, so an extension tool named `glob` stays denied rather than becoming `find`.
+// upstream: custom-agents.ts deniedToolNames.
+func deniedToolNames(names []string) []string {
+	if names == nil {
+		return nil
+	}
+	var out []string
+	for _, n := range names {
+		out = append(out, n)
+		if mapped := normalizeToolName(n); mapped != n {
+			out = append(out, mapped)
+		}
+	}
+	return out
+}
+
+// parseToolsField splits `tools:` into built-in names, `ext:` selectors and bare `mcp__` entries. The first two
+// are `[]string`; mcp patterns are bare `mcp__<server>__<tool>` (exact or `*` patterns) or server-level
+// `mcp__<server>` (the whole server). upstream: custom-agents.ts parseToolsField.
+func parseToolsField(v any) (builtin, ext, mcp []string) {
 	entries := csvList(v, builtinToolNames)
 	hasWildcard := slices.ContainsFunc(entries, isWildcard)
-	var plain, extEntries []string
+	var plain, extEntries, mcpEntries []string
+	seen := map[string]bool{}
 	for _, e := range entries {
 		switch {
 		case isWildcard(e):
 		case strings.HasPrefix(e, "ext:"):
 			extEntries = append(extEntries, e)
+		case strings.HasPrefix(e, "mcp__"):
+			server := strings.TrimPrefix(e, "mcp__")
+			if server != "" && !strings.Contains(server, "__") {
+				e += "__*"
+			}
+			mcpEntries = append(mcpEntries, e)
 		default:
-			plain = append(plain, e)
+			n := normalizeToolName(e)
+			if !seen[n] {
+				seen[n] = true
+				plain = append(plain, n)
+			}
 		}
 	}
 	if hasWildcard {
@@ -402,7 +462,10 @@ func parseToolsField(v any) (builtin, ext []string) {
 	if len(extEntries) > 0 {
 		ext = extEntries
 	}
-	return builtin, ext
+	if len(mcpEntries) > 0 {
+		mcp = mcpEntries
+	}
+	return builtin, ext, mcp
 }
 
 // inheritField is true (inherit all), false (none) or an explicit list. upstream: custom-agents.ts inheritField.

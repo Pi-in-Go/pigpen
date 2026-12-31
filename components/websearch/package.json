@@ -1,7 +1,7 @@
 {
   "name": "@pi-in-go/pigpen-websearch",
   "version": "0.1.2",
-  "description": "Go port of pi-web-access (first slice): web_search, fetch_content, get_search_content and source_check with SSRF-guarded fetching and retained sources",
+  "description": "Go port of pi-web-access (synced to 0.49.0): web_search, fetch_content, get_search_content and source_check with SSRF-guarded fetching, retained sources and custom providers",
   "keywords": [
     "pig-package",
     "web-search",

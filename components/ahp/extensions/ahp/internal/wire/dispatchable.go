@@ -35,6 +35,7 @@ var clientDispatchable = map[string]bool{
 	"chat/inputCompleted":                  true,
 	"chat/inputRequested":                  false,
 	"chat/isArchivedChanged":               true,
+	"chat/isReadChanged":                   true,
 	"chat/pendingMessageRemoved":           true,
 	"chat/pendingMessageSet":               true,
 	"chat/queuedMessagesReordered":         true,

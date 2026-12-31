@@ -32,6 +32,7 @@ func sessionDirFromSettings(agentDir string) string {
 	if !ok || jsTrim(s) == "" {
 		return ""
 	}
+	s = expandTilde(s)
 	if filepath.IsAbs(s) {
 		return s
 	}
@@ -132,47 +133,47 @@ func parseSessionHeader(first string) (id, cwd string, ok bool) {
 
 func sessionInfoName(line string) (string, bool) {
 	line = jsTrim(line)
-	if line == "" {
+	if line == "" || !strings.Contains(line, `"session_info"`) {
 		return "", false
 	}
 	var obj map[string]any
 	if json.Unmarshal([]byte(line), &obj) != nil || obj["type"] != "session_info" {
 		return "", false
 	}
-	if name, ok := obj["name"].(string); ok && jsTrim(name) != "" {
+	if name, ok := obj["name"].(string); ok {
 		return jsTrim(name), true
 	}
 	return "", false
 }
 
-func pickTitleFromTail(tail string) string {
+func pickTitleFromTail(tail string) (string, bool) {
 	lines := splitLines(tail)
 	for i := len(lines) - 1; i >= 0; i-- {
 		if name, ok := sessionInfoName(lines[i]); ok {
-			return name
+			return name, true
 		}
 	}
-	return ""
+	return "", false
 }
 
-func scanSessionInfoName(path string) string {
+func scanSessionInfoName(path string) (string, bool) {
 	f, err := os.Open(path)
 	if err != nil {
-		return ""
+		return "", false
 	}
 	defer f.Close()
 	r := bufio.NewReaderSize(f, 256*1024)
-	last := ""
+	last, found := "", false
 	for {
 		line, err := r.ReadString('\n')
 		if name, ok := sessionInfoName(line); ok {
-			last = name
+			last, found = name, true
 		}
 		if err != nil {
 			break
 		}
 	}
-	return last
+	return last, found
 }
 
 func parseTimestamp(ts string) (string, bool) {
@@ -213,39 +214,91 @@ func pickUpdatedAtFromTail(tail string) string {
 	return scan(false)
 }
 
-func pickFallbackTitleFromHead(path string) string {
-	raw, err := os.ReadFile(path)
-	if err != nil {
+func titleFromUserMessage(line string) string {
+	var obj map[string]any
+	if json.Unmarshal([]byte(jsTrim(line)), &obj) != nil || obj["type"] != "message" {
 		return ""
 	}
-	lines := splitLines(string(raw))
-	for _, l := range lines {
-		line := jsTrim(l)
-		if line == "" {
-			continue
+	msg := asObject(obj["message"])
+	if msg == nil || msg["role"] != "user" {
+		return ""
+	}
+	switch c := msg["content"].(type) {
+	case string:
+		if t := PromptToSessionTitle([]ContentBlock{{"type": "text", "text": c}}); t != nil {
+			return *t
 		}
-		var obj map[string]any
-		if json.Unmarshal([]byte(line), &obj) == nil && obj["type"] == "message" {
-			msg := asObject(obj["message"])
-			if msg["role"] == "user" {
-				switch c := msg["content"].(type) {
-				case string:
-					return truncateRunes(c, 80)
-				case []any:
-					for _, b := range c {
-						m := asObject(b)
-						if s, ok := m["text"].(string); ok && m["type"] == "text" && s != "" {
-							return truncateRunes(s, 80)
-						}
-					}
+	case []any:
+		var blocks []ContentBlock
+		for _, b := range c {
+			m := asObject(b)
+			if m != nil && m["type"] == "text" {
+				if text, ok := m["text"].(string); ok {
+					blocks = append(blocks, ContentBlock{"type": "text", "text": text})
 				}
 			}
 		}
-		if len(lines) > 2000 {
-			break
+		if t := PromptToSessionTitle(blocks); t != nil {
+			return *t
 		}
 	}
 	return ""
+}
+
+func pickFallbackTitleFromHead(path string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	r := bufio.NewReaderSize(f, 256*1024)
+	count := 0
+	for {
+		line, err := r.ReadString('\n')
+		if jsTrim(line) != "" {
+			count++
+			if count > 2000 {
+				return ""
+			}
+			if title := titleFromUserMessage(line); title != "" {
+				return title
+			}
+		}
+		if err != nil {
+			return ""
+		}
+	}
+}
+
+// readTitleFromFile returns the session title (a session_info name, else the first user
+// message) and whether the file could be read.
+func readTitleFromFile(path, tail string) (string, bool) {
+	if name, ok := pickTitleFromTail(tail); ok {
+		if name != "" {
+			return name, true
+		}
+		return pickFallbackTitleFromHead(path), true
+	}
+	if name, ok := scanSessionInfoName(path); ok {
+		if name != "" {
+			return name, true
+		}
+		return pickFallbackTitleFromHead(path), true
+	}
+	return pickFallbackTitleFromHead(path), true
+}
+
+// ReadPiSessionTitle returns the title stored in a session file, or nil when there is none.
+func ReadPiSessionTitle(path string) *string {
+	tail, err := readTail(path)
+	if err != nil {
+		return nil
+	}
+	title, ok := readTitleFromFile(path, tail)
+	if !ok || title == "" {
+		return nil
+	}
+	return &title
 }
 
 func truncateRunes(s string, n int) string {
@@ -272,19 +325,15 @@ func ListPiSessions() []PiSessionListItem {
 		}
 		var title, updated string
 		if tail, err := readTail(file); err == nil {
-			title = pickTitleFromTail(tail)
 			updated = pickUpdatedAtFromTail(tail)
-		}
-		if title == "" {
-			title = scanSessionInfoName(file)
+			title, _ = readTitleFromFile(file, tail)
+		} else {
+			title = pickFallbackTitleFromHead(file)
 		}
 		if updated == "" {
 			if st, err := os.Stat(file); err == nil {
 				updated = st.ModTime().UTC().Format("2006-01-02T15:04:05.000Z")
 			}
-		}
-		if title == "" {
-			title = pickFallbackTitleFromHead(file)
 		}
 		item := PiSessionListItem{SessionID: id, Cwd: cwd, SessionFile: file}
 		if title != "" {

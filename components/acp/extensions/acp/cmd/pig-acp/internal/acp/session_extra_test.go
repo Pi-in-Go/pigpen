@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -223,7 +224,7 @@ func TestSessionTurns(t *testing.T) {
 	t.Run("a turn publishes queue depth around its start and end", func(t *testing.T) {
 		conn, proc := newFakeConn(), newFakeProc()
 		s := newTestSession(cwdNow(t), proc, conn)
-		p := s.Prompt("hello", nil)
+		p := s.Prompt("hello", nil, nil)
 		settledTurn(proc)
 		wait(t, p)
 		var metas []any
@@ -238,8 +239,8 @@ func TestSessionTurns(t *testing.T) {
 	t.Run("a queued prompt is announced, then started with a remaining count", func(t *testing.T) {
 		conn, proc := newFakeConn(), newFakeProc()
 		s := newTestSession(cwdNow(t), proc, conn)
-		first := s.Prompt("one", nil)
-		second := s.Prompt("two", nil)
+		first := s.Prompt("one", nil, nil)
+		second := s.Prompt("two", nil, nil)
 		settledTurn(proc)
 		wait(t, first)
 		eventually(t, "the second prompt", func() bool { return len(proc.promptList()) == 2 })
@@ -255,8 +256,8 @@ func TestSessionTurns(t *testing.T) {
 	t.Run("cancel with queued prompts says the queue was cleared", func(t *testing.T) {
 		conn, proc := newFakeConn(), newFakeProc()
 		s := newTestSession(cwdNow(t), proc, conn)
-		first := s.Prompt("one", nil)
-		s.Prompt("two", nil)
+		first := s.Prompt("one", nil, nil)
+		s.Prompt("two", nil, nil)
 		if err := s.Cancel(); err != nil {
 			t.Fatal(err)
 		}
@@ -288,8 +289,8 @@ func TestSessionTurns(t *testing.T) {
 		conn, proc := newFakeConn(), newFakeProc()
 		proc.promptErr = errors.New("pi prompt failed: boom")
 		s := newTestSession(cwdNow(t), proc, conn)
-		r := wait(t, s.Prompt("hi", nil))
-		if r.Reason != StopError || r.Err != nil {
+		r := wait(t, s.Prompt("hi", nil, nil))
+		if r.Err == nil || !strings.Contains(r.Err.Error(), "boom") {
 			t.Fatalf("r = %+v", r)
 		}
 		s.flushEmits()
@@ -304,8 +305,9 @@ func TestSessionTurns(t *testing.T) {
 		conn, proc := newFakeConn(), newFakeProc()
 		proc.promptErr = errors.New("pi prompt failed: No API key found for provider")
 		s := newTestSession(cwdNow(t), proc, conn)
-		r := wait(t, s.Prompt("hi", nil))
-		if !errors.Is(r.Err, errAuthFailure) {
+		r := wait(t, s.Prompt("hi", nil, nil))
+		re, ok := r.Err.(*RequestError)
+		if !ok || re.Code != -32000 || !strings.Contains(re.Message, "No API key found") {
 			t.Fatalf("r = %+v", r)
 		}
 	})
@@ -316,7 +318,7 @@ func TestSessionTurns(t *testing.T) {
 		proc.promptErr = errors.New("aborted")
 		proc.promptHook = func() { <-release }
 		s := newTestSession(cwdNow(t), proc, conn)
-		p := s.Prompt("hi", nil)
+		p := s.Prompt("hi", nil, nil)
 		if err := s.Cancel(); err != nil {
 			t.Fatal(err)
 		}
@@ -329,11 +331,11 @@ func TestSessionTurns(t *testing.T) {
 	t.Run("the next turn starts with the cancel flag cleared", func(t *testing.T) {
 		conn, proc := newFakeConn(), newFakeProc()
 		s := newTestSession(cwdNow(t), proc, conn)
-		p := s.Prompt("one", nil)
+		p := s.Prompt("one", nil, nil)
 		s.Cancel()
 		settledTurn(proc)
 		wait(t, p)
-		p2 := s.Prompt("two", nil)
+		p2 := s.Prompt("two", nil, nil)
 		if s.WasCancelRequested() {
 			t.Error("cancel flag leaked into the next turn")
 		}
@@ -347,7 +349,8 @@ func TestSessionTurns(t *testing.T) {
 		conn, proc := newFakeConn(), newFakeProc()
 		s := newTestSession(cwdNow(t), proc, conn)
 		s.SetStartupInfo("hello startup")
-		p := s.Prompt("go", nil)
+		s.SendStartupInfoIfPending()
+		p := s.Prompt("go", nil, nil)
 		settledTurn(proc)
 		wait(t, p)
 		n := 0

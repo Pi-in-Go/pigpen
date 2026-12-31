@@ -81,7 +81,12 @@ func compareSemver(a, b string) int {
 // `--offline` among the pig arguments, PIG_OFFLINE (1, true or yes), PI_OFFLINE, or
 // PI_SKIP_VERSION_CHECK, read as pig reads them.
 func updateLookupOff(piArgs []string) bool {
-	if os.Getenv("PI_SKIP_VERSION_CHECK") != "" || strings.TrimSpace(os.Getenv("PI_OFFLINE")) != "" {
+	// pi's own rules: any PI_SKIP_VERSION_CHECK, or PI_OFFLINE / PIG_OFFLINE set to 1/true/yes.
+	if os.Getenv("PI_SKIP_VERSION_CHECK") != "" {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("PI_OFFLINE"))) {
+	case "1", "true", "yes":
 		return true
 	}
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("PIG_OFFLINE"))) {
@@ -94,6 +99,19 @@ func updateLookupOff(piArgs []string) bool {
 		}
 	}
 	return false
+}
+
+// UpdateCheckEnabled reports whether session/new looks up the latest PiG on npm. It follows
+// pi's own switches: PI_SKIP_VERSION_CHECK (any value) or PI_OFFLINE set to 1/true/yes.
+func UpdateCheckEnabled() bool {
+	if os.Getenv("PI_SKIP_VERSION_CHECK") != "" {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("PI_OFFLINE"))) {
+	case "1", "true", "yes":
+		return false
+	}
+	return true
 }
 
 // latestPigVersion is what `npm view @pi-in-go/pig version` prints, or "" when npm is missing,
@@ -118,7 +136,11 @@ func BuildUpdateNotice(piCommand string, piArgs []string) string {
 	if updateLookupOff(piArgs) {
 		return ""
 	}
-	installed := pigVersionHeader(piCommand)
+	return buildUpdateNoticeFor(pigVersionHeader(piCommand))
+}
+
+// buildUpdateNoticeFor is the npm lookup for an already-known installed version.
+func buildUpdateNoticeFor(installed string) string {
 	if installed == "" || !isSemver(installed) {
 		return ""
 	}

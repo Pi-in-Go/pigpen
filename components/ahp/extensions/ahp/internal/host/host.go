@@ -52,6 +52,9 @@ type Capabilities struct {
 	SessionConfig   SessionConfigHandler
 	TurnPaging      TurnPagingHandler
 	Hydrator        ChannelHydrator
+	// SessionMetadata handles read/archive actions for a cold session channel without
+	// materializing it. Returning handled=false lets ordinary routing decide.
+	SessionMetadata func(channel string, raw []byte, actionType string, action ahptypes.StateAction) (handled bool, reject string)
 }
 
 // SessionCatalogue supplies the session list behind listSessions.
@@ -118,6 +121,10 @@ type CommittedActionListener func(channel string, action ahptypes.StateAction)
 // ClientActionValidator returns a reason to refuse a client action, or "" to accept it.
 type ClientActionValidator func(channel string, action ClientAction, clientID string) string
 
+// ClientActionEffect runs synchronously after every validator and decode succeeds, before the
+// action is reduced or broadcast. Returning an error rejects it.
+type ClientActionEffect func(channel string, action ahptypes.StateAction) error
+
 // SubscriberCountListener is told when the number of clients subscribed to a channel changes.
 type SubscriberCountListener func(channel string, count int)
 
@@ -147,6 +154,7 @@ type Host struct {
 	actionListeners []*listener[ClientActionListener]
 	commitListeners []*listener[CommittedActionListener]
 	validators      []*listener[ClientActionValidator]
+	effects         []*listener[ClientActionEffect]
 	countListeners  []*listener[SubscriberCountListener]
 
 	evMu     sync.Mutex
@@ -205,6 +213,9 @@ func (h *Host) Serve(c Capabilities) {
 	}
 	if c.Hydrator != nil {
 		h.caps.Hydrator = c.Hydrator
+	}
+	if c.SessionMetadata != nil {
+		h.caps.SessionMetadata = c.SessionMetadata
 	}
 }
 
@@ -306,6 +317,12 @@ func (h *Host) OnActionCommitted(l CommittedActionListener) func() {
 // leave the host unable to carry it out.
 func (h *Host) AddClientActionValidator(v ClientActionValidator) func() {
 	return add(h, &h.validators, v)
+}
+
+// AddClientActionEffect registers a synchronous pre-commit effect that runs after every
+// validator passes. Returning an error rejects the action with that message.
+func (h *Host) AddClientActionEffect(e ClientActionEffect) func() {
+	return add(h, &h.effects, e)
 }
 
 // OnSubscriberCountChanged observes changes to a channel's subscriber count.
@@ -605,6 +622,11 @@ func (c *Conn) handleRequest(id json.RawMessage, method string, msg map[string]a
 		}
 		if _, err := wire.NegotiateProtocolVersion(initParams.ProtocolVersions); err != nil {
 			c.respond(id, nil, err)
+			var pe *wire.Error
+			if errors.As(err, &pe) && pe.Code == wire.CodeUnsupportedProtocolVersion {
+				// AHP requires closing the connection after an unsupported-version response.
+				_ = c.transport.Close()
+			}
 			return
 		}
 		c.runMaybeBlocking(id, c.needsHydration(initParams.InitialSubscriptions), func() (any, error) { return c.initialize(initParams) })
@@ -980,11 +1002,6 @@ func (c *Conn) dispatchClientAction(p map[string]any) {
 		h.log("ignoring malformed dispatchAction")
 		return
 	}
-	// Spec: an action naming a channel that does not exist is silently ignored — no echo, no rejection.
-	if !h.store.Has(channel) {
-		h.log("ignoring action for unknown channel: %s", channel)
-		return
-	}
 	rawJSON, _ := json.Marshal(rawAction)
 	var action ahptypes.StateAction
 	decodeErr := json.Unmarshal(rawJSON, &action)
@@ -996,6 +1013,24 @@ func (c *Conn) dispatchClientAction(p map[string]any) {
 	clientID := c.clientID
 	c.h.mu.Unlock()
 	origin := &ahptypes.ActionOrigin{ClientId: clientID, ClientSeq: clientSeq}
+
+	// Spec: an action naming a channel that does not exist is silently ignored — no echo, no
+	// rejection — unless a durable-only session metadata action claims it.
+	if !h.store.Has(channel) {
+		if caps := h.capabilities(); caps.SessionMetadata != nil {
+			handled, reject := caps.SessionMetadata(channel, rawJSON, actionType, action)
+			if handled {
+				if reject != "" {
+					h.reject(channel, action, origin, reject)
+					return
+				}
+				h.commitCold(channel, action, origin)
+				return
+			}
+		}
+		h.log("ignoring action for unknown channel: %s", channel)
+		return
+	}
 
 	if !wire.IsClientDispatchable(actionType) {
 		h.reject(channel, action, origin, "Action is not client-dispatchable: "+actionType)
@@ -1014,6 +1049,12 @@ func (c *Conn) dispatchClientAction(p map[string]any) {
 	if decodeErr != nil {
 		h.reject(channel, action, origin, "Malformed action: "+decodeErr.Error())
 		return
+	}
+	for _, effect := range snapshotListeners(h, h.effects) {
+		if err := effect(channel, action); err != nil {
+			h.reject(channel, action, origin, err.Error())
+			return
+		}
 	}
 	h.commit(channel, action, origin)
 	for _, fn := range snapshotListeners(h, h.actionListeners) {
@@ -1046,6 +1087,22 @@ func (h *Host) commit(channel string, action ahptypes.StateAction, origin *ahpty
 		h.emit(func() { fn(channel, action) })
 	}
 	h.mu.Unlock()
+}
+
+// commitCold records an accepted action for a durable-only channel that has no in-memory state
+// (a cold session's read/archive flag): it is sequenced, replayed and broadcast, but not reduced.
+func (h *Host) commitCold(channel string, action ahptypes.StateAction, origin *ahptypes.ActionOrigin) {
+	h.mu.Lock()
+	h.seq++
+	env := ahptypes.ActionEnvelope{Channel: channel, Action: action, ServerSeq: h.seq, Origin: origin}
+	h.retainLocked(env)
+	h.broadcastLocked(channel, "action", env)
+	for _, fn := range snapshotListeners(h, h.commitListeners) {
+		fn := fn
+		h.emit(func() { fn(channel, action) })
+	}
+	h.mu.Unlock()
+	h.drain()
 }
 
 // reject echoes a rejected action so the write-ahead client can roll it back.

@@ -235,7 +235,7 @@ func TestStartupInfo(t *testing.T) {
 		p.getStateFn = func() (map[string]any, error) {
 			return map[string]any{"thinkingLevel": "medium", "model": map[string]any{"provider": "test", "id": "model"}}, nil
 		}
-		p.getCommandsFn = func() (map[string]any, error) { return map[string]any{"commands": []any{}}, nil }
+		p.getCommandsFn = func(int) (map[string]any, error) { return map[string]any{"commands": []any{}}, nil }
 		return p
 	}
 
@@ -257,8 +257,8 @@ func TestStartupInfo(t *testing.T) {
 		if len(sess.startupInfo) != 0 {
 			t.Error("setStartupInfo was called")
 		}
-		if sch.count() != 1 {
-			t.Errorf("%d scheduled tasks, want the available_commands_update only", sch.count())
+		if sch.count() != 2 {
+			t.Errorf("%d scheduled tasks, want the announce and the available_commands_update", sch.count())
 		}
 	})
 

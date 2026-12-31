@@ -25,13 +25,17 @@ type app struct {
 	cwd             string
 	defaultMaxTurns *int
 	graceTurns      int
+	sessionLayout   string
+	cacheRetention  string
+	shuttingDown    bool
+	rpcUnsubs       []func()
 	latest          *sdk.Context
 	timers          map[string]*time.Timer
 }
 
 func newApp(e *sdk.Extension, start childStarter) *app {
 	registerAgents(newRegistry())
-	a := &app{e: e, timers: map[string]*time.Timer{}}
+	a := &app{e: e, timers: map[string]*time.Timer{}, sessionLayout: "per-parent", cacheRetention: "inherit"}
 	a.mgr = newManager(start, a.onSettle)
 	return a
 }
@@ -44,9 +48,18 @@ func (a *app) reload(cwd string) {
 		a.mgr.maxConcurrent = st.MaxConcurrent
 		a.mgr.mu.Unlock()
 	}
+	layout, cache := st.SessionLayout, st.CacheRetention
+	if layout == "" {
+		layout = "per-parent"
+	}
+	if cache == "" {
+		cache = "inherit"
+	}
 	a.mu.Lock()
 	a.defaultMaxTurns = st.DefaultMaxTurns
 	a.graceTurns = st.GraceTurns
+	a.sessionLayout = layout
+	a.cacheRetention = cache
 	a.mu.Unlock()
 	setFallbackSubagent(st.FallbackSubagent)
 	setDefaultsDisabled(st.DisableDefaultAgents != nil && *st.DisableDefaultAgents)
@@ -97,7 +110,7 @@ func Extension() *sdk.Extension {
 }
 
 func (a *app) register(e *sdk.Extension) {
-	a.registerRPC(e.Events())
+	a.rpcUnsubs = a.registerRPC(e.Events())
 	e.OnEvent(sdk.EventSessionStart, func(ctx sdk.Context, _ map[string]any) (any, error) {
 		a.touch(ctx)
 		a.reload(ctx.Cwd())
@@ -108,7 +121,24 @@ func (a *app) register(e *sdk.Extension) {
 	e.OnEvent(sdk.EventBeforeAgentStart, func(ctx sdk.Context, _ map[string]any) (any, error) { a.touch(ctx); return nil, nil })
 	e.OnEvent(sdk.EventToolExecutionStart, func(ctx sdk.Context, _ map[string]any) (any, error) { a.touch(ctx); return nil, nil })
 	e.OnSessionShutdown(func(ctx sdk.Context, _ map[string]any) (any, error) {
-		a.mgr.abortAll()
+		a.mu.Lock()
+		a.shuttingDown = true
+		unsubs := a.rpcUnsubs
+		a.rpcUnsubs = nil
+		for key, t := range a.timers {
+			t.Stop()
+			delete(a.timers, key)
+		}
+		a.mu.Unlock()
+		for _, unsub := range unsubs {
+			if unsub != nil {
+				unsub()
+			}
+		}
+		// Stop every agent, marking the stops as session_end (not a user's). upstream: index.ts session_shutdown.
+		a.mgr.abortAll("session_end")
+		// Every agent is stopped and no more usage can arrive; emit disposed after the abort, as upstream does.
+		_ = ctx.Events().Emit("subagents:disposed", map[string]any{})
 		return nil, nil
 	})
 	a.registerTools(e)
@@ -121,25 +151,32 @@ func (a *app) onSettle(r *agentRecord) {
 	if !ok {
 		return
 	}
-	data := map[string]any{"id": r.ID, "type": r.Type, "description": r.Description, "status": r.Status,
-		"toolUses": r.ToolUses, "durationMs": r.CompletedAt.Sub(r.StartedAt).Milliseconds()}
-	if r.Result != "" {
-		data["result"] = r.Result
+	// Persist the final record so get_subagent_result and resume can answer after eviction or a reload.
+	if entry := a.mgr.recordEntry(r); entry != nil {
+		_ = ctx.AppendEntry(agentRecordEntryType, entry)
 	}
+	if usage := a.mgr.usageEvent(r); usage != nil {
+		_ = ctx.Events().Emit("subagents:usage", usage)
+	}
+	data := a.mgr.info(r)
 	channel := "subagents:completed"
 	if isErrorStatus(r.Status) {
 		channel = "subagents:failed"
-		if r.Error != "" {
-			data["error"] = r.Error
-		}
 	}
 	_ = ctx.Events().Emit(channel, data)
 	if !r.Background {
 		return
 	}
+	a.mgr.mu.Lock()
+	consumed := r.Consumed
+	a.mgr.mu.Unlock()
+	if consumed {
+		return
+	}
 	a.scheduleNudge(r.ID, func() {
 		a.mgr.mu.Lock()
 		consumed := r.Consumed
+		r.NotificationPending = false
 		a.mgr.mu.Unlock()
 		if consumed {
 			return
@@ -149,18 +186,40 @@ func (a *app) onSettle(r *agentRecord) {
 	})
 }
 
+// scheduleNudge holds the completion notification for nudgeHold. The timer is disposed on session_shutdown.
 func (a *app) scheduleNudge(key string, send func()) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.shuttingDown {
+		return
+	}
 	if t := a.timers[key]; t != nil {
 		t.Stop()
 	}
-	a.timers[key] = time.AfterFunc(nudgeHold, func() {
+	var timer *time.Timer
+	timer = time.AfterFunc(nudgeHold, func() {
 		a.mu.Lock()
-		delete(a.timers, key)
+		if a.timers[key] == timer {
+			delete(a.timers, key)
+		}
+		shutting := a.shuttingDown
 		a.mu.Unlock()
+		if shutting {
+			return
+		}
 		send()
 	})
+	a.timers[key] = timer
+}
+
+// stopNotificationTimer cancels a held completion notification, leaving the agent's result consumed state to its caller.
+func (a *app) stopNotificationTimer(id string) {
+	a.mu.Lock()
+	if t := a.timers[id]; t != nil {
+		t.Stop()
+		delete(a.timers, id)
+	}
+	a.mu.Unlock()
 }
 
 // escapeXML escapes &, < and >, as the original does. upstream: src/xml.ts.
@@ -193,9 +252,16 @@ func statusLabel(r *agentRecord) string {
 }
 
 // statusNote is the parenthetical note of a non-normal outcome. upstream: src/status-note.ts getStatusNote.
-func statusNote(status string) string {
+func statusNote(status string, stopReason ...string) string {
+	reason := ""
+	if len(stopReason) > 0 {
+		reason = stopReason[0]
+	}
 	switch status {
 	case statusStopped:
+		if reason == stopReasonSessionEnd {
+			return " (stopped when the previous session ended, before completion — output is partial; the task was NOT finished)"
+		}
 		return " (STOPPED BY THE USER before completion — output is partial; the task was NOT finished)"
 	case statusAborted:
 		return " (aborted — hit the turn limit before completion; output may be incomplete)"
@@ -244,11 +310,61 @@ func formatTaskNotification(r *agentRecord, resultMaxLen int) string {
 	}
 	return strings.Join(append(lines,
 		"<status>"+escapeXML(statusLabel(r))+"</status>",
-		fmt.Sprintf("<summary>Agent \"%s\" %s%s</summary>", escapeXML(r.Description), r.Status, statusNote(r.Status)),
+		fmt.Sprintf("<summary>Agent \"%s\" %s%s</summary>", escapeXML(r.Description), r.Status, statusNote(r.Status, r.StopReason)),
 		"<result>"+escapeXML(preview)+"</result>",
 		fmt.Sprintf("<usage><total_tokens>%d</total_tokens><tool_uses>%d</tool_uses><duration_ms>%d</duration_ms></usage>", r.Tokens, r.ToolUses, dur),
 		"</task-notification>",
 	), "\n")
+}
+
+// formatElapsed is elapsed time on a screen a person reads: `4s`, `12m 43s`, `3h 37m 17s`, `1d 2h 3m`.
+// Whole seconds under a minute; past that the seconds round, carrying upward. upstream: workflow/progress.ts formatElapsed.
+func formatElapsed(ms int64) string {
+	if ms < 0 {
+		ms = 0
+	}
+	if ms < 60_000 {
+		return fmt.Sprintf("%ds", ms/1000)
+	}
+	days := ms / 86_400_000
+	hours := (ms % 86_400_000) / 3_600_000
+	minutes := (ms % 3_600_000) / 60_000
+	seconds := (ms%60_000 + 500) / 1000
+	if seconds == 60 {
+		seconds = 0
+		minutes++
+	}
+	if minutes == 60 {
+		minutes = 0
+		hours++
+	}
+	if hours == 24 {
+		hours = 0
+		days++
+	}
+	if days > 0 {
+		return fmt.Sprintf("%dd %dh %dm", days, hours, minutes)
+	}
+	if hours > 0 {
+		return fmt.Sprintf("%dh %dm %ds", hours, minutes, seconds)
+	}
+	return fmt.Sprintf("%dm %ds", minutes, seconds)
+}
+
+// formatAge is the coarse age of a past timestamp: `<1m`, `42m`, `5h`, `3d` (floored). upstream: ui/agent-widget.ts formatAge.
+func formatAge(timestampMs, nowMs int64) string {
+	minutes := (nowMs - timestampMs) / 60_000
+	if minutes < 1 {
+		return "<1m"
+	}
+	if minutes < 60 {
+		return fmt.Sprintf("%dm", minutes)
+	}
+	hours := minutes / 60
+	if hours < 24 {
+		return fmt.Sprintf("%dh", hours)
+	}
+	return fmt.Sprintf("%dd", hours/24)
 }
 
 var _ = context.Background

@@ -160,27 +160,33 @@ func ResolveFetchTimeoutMs(explicit *int64) (int64, error) {
 
 // fetch providers, in the original's names.
 var (
-	fetchProviders         = []string{"http", "firecrawl", "crawl4ai", "jina", "tinyfish", "search1api", "querit", "kagi", "ollama", "parallel", "parallel-mcp", "brightdata", "gemini"}
-	defaultFetchOrder      = []string{"http", "firecrawl", "crawl4ai", "jina", "tinyfish", "search1api", "querit", "kagi", "ollama", "parallel", "brightdata", "gemini"}
-	remoteHostedFetchNames = []string{"jina", "tinyfish", "search1api", "querit", "kagi", "ollama", "parallel", "parallel-mcp", "brightdata", "gemini"}
+	fetchProviders         = []string{"http", "firecrawl", "crawl4ai", "jina", "tinyfish", "querit", "kagi", "ollama", "parallel", "parallel-mcp", "brightdata", "gemini", "deepseek", "exa", "tabstack"}
+	defaultFetchOrder      = []string{"http", "firecrawl", "crawl4ai", "jina", "tinyfish", "querit", "kagi", "ollama", "parallel", "brightdata", "gemini"}
+	remoteHostedFetchNames = []string{"jina", "tinyfish", "querit", "kagi", "ollama", "parallel", "parallel-mcp", "brightdata", "gemini", "deepseek", "exa", "tabstack"}
 )
 
 type fetchRouting struct {
 	Providers                  []string
 	AllowRemoteHostedProviders bool
+	Custom                     map[string]*customFetchProvider
 }
 
 func loadFetchRouting() (fetchRouting, error) {
-	def := fetchRouting{Providers: defaultFetchOrder}
+	def := fetchRouting{Providers: defaultFetchOrder, Custom: map[string]*customFetchProvider{}}
 	root, err := ReadConfigRoot()
 	if err != nil || root == nil {
 		return def, err
 	}
+	path := ConfigPath()
+	custom, err := parseCustomFetchProviders(root["customFetchProviders"], path)
+	if err != nil {
+		return def, err
+	}
+	def.Custom = custom
 	raw, present := root["fetchRouting"]
 	if !present {
 		return def, nil
 	}
-	path := ConfigPath()
 	obj, ok := raw.(map[string]any)
 	if !ok {
 		return def, fmt.Errorf("fetchRouting in %s must be an object", path)
@@ -195,8 +201,13 @@ func loadFetchRouting() (fetchRouting, error) {
 		for _, p := range arr {
 			s, _ := p.(string)
 			n := strings.ToLower(jsTrim(s))
+			if sliceHas(removedFetchProviders, n) {
+				return def, fmt.Errorf("fetchRouting.providers in %s lists %s, which was removed as a fetch provider; remove it from fetchRouting.providers (define it under customFetchProviders in web-search.json to use it)", path, n)
+			}
 			if !sliceHas(fetchProviders, n) {
-				return def, fmt.Errorf("fetchRouting.providers in %s contains an invalid provider: %s", path, jsString(p))
+				if _, isCustom := custom[n]; !isCustom {
+					return def, fmt.Errorf("fetchRouting.providers in %s contains an invalid provider: %s", path, jsString(p))
+				}
 			}
 			if sliceHas(out.Providers, n) {
 				return def, fmt.Errorf("fetchRouting.providers in %s must not contain duplicates: %s", path, n)
@@ -212,6 +223,68 @@ func loadFetchRouting() (fetchRouting, error) {
 		out.AllowRemoteHostedProviders = b
 	}
 	return out, nil
+}
+
+// loadFetchContentConfig reads the fetchContent object of web-search.json.
+func loadFetchContentConfig() (map[string]any, error) {
+	root, err := ReadConfigRoot()
+	if err != nil || root == nil {
+		return nil, err
+	}
+	path := ConfigPath()
+	fc, present := root["fetchContent"]
+	if !present || fc == nil {
+		return nil, nil
+	}
+	obj, ok := asObject(fc)
+	if !ok {
+		return nil, fmt.Errorf("fetchContent in %s must be an object", path)
+	}
+	return obj, nil
+}
+
+// loadFetchContentUserAgent is fetchContent.userAgent, or "" when unset.
+func loadFetchContentUserAgent() (string, error) {
+	cfg, err := loadFetchContentConfig()
+	if err != nil || cfg == nil {
+		return "", err
+	}
+	raw, present := cfg["userAgent"]
+	if !present || raw == nil {
+		return "", nil
+	}
+	s, ok := raw.(string)
+	if !ok || strings.TrimSpace(s) == "" || !printableASCII(s) {
+		return "", fmt.Errorf("fetchContent.userAgent in %s must be a non-empty string of printable ASCII characters", ConfigPath())
+	}
+	return strings.TrimSpace(s), nil
+}
+
+func printableASCII(s string) bool {
+	for i := range len(s) {
+		c := s[i]
+		if c != '\t' && (c < 0x20 || c > 0x7e) {
+			return false
+		}
+	}
+	return len(s) > 0
+}
+
+// loadFetchContentRedirectPolicy is fetchContent.redirects ("same-origin") or "".
+func loadFetchContentRedirectPolicy() (string, error) {
+	cfg, err := loadFetchContentConfig()
+	if err != nil || cfg == nil {
+		return "", err
+	}
+	raw, present := cfg["redirects"]
+	if !present || raw == nil {
+		return "", nil
+	}
+	s, ok := raw.(string)
+	if !ok || s != "same-origin" {
+		return "", fmt.Errorf(`fetchContent.redirects in %s must be "same-origin"`, ConfigPath())
+	}
+	return s, nil
 }
 
 // jsonValue is JSON.stringify(value) for a decoded JSON value.

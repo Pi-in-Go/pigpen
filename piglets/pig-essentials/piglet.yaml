@@ -30,7 +30,7 @@ extensions:
   - name: rpiv-web-tools
     origins: [package:web-tools]
     tools: [web_fetch, web_search]
-  # Sub-agents (tintinweb, @tintinweb/pi-subagents 0.19.0, MIT), a tested slice: Agent, get_subagent_result, steer_subagent and /agents. Each agent is a child pig process.
+  # Sub-agents (tintinweb, @tintinweb/pi-subagents 0.27.0, MIT), a tested slice: Agent, get_subagent_result, steer_subagent and /agents. Each agent is a child pig process.
   - name: tintinweb-subagents
     origins: [package:subagents]
     tools: [Agent, get_subagent_result, steer_subagent]

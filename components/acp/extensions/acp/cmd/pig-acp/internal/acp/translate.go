@@ -350,3 +350,85 @@ func BashTerminalOutputMeta(toolCallID, data string) map[string]any {
 func BashTerminalExitMeta(toolCallID string, exitCode int) map[string]any {
 	return map[string]any{"terminal_exit": map[string]any{"terminal_id": toolCallID, "exit_code": exitCode, "signal": nil}}
 }
+
+// PromptToSessionTitle derives a session title from a prompt's text blocks: whitespace is
+// collapsed, non-text context is ignored, and the result is limited to 80 Unicode characters.
+func PromptToSessionTitle(blocks []ContentBlock) *string {
+	var parts []string
+	for _, b := range blocks {
+		if b["type"] == "text" {
+			if s, ok := b["text"].(string); ok {
+				parts = append(parts, s)
+			}
+		}
+	}
+	raw := collapseSpace(strings.Join(parts, " "))
+	if raw == "" {
+		return nil
+	}
+	r := []rune(raw)
+	if len(r) > 80 {
+		r = r[:80]
+	}
+	title := string(r)
+	return &title
+}
+
+// collapseSpace is JS String.prototype.replace(/\s+/gu, ' ').trim().
+func collapseSpace(s string) string {
+	var b strings.Builder
+	space := false
+	for _, r := range s {
+		if unicode.IsSpace(r) || r == '\uFEFF' {
+			space = true
+			continue
+		}
+		if space && b.Len() > 0 {
+			b.WriteByte(' ')
+		}
+		space = false
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// DisplayedCustomMessageText is the text of a custom message an extension asked pig to display
+// (display: true), or "" otherwise. Clients join adjacent agent chunks, so it is set off as its
+// own paragraph.
+func DisplayedCustomMessageText(message any) string {
+	m := asObject(message)
+	if m == nil || m["role"] != "custom" || m["display"] != true {
+		return ""
+	}
+	text := jsTrim(NormalizePiMessageText(m["content"]))
+	if text == "" {
+		return ""
+	}
+	return "\n\n" + text + "\n\n"
+}
+
+// IsSavedCustomMessage reports whether saved, from session history, is the stored copy of the
+// live custom message. pig timestamps the stored entry separately, a little after the live
+// message, so timestamps only bound the match.
+func IsSavedCustomMessage(saved, live any) bool {
+	s, l := asObject(saved), asObject(live)
+	if s == nil || l == nil || s["role"] != "custom" || l["role"] != "custom" {
+		return false
+	}
+	if !sameJSONValue(s["customType"], l["customType"]) {
+		return false
+	}
+	st, sok := asNumber(s["timestamp"])
+	lt, lok := asNumber(l["timestamp"])
+	if !sok || !lok || st < lt {
+		return false
+	}
+	return NormalizePiMessageText(s["content"]) == NormalizePiMessageText(l["content"])
+}
+
+func sameJSONValue(a, b any) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return jsString(a) == jsString(b)
+}

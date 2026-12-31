@@ -169,23 +169,92 @@ func (r *Runtime) allPolicyDescription() string {
 	return fmt.Sprintf("all searches every eligible allowed provider (%s)", labels(eligible))
 }
 
+func (r *Runtime) dynamicActivation() bool {
+	return r.cfg.ToolActivation == "auto" || r.cfg.ToolActivation == "dynamic"
+}
+
+func (r *Runtime) addSpec(spec ToolSpec) {
+	exec := spec.Execute
+	if exec != nil {
+		spec.Execute = func(ctx context.Context, params map[string]any, update func(ToolOutput)) (ToolOutput, error) {
+			out, err := exec(ctx, params, update)
+			if err != nil {
+				return out, err
+			}
+			return markToolError(out), nil
+		}
+	}
+	r.specs = append(r.specs, spec)
+}
+
 func (r *Runtime) buildSpecs() {
 	cfg := r.cfg
 	if cfg.WebSearch {
-		r.specs = append(r.specs, r.webSearchSpec())
+		r.addSpec(r.webSearchSpec())
 	}
 	if cfg.SourceCheck {
-		r.specs = append(r.specs, r.sourceCheckSpec())
+		r.addSpec(r.sourceCheckSpec())
 	}
 	if cfg.FetchContent {
-		r.specs = append(r.specs, r.fetchContentSpec())
+		r.addSpec(r.fetchContentSpec())
 	}
 	if cfg.GetSearchContent {
-		r.specs = append(r.specs, r.getSearchContentSpec())
+		r.addSpec(r.getSearchContentSpec())
 	}
-	if cfg.ToolActivation == "dynamic" && len(r.activationTools()) > 0 {
-		r.specs = append(r.specs, r.webEnableSpec())
+	if r.dynamicActivation() && len(r.activationTools()) > 0 {
+		r.addSpec(r.webEnableSpec())
 	}
+}
+
+// markToolError marks a final result as failed when details.error is present or nothing
+// requested succeeded (every web_search query, every fetch_content URL, or every source_check
+// search failed). A working search with zero matches is not a failure.
+func markToolError(o ToolOutput) ToolOutput {
+	if o.IsError || o.Details == nil {
+		return o
+	}
+	if _, ok := o.Details["error"]; ok {
+		o.IsError = true
+		return o
+	}
+	num := func(v any) (int, bool) {
+		switch x := v.(type) {
+		case int:
+			return x, true
+		case float64:
+			return int(x), true
+		}
+		return 0, false
+	}
+	nothing := false
+	if qc, ok := num(o.Details["queryCount"]); ok && qc > 0 {
+		if sq, ok := num(o.Details["successfulQueries"]); ok && sq == 0 {
+			nothing = true
+		}
+	}
+	if uc, ok := num(o.Details["urlCount"]); ok && uc > 0 {
+		if s, ok := num(o.Details["successful"]); ok && s == 0 {
+			nothing = true
+		}
+	}
+	if sc, ok := num(o.Details["searchCount"]); ok && sc > 0 {
+		errors := 0
+		switch a := o.Details["artifact"].(type) {
+		case ResearchArtifact:
+			errors = len(a.Errors)
+		case *ResearchArtifact:
+			if a != nil {
+				errors = len(a.Errors)
+			}
+		}
+		if errors == sc {
+			nothing = true
+		}
+	}
+	if nothing {
+		o.IsError = true
+	}
+	return o
 }
 
 // ---- results ------------------------------------------------------------------------------

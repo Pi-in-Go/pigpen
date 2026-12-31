@@ -2,27 +2,27 @@ package websearch
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
-// Port of the routing half of gemini-search.ts: provider selection, the configured routing, the
-// auto order, "all" and provider arrays, and the error classification that drives fallback.
-//
-// Providers that are not ported yet stay in the table so that selection, availability and
-// configuration behave like the original; searching with one fails with a clear "unsupported"
-// error (a named gap in PORT.md).
+// Port of the routing half of gemini-search.ts: provider selection, configured routing, the
+// auto order, "all", provider arrays, custom providers and the error classification that drives
+// fallback. Providers that are not ported stay in the table so selection, availability and
+// configuration behave like the original; searching with one fails with an explicit error.
 
-// ResolvedProviders is RESOLVED_SEARCH_PROVIDERS, in the original's order.
-var ResolvedProviders = []string{"openai", "brave", "parallel", "parallel-mcp", "tinyfish", "search1api", "searchinfinity", "querit", "tavily", "you", "firecrawl", "jina", "searxng", "duckduckgo", "perplexity", "gemini", "kimi", "exa", "serpdive", "kagi", "ollama", "anysearch", "xai", "mistral", "brightdata", "serpbase", "serpapi", "serper", "serply", "valyu", "bocha", "xcrawl", "baizhi"}
+// ResolvedProviders is RESOLVED_SEARCH_PROVIDERS of 0.49.0, in the original's order.
+var ResolvedProviders = []string{"openai", "brave", "parallel", "parallel-mcp", "tinyfish", "searchinfinity", "querit", "tavily", "you", "firecrawl", "jina", "searxng", "degoog", "duckduckgo", "perplexity", "gemini", "kimi", "exa", "kagi", "ollama", "anysearch", "xai", "mistral", "valyu", "bocha", "baizhi", "zai", "keenable", "ceramic", "deepseek", "linkup", "ninerouter", "cloudflare", "tabstack"}
 
 // AllSearchProviders is ALL_SEARCH_PROVIDERS: what provider "all" fans out to. Explicit-only
-// providers (opt-in or paid) are deliberately absent.
-var AllSearchProviders = []string{"searxng", "openai", "exa", "brave", "parallel", "tinyfish", "search1api", "searchinfinity", "querit", "tavily", "firecrawl", "jina", "serpdive", "kagi", "ollama", "perplexity", "gemini", "bocha"}
+// providers are deliberately absent, as are custom providers.
+var AllSearchProviders = []string{"searxng", "openai", "exa", "brave", "parallel", "tinyfish", "searchinfinity", "querit", "tavily", "firecrawl", "jina", "kagi", "ollama", "perplexity", "gemini", "bocha"}
 
 // ProviderSelection is a provider name ("auto", "all", or one provider) or a list of providers.
 // The zero value means "not specified".
@@ -82,16 +82,17 @@ type SearchRouting struct {
 	Providers       []string
 	UseCurrentModel *bool
 	FallbackOn      []string
+	TimeoutMs       int64
 }
 
-var validRoutingKinds = []string{"transient", "quota", "network", "invalid-response", "unsupported"}
+const maxRoutingTimeoutMs = 600_000
+
+var validRoutingKinds = []string{"transient", "quota", "network", "invalid-response", "unsupported", "empty", "domain-miss"}
 
 type providerDef struct {
 	name, label string
-	// available approximates the original's availability check for providers that are not ported
-	// yet (a credential source of the original's names is configured).
-	available func() bool
-	search    func(ctx context.Context, q string, o SearchOptions) (*SearchResponse, error)
+	available   func() bool
+	search      func(ctx context.Context, q string, o SearchOptions) (*SearchResponse, error)
 }
 
 func credAvail(provider, cfgKey, env string) func() bool {
@@ -99,6 +100,17 @@ func credAvail(provider, cfgKey, env string) func() bool {
 }
 
 var providerTable = map[string]*providerDef{}
+
+var providerLabels = map[string]string{
+	"openai": "OpenAI", "brave": "Brave", "parallel": "Parallel", "parallel-mcp": "Parallel MCP",
+	"tinyfish": "TinyFish", "searchinfinity": "Searchinfinity", "querit": "Querit", "tavily": "Tavily",
+	"you": "You.com", "firecrawl": "Firecrawl", "jina": "Jina", "searxng": "SearXNG", "degoog": "degoog",
+	"duckduckgo": "DuckDuckGo", "perplexity": "Perplexity", "gemini": "Gemini", "kimi": "Kimi",
+	"exa": "Exa", "kagi": "Kagi", "ollama": "Ollama", "anysearch": "Anysearch", "xai": "xAI",
+	"mistral": "Mistral", "valyu": "Valyu", "bocha": "Bocha", "baizhi": "Baizhi", "zai": "Z.ai",
+	"keenable": "Keenable", "ceramic": "Ceramic", "deepseek": "DeepSeek", "linkup": "Linkup",
+	"ninerouter": "9router", "cloudflare": "Cloudflare", "tabstack": "Tabstack",
+}
 
 func init() {
 	def := func(name, label string, avail func() bool, search func(context.Context, string, SearchOptions) (*SearchResponse, error)) {
@@ -115,7 +127,6 @@ func init() {
 		return r, err
 	})
 	def("duckduckgo", "DuckDuckGo", IsDuckDuckGoAvailable, SearchWithDuckDuckGo)
-	def("serpdive", "SERPdive", IsSerpdiveAvailable, SearchWithSerpdive)
 	def("kagi", "Kagi", IsKagiAvailable, SearchWithKagi)
 	// Not ported yet: label and credential names as in the original.
 	for _, p := range []struct{ name, label, cfg, env string }{
@@ -123,28 +134,30 @@ func init() {
 		{"parallel", "Parallel", "parallelApiKey", "PARALLEL_API_KEY"},
 		{"parallel-mcp", "Parallel MCP", "", ""},
 		{"tinyfish", "TinyFish", "tinyfishApiKey", "TINYFISH_API_KEY"},
-		{"search1api", "Search1API", "search1apiApiKey", "SEARCH1API_KEY"},
 		{"searchinfinity", "Searchinfinity", "searchinfinityApiKey", "SEARCHINFINITY_API_KEY"},
 		{"querit", "Querit", "queritApiKey", "QUERIT_API_KEY"},
 		{"you", "You.com", "youApiKey", "YOU_API_KEY"},
 		{"firecrawl", "Firecrawl", "firecrawlApiKey", "FIRECRAWL_API_KEY"},
 		{"jina", "Jina", "jinaApiKey", "JINA_API_KEY"},
 		{"searxng", "SearXNG", "searxngBaseUrl", "SEARXNG_BASE_URL"},
+		{"degoog", "degoog", "degoogBaseUrl", "DEGOOG_URL"},
 		{"gemini", "Gemini", "geminiApiKey", "GEMINI_API_KEY"},
 		{"kimi", "Kimi", "kimiApiKey", "KIMI_API_KEY"},
 		{"ollama", "Ollama", "ollamaApiKey", "OLLAMA_API_KEY"},
 		{"anysearch", "Anysearch", "", ""},
 		{"xai", "xAI", "xaiApiKey", "XAI_API_KEY"},
 		{"mistral", "Mistral", "mistralApiKey", "MISTRAL_API_KEY"},
-		{"brightdata", "Bright Data", "brightdataApiKey", "BRIGHTDATA_API_KEY"},
-		{"serpbase", "SerpBase", "serpbaseApiKey", "SERPBASE_API_KEY"},
-		{"serpapi", "SerpApi", "serpapiApiKey", "SERPAPI_API_KEY"},
-		{"serper", "Serper", "serperApiKey", "SERPER_API_KEY"},
-		{"serply", "Serply", "serplyApiKey", "SERPLY_API_KEY"},
 		{"valyu", "Valyu", "valyuApiKey", "VALYU_API_KEY"},
 		{"bocha", "Bocha", "bochaApiKey", "BOCHA_API_KEY"},
-		{"xcrawl", "XCrawl", "", ""},
 		{"baizhi", "Baizhi", "baizhiApiKey", "BAIZHI_API_KEY"},
+		{"zai", "Z.ai", "zaiApiKey", "ZAI_API_KEY"},
+		{"keenable", "Keenable", "keenableApiKey", "KEENABLE_API_KEY"},
+		{"ceramic", "Ceramic", "ceramicApiKey", "CERAMIC_API_KEY"},
+		{"deepseek", "DeepSeek", "deepseekApiKey", "DEEPSEEK_API_KEY"},
+		{"linkup", "Linkup", "linkupApiKey", "LINKUP_API_KEY"},
+		{"ninerouter", "9router", "ninerouterApiKey", "NINEROUTER_API_KEY"},
+		{"cloudflare", "Cloudflare", "cloudflareApiKey", "CLOUDFLARE_API_KEY"},
+		{"tabstack", "Tabstack", "tabstackApiKey", "TABSTACK_API_KEY"},
 	} {
 		avail := func() bool { return false }
 		if p.cfg != "" {
@@ -154,20 +167,35 @@ func init() {
 	}
 }
 
-// ProviderLabel is providerLabel().
+// ProviderLabel is providerLabel(); custom provider names keep their configured name.
 func ProviderLabel(provider string) string {
-	if d := providerTable[provider]; d != nil {
-		return d.label
+	if label, ok := providerLabels[provider]; ok {
+		return label
 	}
-	if provider == "" {
-		return provider
-	}
-	return strings.ToUpper(provider[:1]) + provider[1:]
+	return provider
 }
 
-func isResolvedProvider(name string) bool { return sliceHas(ResolvedProviders, name) }
+func isResolvedProvider(name string) bool      { return sliceHas(ResolvedProviders, name) }
+func isRemovedSearchProvider(name string) bool { return sliceHas(RemovedSearchProviders, name) }
 
-func normalizeResolvedProviderList(value []any, label string) ([]string, error) {
+func knownSearchProvider(name string, custom map[string]*customSearchProvider, label string) (string, error) {
+	if isResolvedProvider(name) {
+		return name, nil
+	}
+	if _, ok := custom[name]; ok {
+		return name, nil
+	}
+	if isRemovedSearchProvider(name) {
+		msg := removedSearchProviderMessage(name)
+		if label != "" {
+			return "", errors.New(label + ": " + msg)
+		}
+		return "", errors.New(msg)
+	}
+	return "", nil
+}
+
+func normalizeResolvedProviderList(value []any, label string, custom map[string]*customSearchProvider) ([]string, error) {
 	if len(value) == 0 {
 		return nil, fmt.Errorf("%s must be a non-empty array", label)
 	}
@@ -175,13 +203,17 @@ func normalizeResolvedProviderList(value []any, label string) ([]string, error) 
 	for _, p := range value {
 		s, _ := p.(string)
 		n := strings.ToLower(jsTrim(s))
-		if !isResolvedProvider(n) {
+		known, err := knownSearchProvider(n, custom, "")
+		if err != nil {
+			return nil, err
+		}
+		if known == "" {
 			return nil, fmt.Errorf("%s contains an invalid provider: %v", label, jsString(p))
 		}
-		if sliceHas(out, n) {
-			return nil, fmt.Errorf("%s must not contain duplicates: %s", label, n)
+		if sliceHas(out, known) {
+			return nil, fmt.Errorf("%s must not contain duplicates: %s", label, known)
 		}
-		out = append(out, n)
+		out = append(out, known)
 	}
 	return out, nil
 }
@@ -197,11 +229,9 @@ func jsString(v any) string {
 	}
 }
 
-// NormalizeSearchProviderSelection accepts an array of provider names or one of "auto", "all" or a
-// provider name (anything else is "auto").
-func NormalizeSearchProviderSelection(value any, label string) (ProviderSelection, error) {
+func normalizeProviderSelectionWithCustom(value any, label string, custom map[string]*customSearchProvider, allowedForError []string) (ProviderSelection, error) {
 	if list, ok := value.([]any); ok {
-		names, err := normalizeResolvedProviderList(list, label)
+		names, err := normalizeResolvedProviderList(list, label, custom)
 		return ProviderSelection{List: names}, err
 	}
 	if list, ok := value.([]string); ok {
@@ -209,40 +239,182 @@ func NormalizeSearchProviderSelection(value any, label string) (ProviderSelectio
 		for i, s := range list {
 			anyList[i] = s
 		}
-		names, err := normalizeResolvedProviderList(anyList, label)
+		names, err := normalizeResolvedProviderList(anyList, label, custom)
 		return ProviderSelection{List: names}, err
 	}
-	s, _ := value.(string)
+	s, ok := value.(string)
+	if !ok {
+		return Auto, nil
+	}
 	n := strings.ToLower(jsTrim(s))
-	if n == "auto" || n == "all" || isResolvedProvider(n) {
+	if n == "" || n == "auto" || n == "all" {
 		return ProviderSelection{Name: n}, nil
 	}
-	return Auto, nil
+	known, err := knownSearchProvider(n, custom, label)
+	if err != nil {
+		return Auto, err
+	}
+	if known != "" {
+		return ProviderSelection{Name: known}, nil
+	}
+	valid := allowedForError
+	if valid == nil {
+		valid = append(append([]string{}, ResolvedProviders...), mapKeys(custom)...)
+	}
+	return Auto, unknownProviderError(n, valid)
+}
+
+// NormalizeSearchProviderSelection accepts an array of provider names or one of "auto", "all" or
+// a provider name. Unknown and removed names fail instead of silently becoming "auto".
+func NormalizeSearchProviderSelection(value any, label string) (ProviderSelection, error) {
+	return normalizeProviderSelectionWithCustom(value, label, nil, nil)
+}
+
+func unknownProviderError(name string, valid []string) error {
+	return fmt.Errorf(`Unknown search provider "%s". Use auto, all, or one or more comma-separated names: %s`, name, strings.Join(valid, ", "))
+}
+
+// parseProviderArgument is the strict parser for tool-call `provider` arguments.
+func parseProviderArgument(value any, custom map[string]*customSearchProvider, valid []string) (ProviderSelection, bool, error) {
+	if value == nil {
+		return Auto, false, nil
+	}
+	if list, ok := value.([]any); ok {
+		names, err := normalizeResolvedProviderList(list, "provider", custom)
+		if err != nil {
+			return Auto, false, err
+		}
+		return ProviderSelection{List: names}, true, nil
+	}
+	if list, ok := value.([]string); ok {
+		anyList := make([]any, len(list))
+		for i, s := range list {
+			anyList[i] = s
+		}
+		names, err := normalizeResolvedProviderList(anyList, "provider", custom)
+		if err != nil {
+			return Auto, false, err
+		}
+		return ProviderSelection{List: names}, true, nil
+	}
+	s, ok := value.(string)
+	if !ok {
+		return Auto, false, unknownProviderError(fmt.Sprint(value), valid)
+	}
+	normalized := strings.ToLower(strings.TrimSpace(s))
+	if normalized == "" {
+		return Auto, false, nil
+	}
+	var names []string
+	if strings.HasPrefix(normalized, "[") {
+		var parsed []any
+		if err := json.Unmarshal([]byte(normalized), &parsed); err != nil {
+			return Auto, false, errors.New("provider must be a provider name or comma-separated names; the given value is not valid JSON")
+		}
+		for _, entry := range parsed {
+			names = append(names, strings.TrimSpace(fmt.Sprint(entry)))
+		}
+	} else {
+		for _, name := range strings.Split(normalized, ",") {
+			if t := strings.TrimSpace(name); t != "" {
+				names = append(names, t)
+			}
+		}
+		if len(names) < 2 {
+			if len(names) == 0 {
+				return Auto, false, unknownProviderError(s, valid)
+			}
+			if names[0] == "auto" || names[0] == "all" {
+				return ProviderSelection{Name: names[0]}, true, nil
+			}
+			single, err := knownSearchProvider(names[0], custom, "")
+			if err != nil {
+				return Auto, false, err
+			}
+			if single == "" {
+				return Auto, false, unknownProviderError(names[0], valid)
+			}
+			return ProviderSelection{Name: single}, true, nil
+		}
+	}
+	if sliceHas(names, "auto") || sliceHas(names, "all") {
+		return Auto, false, errors.New(`"auto" and "all" cannot be combined with provider names`)
+	}
+	for _, name := range names {
+		known, err := knownSearchProvider(name, custom, "")
+		if err != nil {
+			return Auto, false, err
+		}
+		if known == "" {
+			return Auto, false, unknownProviderError(name, valid)
+		}
+	}
+	anyNames := make([]any, len(names))
+	for i, n := range names {
+		anyNames[i] = n
+	}
+	normalizedList, err := normalizeResolvedProviderList(anyNames, "provider", custom)
+	if err != nil {
+		return Auto, false, err
+	}
+	return ProviderSelection{List: normalizedList}, true, nil
+}
+
+func mapKeys(m map[string]*customSearchProvider) []string {
+	var out []string
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
 }
 
 type searchConfig struct {
-	provider    ProviderSelection
-	configured  bool
-	routing     *SearchRouting
-	searchModel string
-	allowed     []string
+	provider            ProviderSelection
+	configured          bool
+	routing             *SearchRouting
+	searchModel         string
+	allowed             []string
+	allowedBeforePolicy []string
+	custom              map[string]*customSearchProvider
+	retrievalOnly       RetrievalOnlyPolicy
 }
 
 func hasKey(m map[string]any, k string) bool { _, ok := m[k]; return ok }
+
+func combinedProviders(custom map[string]*customSearchProvider) []string {
+	out := append([]string{}, ResolvedProviders...)
+	out = append(out, mapKeys(custom)...)
+	return out
+}
 
 func loadSearchConfig() (*searchConfig, error) {
 	root, err := ReadConfigRoot()
 	if err != nil {
 		return nil, err
 	}
-	cfg := &searchConfig{provider: Auto}
+	path := ConfigPath()
+	policy, err := LoadRetrievalOnlyPolicy()
+	if err != nil {
+		return nil, err
+	}
+	cfg := &searchConfig{provider: Auto, custom: map[string]*customSearchProvider{}, retrievalOnly: policy}
 	if root == nil {
+		cfg.allowedBeforePolicy = combinedProviders(cfg.custom)
+		if policy.Enabled {
+			cfg.allowed = withoutModelSearchProviders(cfg.allowedBeforePolicy)
+		} else {
+			cfg.allowed = cfg.allowedBeforePolicy
+		}
 		return cfg, nil
 	}
-	path := ConfigPath()
 	if m, ok := root["searchModel"].(string); ok {
 		cfg.searchModel = jsTrim(m)
 	}
+	cfg.custom, err = parseCustomSearchProviders(root["customSearchProviders"], path)
+	if err != nil {
+		return nil, err
+	}
+	combined := combinedProviders(cfg.custom)
 	if ws, present := root["webSearch"]; present {
 		obj, ok := ws.(map[string]any)
 		if !ok {
@@ -250,10 +422,26 @@ func loadSearchConfig() (*searchConfig, error) {
 		}
 		if hasKey(obj, "allowedProviders") {
 			list, _ := obj["allowedProviders"].([]any)
-			cfg.allowed, err = normalizeResolvedProviderList(list, "webSearch.allowedProviders in "+path)
+			cfg.allowedBeforePolicy, err = normalizeResolvedProviderList(list, "webSearch.allowedProviders in "+path, cfg.custom)
 			if err != nil {
 				return nil, err
 			}
+		}
+	}
+	if cfg.allowedBeforePolicy == nil {
+		cfg.allowedBeforePolicy = combined
+	}
+	cfg.allowed = cfg.allowedBeforePolicy
+	if policy.Enabled {
+		var skipped []string
+		for _, p := range cfg.allowedBeforePolicy {
+			if isModelSearchProvider(p) {
+				skipped = append(skipped, p)
+			}
+		}
+		cfg.allowed = withoutModelSearchProviders(cfg.allowedBeforePolicy)
+		if len(cfg.allowed) == 0 {
+			return nil, retrievalOnlyExhaustedError("search", skipped, policy)
 		}
 	}
 	cfg.configured = hasKey(root, "searchProvider") || hasKey(root, "provider")
@@ -261,20 +449,46 @@ func loadSearchConfig() (*searchConfig, error) {
 	if raw == nil {
 		raw = root["provider"]
 	}
-	cfg.provider, err = NormalizeSearchProviderSelection(raw, "provider in "+path)
+	cfg.provider, err = normalizeProviderSelectionWithCustom(raw, "provider in "+path, cfg.custom, cfg.allowed)
 	if err != nil {
 		return nil, err
 	}
+	if policy.Enabled {
+		for _, key := range []string{"searchProvider", "provider"} {
+			if hasKey(root, key) {
+				sel, err := normalizeProviderSelectionWithCustom(root[key], "provider in "+path, cfg.custom, cfg.allowed)
+				if err != nil {
+					return nil, err
+				}
+				if err := assertNoModelSearchProviders(sel, key+" in "+path, policy); err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
 	if hasKey(root, "searchRouting") {
-		cfg.routing, err = normalizeSearchRouting(root["searchRouting"], path)
+		cfg.routing, err = normalizeSearchRouting(root["searchRouting"], path, cfg.custom, cfg.allowed)
 		if err != nil {
 			return nil, err
 		}
+		if policy.Enabled {
+			var skipped []string
+			for _, p := range cfg.routing.Providers {
+				if isModelSearchProvider(p) {
+					skipped = append(skipped, p)
+				}
+			}
+			kept := withoutModelSearchProviders(cfg.routing.Providers)
+			if len(kept) == 0 {
+				return nil, retrievalOnlyExhaustedError("search", skipped, policy)
+			}
+			cfg.routing.Providers = kept
+		}
 	}
-	if cfg.allowed != nil {
+	if cfg.allowedBeforePolicy != nil {
 		for _, key := range []string{"searchProvider", "provider"} {
 			if hasKey(root, key) {
-				sel, _ := NormalizeSearchProviderSelection(root[key], "provider")
+				sel, _ := normalizeProviderSelectionWithCustom(root[key], "provider in "+path, cfg.custom, cfg.allowed)
 				if err := AssertProviderSelectionAllowed(sel, key+" in "+path, cfg.allowed); err != nil {
 					return nil, err
 				}
@@ -289,13 +503,13 @@ func loadSearchConfig() (*searchConfig, error) {
 	return cfg, nil
 }
 
-func normalizeSearchRouting(value any, path string) (*SearchRouting, error) {
+func normalizeSearchRouting(value any, path string, custom map[string]*customSearchProvider, allowed []string) (*SearchRouting, error) {
 	raw, ok := value.(map[string]any)
 	if !ok {
 		return nil, fmt.Errorf("searchRouting in %s must be an object", path)
 	}
 	list, _ := raw["providers"].([]any)
-	providers, err := normalizeResolvedProviderList(list, "searchRouting.providers in "+path)
+	providers, err := normalizeResolvedProviderList(list, "searchRouting.providers in "+path, custom)
 	if err != nil {
 		return nil, err
 	}
@@ -314,11 +528,18 @@ func normalizeSearchRouting(value any, path string) (*SearchRouting, error) {
 	for _, k := range kinds {
 		s, ok := k.(string)
 		if !ok || !sliceHas(validRoutingKinds, s) {
-			return nil, fmt.Errorf("searchRouting.fallbackOn in %s may only contain transient, quota, network, invalid-response, or unsupported", path)
+			return nil, fmt.Errorf("searchRouting.fallbackOn in %s may only contain transient, quota, network, invalid-response, unsupported, empty, or domain-miss", path)
 		}
 		if !sliceHas(r.FallbackOn, s) {
 			r.FallbackOn = append(r.FallbackOn, s)
 		}
+	}
+	if v, present := raw["timeoutMs"]; present {
+		f, ok := v.(float64)
+		if !ok || f != float64(int64(f)) || f < 1 || f > maxRoutingTimeoutMs {
+			return nil, fmt.Errorf("searchRouting.timeoutMs in %s must be an integer from 1 through %d", path, maxRoutingTimeoutMs)
+		}
+		r.TimeoutMs = int64(f)
 	}
 	return r, nil
 }
@@ -351,16 +572,13 @@ func AssertProviderSelectionAllowed(sel ProviderSelection, label string, allowed
 	return fmt.Errorf("%s %s; allowed by webSearch.allowedProviders: %s", label, what, strings.Join(allowed, ", "))
 }
 
-// AllowedSearchProviders is the allowlist, or every provider.
+// AllowedSearchProviders is the allowlist, or every built-in provider plus configured custom ones.
 func AllowedSearchProviders() ([]string, error) {
 	cfg, err := loadSearchConfig()
 	if err != nil {
 		return nil, err
 	}
-	if cfg.allowed != nil {
-		return cfg.allowed, nil
-	}
-	return ResolvedProviders, nil
+	return cfg.allowed, nil
 }
 
 func errNotPorted(provider string) *UnsupportedError {
@@ -432,14 +650,30 @@ func ClassifyProviderError(provider string, err error) *SearchProviderError {
 	return &SearchProviderError{Provider: provider, Kind: kind, Status: status, Message: message, Cause: err}
 }
 
-func isProviderAvailable(provider string) bool {
+func isProviderAvailable(provider string, cfg *searchConfig) bool {
+	if custom, ok := cfg.custom[provider]; ok {
+		return isCustomSearchProviderAvailable(provider, custom)
+	}
 	d := providerTable[provider]
 	return d != nil && d.available()
 }
 
-func searchWithResolvedProvider(ctx context.Context, provider, query string, o FullSearchOptions) (*ProviderSearchResponse, error) {
+func searchWithResolvedProvider(ctx context.Context, provider, query string, o FullSearchOptions, cfg *searchConfig) (*ProviderSearchResponse, error) {
+	if custom, ok := cfg.custom[provider]; ok {
+		r, err := searchWithCustomProvider(ctx, provider, custom, query, o.SearchOptions)
+		if err != nil {
+			return nil, err
+		}
+		return &ProviderSearchResponse{SearchResponse: *r, Provider: provider}, nil
+	}
 	d := providerTable[provider]
-	if d == nil || d.search == nil {
+	if d == nil {
+		if isRemovedSearchProvider(provider) {
+			return nil, errors.New(removedSearchProviderMessage(provider))
+		}
+		return nil, unknownProviderError(provider, cfg.allowed)
+	}
+	if d.search == nil {
 		return nil, errNotPorted(provider)
 	}
 	r, err := d.search(ctx, query, o.SearchOptions)
@@ -449,26 +683,35 @@ func searchWithResolvedProvider(ctx context.Context, provider, query string, o F
 	return &ProviderSearchResponse{SearchResponse: *r, Provider: provider}, nil
 }
 
-func searchWithProviders(ctx context.Context, query string, o FullSearchOptions, selected []string) (*AttributedSearchResponse, error) {
-	allowed, err := AllowedSearchProviders()
-	if err != nil {
-		return nil, err
-	}
+func searchWithProviders(ctx context.Context, query string, o FullSearchOptions, selected []string, cfg *searchConfig) (*AttributedSearchResponse, error) {
+	allowed := cfg.allowed
 	providers := selected
 	if providers == nil {
 		for _, p := range AllSearchProviders {
-			if sliceHas(allowed, p) && isProviderAvailable(p) {
+			if !sliceHas(RemovedSearchProviders, p) && sliceHas(allowed, p) && isProviderAvailable(p, cfg) {
 				providers = append(providers, p)
 			}
 		}
 	}
 	if len(providers) == 0 {
-		return nil, errors.New(`No configured search provider available for provider "all". Parallel MCP, DuckDuckGo, Kimi, AnySearch, xAI, Mistral, Bright Data, SerpBase, SerpApi, Serper, Serply, You.com, Valyu, and XCrawl are excluded.`)
+		if cfg.retrievalOnly.Enabled {
+			skipped := modelProvidersSkippedByPolicy(AllSearchProviders, cfg.allowedBeforePolicy)
+			if len(skipped) > 0 {
+				return nil, retrievalOnlyExhaustedError("search", skipped, cfg.retrievalOnly)
+			}
+		}
+		return nil, errors.New(`No configured search provider available for provider "all". Parallel MCP, degoog, DuckDuckGo, Kimi, AnySearch, xAI, Mistral, You.com, Valyu, Baizhi, Z.ai, Keenable, Ceramic, DeepSeek, Linkup, 9router, Cloudflare, Tabstack, and custom providers are excluded.`)
 	}
 	// A provider this port lacks refuses the whole call before any provider is contacted:
 	// answering from the others would pass for the original's aggregate.
 	for _, p := range providers {
+		if _, custom := cfg.custom[p]; custom {
+			continue
+		}
 		if d := providerTable[p]; d == nil || d.search == nil {
+			if d == nil {
+				return nil, errors.New(removedSearchProviderMessage(p))
+			}
 			return nil, errNotPorted(p)
 		}
 	}
@@ -480,11 +723,11 @@ func searchWithProviders(ctx context.Context, query string, o FullSearchOptions,
 		go func(i int, p string) {
 			defer wg.Done()
 			defer recoverInto(ProviderLabel(p)+" search", func(err error) { responses[i], errs[i] = nil, err })
-			responses[i], errs[i] = searchWithResolvedProvider(ctx, p, query, o)
+			responses[i], errs[i] = searchWithResolvedProvider(ctx, p, query, o, cfg)
 		}(i, p)
 	}
 	wg.Wait()
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || isAbortError(ctx.Err()) {
 		return nil, errors.New("Aborted")
 	}
 	var successes []ProviderSearchResponse
@@ -543,25 +786,101 @@ func searchWithProviders(ctx context.Context, query string, o FullSearchOptions,
 	return out, nil
 }
 
-func searchWithConfiguredRouting(ctx context.Context, query string, o FullSearchOptions, routing *SearchRouting) (*AttributedSearchResponse, error) {
+// weakResult reports a successful response that a route may still move past: no results and
+// no answer ("empty"), or no result on a requested domain ("domain-miss").
+func weakResult(response *SearchResponse, domainFilter []string) (empty, domainMiss bool) {
+	empty = len(response.Results) == 0 && strings.TrimSpace(response.Answer) == ""
+	var wanted []string
+	for _, d := range domainFilter {
+		if strings.HasPrefix(strings.TrimSpace(d), "-") {
+			continue
+		}
+		if n := NormalizeDomain(d); n != "" {
+			wanted = append(wanted, n)
+		}
+	}
+	domainMiss = len(wanted) > 0
+	if domainMiss {
+		for _, r := range response.Results {
+			u, err := ParseURL(r.URL, nil)
+			if err != nil {
+				continue
+			}
+			host := strings.ToLower(JSHostname(u))
+			for _, d := range wanted {
+				if hostMatchesDomain(host, d) {
+					domainMiss = false
+					break
+				}
+			}
+			if !domainMiss {
+				break
+			}
+		}
+	}
+	return empty, domainMiss
+}
+
+func searchWithConfiguredRouting(ctx context.Context, query string, o FullSearchOptions, routing *SearchRouting, cfg *searchConfig) (*AttributedSearchResponse, error) {
+	deadline := ctx
+	var cancel context.CancelFunc = func() {}
+	if routing.TimeoutMs > 0 {
+		deadline, cancel = context.WithTimeout(ctx, time.Duration(routing.TimeoutMs)*time.Millisecond)
+	}
+	defer cancel()
+	timedOut := func() bool { return deadline.Err() == context.DeadlineExceeded && ctx.Err() == nil }
 	var diagnostics []string
+	var firstWeak *AttributedSearchResponse
 	for _, provider := range routing.Providers {
-		if !isProviderAvailable(provider) {
+		if timedOut() {
+			diagnostics = append(diagnostics, fmt.Sprintf("routing timeout after %dms", routing.TimeoutMs))
+			break
+		}
+		if ctx.Err() != nil {
+			return nil, abortError(ctx.Err())
+		}
+		if !isProviderAvailable(provider, cfg) {
 			diagnostics = append(diagnostics, provider+": unavailable")
 			continue
 		}
-		r, err := searchWithResolvedProvider(ctx, provider, query, o)
+		r, err := searchWithResolvedProvider(deadline, provider, query, o, cfg)
 		if err == nil {
-			return &AttributedSearchResponse{SearchResponse: r.SearchResponse, Provider: provider}, nil
+			empty, miss := weakResult(&r.SearchResponse, o.DomainFilter)
+			kind := ""
+			if empty && sliceHas(routing.FallbackOn, "empty") {
+				kind = "empty"
+			} else if miss && sliceHas(routing.FallbackOn, "domain-miss") {
+				kind = "domain-miss"
+			}
+			if kind == "" {
+				return &AttributedSearchResponse{SearchResponse: r.SearchResponse, Provider: provider}, nil
+			}
+			diagnostics = append(diagnostics, fmt.Sprintf("%s [%s]", provider, kind))
+			if firstWeak == nil {
+				firstWeak = &AttributedSearchResponse{SearchResponse: r.SearchResponse, Provider: provider}
+			}
+			continue
+		}
+		if timedOut() {
+			diagnostics = append(diagnostics, fmt.Sprintf("%s: routing timeout after %dms", provider, routing.TimeoutMs))
+			break
 		}
 		if u := asUnsupported(err); u != nil {
 			return nil, u
+		}
+		var credErr *CredentialResolutionError
+		if errors.As(err, &credErr) && ctx.Err() == nil {
+			diagnostics = append(diagnostics, fmt.Sprintf("%s: unavailable (%s)", provider, err.Error()))
+			continue
 		}
 		classified := ClassifyProviderError(provider, err)
 		diagnostics = append(diagnostics, fmt.Sprintf("%s [%s]: %s", provider, classified.Kind, err.Error()))
 		if !sliceHas(routing.FallbackOn, classified.Kind) {
 			return nil, classified
 		}
+	}
+	if firstWeak != nil {
+		return firstWeak, nil
 	}
 	return nil, fmt.Errorf("Configured search routing exhausted:\n  - %s", strings.Join(diagnostics, "\n  - "))
 }
@@ -583,6 +902,11 @@ func Search(ctx context.Context, query string, o FullSearchOptions) (*Attributed
 	} else if provider.Name == "" || provider.Name == "auto" {
 		provider = cfg.provider
 	}
+	if cfg.retrievalOnly.Enabled {
+		if err := assertNoModelSearchProviders(provider, "", cfg.retrievalOnly); err != nil {
+			return nil, err
+		}
+	}
 	if err := AssertProviderSelectionAllowed(provider, "Requested provider", cfg.allowed); err != nil {
 		return nil, err
 	}
@@ -591,42 +915,46 @@ func Search(ctx context.Context, query string, o FullSearchOptions) (*Attributed
 		for i, s := range provider.List {
 			anyList[i] = s
 		}
-		names, err := normalizeResolvedProviderList(anyList, "provider")
+		names, err := normalizeResolvedProviderList(anyList, "provider", cfg.custom)
 		if err != nil {
 			return nil, err
 		}
-		return searchWithProviders(ctx, query, o, names)
+		return searchWithProviders(ctx, query, o, names, cfg)
 	}
 	if provider.Name == "all" {
-		return searchWithProviders(ctx, query, o, nil)
+		return searchWithProviders(ctx, query, o, nil, cfg)
 	}
-	if provider.Name != "auto" {
-		r, err := searchWithResolvedProvider(ctx, provider.Name, query, o)
+	if provider.Name != "auto" && provider.Name != "" {
+		r, err := searchWithResolvedProvider(ctx, provider.Name, query, o, cfg)
 		if err != nil {
 			return nil, err
 		}
 		return &AttributedSearchResponse{SearchResponse: r.SearchResponse, Provider: provider.Name}, nil
 	}
 	if !cfg.configured && cfg.routing != nil {
-		return searchWithConfiguredRouting(ctx, query, o, cfg.routing)
+		return searchWithConfiguredRouting(ctx, query, o, cfg.routing, cfg)
 	}
 	return searchAuto(ctx, query, o, cfg)
 }
 
 // autoOrder is the automatic provider order of the original.
-var autoOrder = []string{"searxng", "openai", "exa", "brave", "parallel", "tinyfish", "search1api", "searchinfinity", "querit", "tavily", "firecrawl", "jina", "serpdive", "kagi", "bocha", "ollama", "perplexity", "gemini"}
+var autoOrder = []string{"searxng", "openai", "exa", "brave", "parallel", "tinyfish", "searchinfinity", "querit", "tavily", "firecrawl", "jina", "kagi", "bocha", "ollama", "perplexity", "gemini"}
 
 func searchAuto(ctx context.Context, query string, o FullSearchOptions, cfg *searchConfig) (*AttributedSearchResponse, error) {
 	var fallbackErrors []string
+	var firstEmpty *AttributedSearchResponse
 	allowed := cfg.allowed
 	if allowed == nil {
 		allowed = ResolvedProviders
 	}
 	for _, p := range autoOrder {
-		if !sliceHas(allowed, p) || !isProviderAvailable(p) {
+		if cfg.retrievalOnly.Enabled && isModelSearchProvider(p) {
 			continue
 		}
-		r, err := searchWithResolvedProvider(ctx, p, query, o)
+		if !sliceHas(allowed, p) || !isProviderAvailable(p, cfg) {
+			continue
+		}
+		r, err := searchWithResolvedProvider(ctx, p, query, o, cfg)
 		if err != nil {
 			var credErr *CredentialResolutionError
 			if asUnsupported(err) != nil || errors.As(err, &credErr) && p == "exa" || isAbortError(err) {
@@ -635,18 +963,30 @@ func searchAuto(ctx context.Context, query string, o FullSearchOptions, cfg *sea
 			fallbackErrors = append(fallbackErrors, ProviderLabel(p)+": "+err.Error())
 			continue
 		}
-		return &AttributedSearchResponse{SearchResponse: r.SearchResponse, Provider: p}, nil
+		response := &AttributedSearchResponse{SearchResponse: r.SearchResponse, Provider: p}
+		if empty, _ := weakResult(&r.SearchResponse, nil); empty {
+			if firstEmpty == nil {
+				firstEmpty = response
+			}
+			continue
+		}
+		return response, nil
+	}
+	if firstEmpty != nil {
+		return firstEmpty, nil
 	}
 	if len(fallbackErrors) > 0 {
 		return nil, fmt.Errorf("Auto provider search failed:\n  - %s", strings.Join(fallbackErrors, "\n  - "))
 	}
-	// The original's list also names OpenAI/Codex, Gemini (API, Cloudflare gateway and Gemini Web
-	// browser cookies) and 20 more providers; none is ported, so only the ported ones are offered
-	// (docs/PORT.md, deliberate differences).
+	if cfg.retrievalOnly.Enabled {
+		skipped := modelProvidersSkippedByPolicy([]string{"openai", "gemini"}, cfg.allowedBeforePolicy)
+		if len(skipped) > 0 {
+			return nil, retrievalOnlyExhaustedError("search", skipped, cfg.retrievalOnly)
+		}
+	}
 	return nil, errors.New("No search provider available. Either:\n" +
-		"  1. Set braveApiKey, tavilyApiKey, serpdiveApiKey, kagiApiKey, perplexityApiKey, or exaApiKey in " + ConfigPath() + "\n" +
-		"  2. Set BRAVE_API_KEY, TAVILY_API_KEY, SERPDIVE_API_KEY, KAGI_API_KEY, PERPLEXITY_API_KEY, or EXA_API_KEY env vars\n" +
+		"  1. Set braveApiKey, tavilyApiKey, kagiApiKey, perplexityApiKey, or exaApiKey in " + ConfigPath() + "\n" +
+		"  2. Set BRAVE_API_KEY, TAVILY_API_KEY, KAGI_API_KEY, PERPLEXITY_API_KEY, or EXA_API_KEY env vars\n" +
 		"  3. Allow \"exa\" in webSearch.allowedProviders to use the keyless Exa MCP (queries go to mcp.exa.ai)\n" +
-		"  4. Explicitly select provider: \"duckduckgo\" for keyless DuckDuckGo search\n" +
-		"Other pi-web-access providers are not ported to this Go extension yet.")
+		"  4. Explicitly select provider: \"duckduckgo\" for keyless DuckDuckGo search, or a custom provider from customSearchProviders")
 }

@@ -150,7 +150,7 @@ func scriptedProc(t *testing.T) *fakeProc {
 	}
 	p.getModelsFn = func() (map[string]any, error) { return models([3]string{"test", "model", "Model"}), nil }
 	p.getLevelsFn = func() ([]string, error) { return []string{"off", "medium"}, nil }
-	p.getCommandsFn = func() (map[string]any, error) {
+	p.getCommandsFn = func(int) (map[string]any, error) {
 		return map[string]any{"commands": []any{map[string]any{"name": "skill:foo", "description": "Foo", "source": "skill"}}}, nil
 	}
 	return p
@@ -168,7 +168,7 @@ func TestServeInitialize(t *testing.T) {
 			"loadSession":         true,
 			"mcpCapabilities":     map[string]any{"http": false, "sse": false},
 			"promptCapabilities":  map[string]any{"image": true, "audio": false, "embeddedContext": false},
-			"sessionCapabilities": map[string]any{"list": map[string]any{}, "delete": map[string]any{}},
+			"sessionCapabilities": map[string]any{"list": map[string]any{}, "close": map[string]any{}, "delete": map[string]any{}},
 		})
 		info, _ := result["agentInfo"].(map[string]any)
 		if info["name"] != "pig-acp" || info["title"] != "PiG ACP adapter" || info["version"] == "" {
@@ -214,7 +214,7 @@ func TestServeInitialize(t *testing.T) {
 
 	t.Run("an unknown method is Method not found", func(t *testing.T) {
 		c := startServer(t, nil)
-		for _, m := range []string{"foo/bar", "session/fork", "session/resume", "session/close", "fs/read_text_file", "terminal/create"} {
+		for _, m := range []string{"foo/bar", "session/fork", "session/resume", "fs/read_text_file", "terminal/create"} {
 			resp := c.call(m, map[string]any{"sessionId": "s"})
 			if errCodeOf(resp) != -32601 {
 				t.Errorf("%s: response = %v", m, resp)
@@ -283,7 +283,7 @@ func TestServeSessionFlow(t *testing.T) {
 					kinds = append(kinds, u["sessionUpdate"].(string))
 					if u["sessionUpdate"] == "available_commands_update" {
 						cmds := u["availableCommands"].([]any)
-						if cmds[0].(map[string]any)["name"] != "skill:foo" || len(cmds) != 9 {
+						if cmds[0].(map[string]any)["name"] != "compact" || len(cmds) != 9 {
 							t.Errorf("commands = %v", cmds)
 						}
 					}
@@ -326,12 +326,10 @@ func TestServeSessionFlow(t *testing.T) {
 			}
 			u := m["params"].(map[string]any)["update"].(map[string]any)
 			if u["sessionUpdate"] == "agent_message_chunk" {
-				if s := u["content"].(map[string]any)["text"].(string); s == "Hello" || s == " world" {
-					text += s
-				}
+				text += u["content"].(map[string]any)["text"].(string)
 			}
 		}
-		if text != "Hello world" {
+		if !strings.Contains(text, "Hello world") {
 			t.Errorf("streamed %q", text)
 		}
 		if got := promptsOf(t, proc, 1); len(got) != 1 || got[0].Message != "hi" {

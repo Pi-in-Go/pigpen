@@ -7,8 +7,21 @@ import (
 
 func TestBusProtocol(t *testing.T) {
 	r := startRig(t)
-	t.Run("ping replies with the protocol version", func(t *testing.T) {
-		eq(t, r.request("subagents:rpc:ping", obj{}), obj{"success": true, "data": obj{"version": float64(2)}})
+	t.Run("ping replies with the protocol version and features", func(t *testing.T) {
+		reply := r.request("subagents:rpc:ping", obj{})
+		eq(t, reply["success"], true)
+		data := reply["data"].(map[string]any)
+		eq(t, data["version"], float64(2))
+		features := data["features"].([]any)
+		for _, want := range []string{"consume", "steer", "get", "list", "stop-settles", "notification-pending", "saved-records"} {
+			found := false
+			for _, f := range features {
+				if f == want {
+					found = true
+				}
+			}
+			eq(t, found, true)
+		}
 	})
 	t.Run("a reply reaches only its requester", func(t *testing.T) {
 		got := make(chan struct{}, 1)
@@ -43,7 +56,7 @@ func TestBusProtocol(t *testing.T) {
 		reply := r.request("subagents:rpc:spawn", obj{"type": "Explore", "prompt": "x"})
 		id := reply["data"].(map[string]any)["id"].(string)
 		r.fleet.wait(t, 2)
-		eq(t, r.request("subagents:rpc:stop", obj{"agentId": id}), obj{"success": true})
+		eq(t, r.request("subagents:rpc:stop", obj{"agentId": id}), obj{"success": true, "data": obj{"settled": true}})
 		<-r.app.mgr.get(id).done
 		eq(t, r.app.mgr.get(id).Status, statusStopped)
 		eq(t, r.request("subagents:rpc:stop", obj{"agentId": id}), obj{"success": false, "error": "Agent is not running"})

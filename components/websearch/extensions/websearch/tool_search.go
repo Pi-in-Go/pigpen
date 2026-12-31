@@ -2,6 +2,7 @@ package websearch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -13,45 +14,64 @@ import (
 // ResolveRequestedProvider is resolveRequestedProvider(): an explicit provider wins, else the
 // configured one, else auto. A provider outside webSearch.allowedProviders fails.
 func ResolveRequestedProvider(requested any) (ProviderSelection, error) {
-	if requested != nil {
-		sel, err := NormalizeSearchProviderSelection(requested, "provider")
-		if err != nil {
-			return sel, err
-		}
-		if !(sel.Name == "auto" && !sel.IsList()) {
-			allowed, err := AllowedSearchProviders()
-			if err != nil {
-				return sel, err
-			}
-			if err := AssertProviderSelectionAllowed(sel, "Requested provider", allowed); err != nil {
-				return sel, err
-			}
-			return sel, nil
-		}
-	}
-	root, err := ReadConfigRoot()
+	cfg, err := loadSearchConfig()
 	if err != nil {
 		return Auto, err
 	}
-	path := ConfigPath()
-	raw := root["searchProvider"]
-	if raw == nil {
-		raw = root["provider"]
+	sel, present, err := parseProviderArgument(requested, cfg.custom, cfg.allowed)
+	if err != nil {
+		return Auto, err
 	}
-	sel := Auto
-	if raw != nil {
-		if sel, err = NormalizeSearchProviderSelection(raw, "provider in "+path); err != nil {
+	if present && !(sel.Name == "auto" && !sel.IsList()) {
+		if err := AssertProviderSelectionAllowed(sel, "Requested provider", cfg.allowed); err != nil {
 			return sel, err
 		}
+		if err := assertNoModelSearchProviders(sel, "", cfg.retrievalOnly); err != nil {
+			return sel, err
+		}
+		return sel, nil
 	}
-	allowed, err := AllowedSearchProviders()
+	path := ConfigPath()
+	if err := AssertProviderSelectionAllowed(cfg.provider, "configured provider in "+path, cfg.allowed); err != nil {
+		return cfg.provider, err
+	}
+	if err := assertNoModelSearchProviders(cfg.provider, "configured provider in "+path, cfg.retrievalOnly); err != nil {
+		return cfg.provider, err
+	}
+	return cfg.provider, nil
+}
+
+// validateSearchModelOverride validates the per-call model parameter (a blank model counts as
+// omitted) and returns the trimmed model ID.
+func validateSearchModelOverride(providerArg, modelArg any, cfg *searchConfig) (string, error) {
+	if modelArg == nil {
+		return "", nil
+	}
+	if s, ok := modelArg.(string); ok {
+		if jsTrim(s) == "" {
+			return "", nil
+		}
+	} else {
+		return "", errors.New("model must be a non-empty model ID")
+	}
+	model := jsTrim(modelArg.(string))
+	selected, present, err := parseProviderArgument(providerArg, cfg.custom, cfg.allowed)
 	if err != nil {
-		return sel, err
+		return "", err
 	}
-	if err := AssertProviderSelectionAllowed(sel, "configured provider in "+path, allowed); err != nil {
-		return sel, err
+	if !present || selected.IsList() || selected.Name == "auto" || selected.Name == "all" || selected.Name == "" {
+		return "", errors.New("model requires one explicit provider: openai, xai, mistral, or gemini (API only); omitted, auto, all, and provider lists are ambiguous")
 	}
-	return sel, nil
+	if !sliceHas([]string{"openai", "xai", "mistral", "gemini"}, selected.Name) {
+		return "", fmt.Errorf(`model is not supported for provider %q; use openai, xai, mistral, or gemini (API only)`, selected.Name)
+	}
+	if err := AssertProviderSelectionAllowed(selected, "Requested provider", cfg.allowed); err != nil {
+		return "", err
+	}
+	if err := assertNoModelSearchProviders(selected, "", cfg.retrievalOnly); err != nil {
+		return "", err
+	}
+	return model, nil
 }
 
 func curatorProvider(sel ProviderSelection) string {
@@ -71,6 +91,15 @@ func searchOptionsFrom(params map[string]any, recency string) SearchOptions {
 	}
 	if b, ok := params["includeContent"].(bool); ok {
 		o.IncludeContent = b
+	}
+	if s, ok := params["objective"].(string); ok {
+		o.Objective = s
+	}
+	if s, ok := params["category"].(string); ok {
+		o.Category = s
+	}
+	if s, ok := params["model"].(string); ok {
+		o.Model = jsTrim(s)
 	}
 	return o
 }
@@ -103,7 +132,7 @@ func (r *Runtime) webSearch(ctx context.Context, params map[string]any, update f
 		return ToolOutput{}, err
 	}
 	var rawQueries []any
-	if qs, ok := params["queries"].([]any); ok {
+	if qs, ok := params["queries"].([]any); ok && len(qs) > 0 {
 		rawQueries = qs
 	} else if q, ok := params["query"].(string); ok {
 		for _, e := range expandQueryString(q) {
@@ -112,7 +141,7 @@ func (r *Runtime) webSearch(ctx context.Context, params map[string]any, update f
 	}
 	queries := normalizeQueryList(rawQueries)
 	var workflowInput any = params["workflow"]
-	if workflowInput == nil {
+	if workflowInput == nil && !r.cfg.RetrievalOnly.Enabled {
 		workflowInput = r.cfg.Root["workflow"]
 	}
 	workflow := resolveWebSearchWorkflow(workflowInput, r.hasUI(ctx))
@@ -121,15 +150,28 @@ func (r *Runtime) webSearch(ctx context.Context, params map[string]any, update f
 	if len(queries) == 0 {
 		return textOutput("Error: No query provided. Use 'query' or 'queries' parameter.", map[string]any{"error": "No query provided"}), nil
 	}
+	if r.cfg.RetrievalOnly.Enabled && workflow != "none" {
+		err := retrievalOnlyError(fmt.Sprintf("Workflow %q", workflow), r.cfg.RetrievalOnly)
+		return errorOutput(err.Error(), err.Error(), nil), nil
+	}
 	if workflow != "none" {
 		return ToolOutput{}, unsupported(fmt.Sprintf(`web_search workflow "%s" (the search curator and generated summaries)`, workflow))
 	}
 
+	cfgForModel, err := loadSearchConfig()
+	if err != nil {
+		return ToolOutput{}, err
+	}
+	model, err := validateSearchModelOverride(params["provider"], params["model"], cfgForModel)
+	if err != nil {
+		return ToolOutput{}, err
+	}
 	provider, err := ResolveRequestedProvider(params["provider"])
 	if err != nil {
 		return ToolOutput{}, err
 	}
 	opts := searchOptionsFrom(params, recency)
+	opts.Model = model
 	var (
 		progressMu sync.Mutex
 		completed  int
@@ -622,7 +664,7 @@ func (r *Runtime) sourceCheck(ctx context.Context, params map[string]any, _ func
 	if r.cfg.GetSearchContent {
 		getTool = r.cfg.Names.GetSearchContent
 	}
-	return textOutput(formatSourceCheckResult(artifact, getTool), map[string]any{"responseId": artifact.ID, "artifact": artifact, "sourceCount": len(artifact.Sources), "passageCount": len(artifact.Passages)}), nil
+	return textOutput(formatSourceCheckResult(artifact, getTool), map[string]any{"responseId": artifact.ID, "artifact": artifact, "sourceCount": len(artifact.Sources), "passageCount": len(artifact.Passages), "searchCount": len(queries)}), nil
 }
 
 func formatSourceCheckResult(a ResearchArtifact, getSearchContentTool string) string {

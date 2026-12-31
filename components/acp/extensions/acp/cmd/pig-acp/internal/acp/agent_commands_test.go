@@ -30,7 +30,7 @@ func modeAgent(state map[string]any, proc *fakeProc) (*Agent, *fakeConn) {
 	conn := newFakeConn()
 	proc.getStateFn = func() (map[string]any, error) { return state, nil }
 	a, _ := testAgent(conn)
-	a.sessions = &fakeSessions{session: &fakeSession{id: "s1", proc: proc}, anyID: true}
+	a.sessions = &fakeSessions{session: &fakeSession{id: "s1", proc: proc, conn: conn}, anyID: true}
 	return a, conn
 }
 

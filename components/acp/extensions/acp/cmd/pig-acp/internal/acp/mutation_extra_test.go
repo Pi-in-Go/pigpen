@@ -81,7 +81,7 @@ func TestMutationExtras(t *testing.T) {
 			}
 		}
 		s := newTestSession(cwdNow(t), proc, conn)
-		p := s.Prompt("hello", nil)
+		p := s.Prompt("hello", nil, nil)
 		settledTurn(proc)
 		wait(t, p)
 		if n := len(conn.ofKind("session_info_update")); n != 2 {

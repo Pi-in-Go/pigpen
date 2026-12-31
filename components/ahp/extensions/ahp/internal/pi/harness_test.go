@@ -29,6 +29,7 @@ type harnessOptions struct {
 	sessionRoot   string
 	replayBuffer  int
 	workingDir    string
+	metadata      *pi.MetadataStore
 }
 
 func startHarness(t *testing.T, o harnessOptions) *harness {
@@ -52,10 +53,14 @@ func startHarness(t *testing.T, o harnessOptions) *harness {
 	if workingDir == "" {
 		workingDir = t.TempDir()
 	}
+	metadata := o.metadata
+	if metadata == nil {
+		metadata, _ = pi.NewMetadataStore(t.TempDir())
+	}
 	h.services = pi.NewServices(pi.ServicesOptions{
 		Host: h.host, SessionRoot: h.root, DefaultWorkingDirectory: workingDir,
 		CreateBackend: o.createBackend, CreateSessionManager: pi.PersistentStorage(filepath.Join(h.root, "created")),
-		DeleteFile: deleteFile,
+		DeleteFile: deleteFile, Metadata: metadata,
 	})
 	h.host.Serve(h.services.Capabilities())
 	return h

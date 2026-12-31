@@ -25,6 +25,7 @@ type StopReason string
 // Stop reasons.
 const (
 	StopEndTurn   StopReason = "end_turn"
+	StopMaxTokens StopReason = "max_tokens"
 	StopCancelled StopReason = "cancelled"
 	StopError     StopReason = "error"
 )
@@ -112,8 +113,12 @@ type Conn interface {
 // Proc is the pi RPC child process as the session sees it (pirpc.Process implements it).
 type Proc interface {
 	OnEvent(handler func(Event)) (unsubscribe func())
-	Prompt(message string, images []Image) error
+	OnExit(handler func(error)) (unsubscribe func())
+	// Prompt sends a prompt and returns pig's disposition ("started", "queued", "handled" or "").
+	Prompt(message string, images []Image) (string, error)
 	Abort() error
+	Steer(message string, images []Image) error
+	ClearQueue() error
 	GetState() (map[string]any, error)
 	GetAvailableModels() (map[string]any, error)
 	SetModel(provider, modelID string) error
@@ -130,7 +135,8 @@ type Proc interface {
 	// ExportHTML returns the path pig wrote; outputPath "" lets pig choose.
 	ExportHTML(outputPath string) (string, error)
 	GetMessages() (map[string]any, error)
-	GetCommands() (map[string]any, error)
+	// GetCommands asks for get_commands; timeoutMs 0 waits without a limit.
+	GetCommands(timeoutMs int) (map[string]any, error)
 	SendExtensionUIResponse(resp map[string]any) error
 	Dispose()
 }
@@ -168,21 +174,28 @@ type ActiveSession interface {
 	Cwd() string
 	Proc() Proc
 	// Prompt starts the turn now, or queues it behind the running one.
-	Prompt(message string, images []Image) <-chan TurnResult
+	Prompt(message string, images []Image, title *string) <-chan TurnResult
+	// Steer injects a message into the running turn.
+	Steer(message string, images []Image) error
 	Cancel() error
 	WasCancelRequested() bool
+	IsRunning() bool
+	IsClosed() bool
+	Dispose()
 	PublishContextUsage()
 	SetStartupInfo(text string)
 	SendStartupInfoIfPending()
+	Announce(replayedHistory []any)
+	PublishTitle(title *string, updatedAt *string)
+	SetSessionName(name string) error
 }
 
 // SessionCreateParams describe a session to create or restore.
 type SessionCreateParams struct {
-	Cwd          string
-	McpServers   []any
-	Conn         Conn
-	FileCommands []FileSlashCommand
-	PiCommand    string
+	Cwd        string
+	McpServers []any
+	Conn       Conn
+	PiCommand  string
 	// Proc is set when restoring around an already started child.
 	Proc Proc
 }

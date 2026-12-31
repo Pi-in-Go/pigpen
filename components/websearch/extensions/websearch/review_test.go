@@ -104,7 +104,7 @@ func TestReviewGuidanceNamesOnlyPortedOptions(t *testing.T) {
 		useNet(t, func(netCall) netReply { return netReply{Status: 500} })
 		_, err := Search(bg(), "q", FullSearchOptions{Provider: Auto})
 		wantErr(t, err, `^No search provider available`)
-		for _, want := range []string{"braveApiKey", "tavilyApiKey", "serpdiveApiKey", "perplexityApiKey", "exaApiKey", "BRAVE_API_KEY", "EXA_API_KEY", `"duckduckgo"`} {
+		for _, want := range []string{"braveApiKey", "tavilyApiKey", "kagiApiKey", "perplexityApiKey", "exaApiKey", "BRAVE_API_KEY", "EXA_API_KEY", `"duckduckgo"`} {
 			if !strings.Contains(err.Error(), want) {
 				t.Fatalf("%q missing from %q", want, err.Error())
 			}

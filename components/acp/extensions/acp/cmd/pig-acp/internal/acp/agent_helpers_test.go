@@ -13,6 +13,7 @@ type fakeSession struct {
 	mu          sync.Mutex
 	id, cwd     string
 	proc        Proc
+	conn        Conn
 	promptFn    func(msg string, images []Image) TurnResult
 	prompts     []promptCall
 	startupInfo []string
@@ -41,7 +42,26 @@ func (s *fakeSession) SendStartupInfoIfPending() {
 	s.startupSent++
 	s.mu.Unlock()
 }
-func (s *fakeSession) Prompt(message string, images []Image) <-chan TurnResult {
+func (s *fakeSession) Steer(message string, images []Image) error    { return nil }
+func (s *fakeSession) IsRunning() bool                               { return false }
+func (s *fakeSession) IsClosed() bool                                { return false }
+func (s *fakeSession) Dispose()                                      {}
+func (s *fakeSession) Announce([]any)                                { s.SendStartupInfoIfPending() }
+func (s *fakeSession) PublishTitle(title *string, updatedAt *string) {}
+func (s *fakeSession) SetSessionName(name string) error {
+	if s.proc == nil {
+		return nil
+	}
+	if err := s.proc.SetSessionName(name); err != nil {
+		return err
+	}
+	if c, ok := s.conn.(*fakeConn); ok && c != nil {
+		now := nowISO()
+		_ = c.SessionUpdate(s.id, Update{"sessionUpdate": "session_info_update", "title": name, "updatedAt": now})
+	}
+	return nil
+}
+func (s *fakeSession) Prompt(message string, images []Image, title *string) <-chan TurnResult {
 	s.mu.Lock()
 	s.prompts = append(s.prompts, promptCall{message, images})
 	fn := s.promptFn

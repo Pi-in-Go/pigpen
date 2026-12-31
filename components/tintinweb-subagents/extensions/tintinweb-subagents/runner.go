@@ -23,27 +23,37 @@ import (
 
 // childSpec is what a child is started with.
 type childSpec struct {
-	Prompt       string
-	SystemPrompt string
-	PromptMode   string // "replace" or "append"
-	Model        string
-	Thinking     string
-	Tools        []string // nil: the child's default tools
-	Cwd          string
-	MaxTurns     int
-	GraceTurns   int  // turns allowed after the wrap-up steer before the run is aborted (0: the default, 5)
-	Isolated     bool // no extensions (and so no extension tools) in the child
+	Prompt          string
+	SystemPrompt    string
+	PromptMode      string // "replace" or "append"
+	Model           string
+	Thinking        string
+	Tools           []string // nil: the child's default tools
+	McpToolPatterns []string // bare mcp__ entries from the agent's tools:
+	DisallowedTools []string // denied tools (--exclude-tools)
+	Cwd             string
+	MaxTurns        int
+	GraceTurns      int    // turns allowed after the wrap-up steer before the run is aborted (0: the default, 5)
+	Isolated        bool   // no extensions (and so no extension tools) in the child
+	Isolation       string // "off" or "worktree"
+	SessionDir      string // persisted child session directory, when persisted
+	PersistSession  bool   // keep the child's session instead of --no-session
+	CacheRetention  string // none, short, long or inherit (the PI_CACHE_RETENTION env value when not inherit)
 }
 
 // childResult is what a finished child reports.
 type childResult struct {
-	Text      string
-	ToolUses  int
-	Tokens    int
-	Turns     int
-	WrappedUp bool   // steered to wrap up at the turn limit. upstream: agent-runner.ts `steered`
-	Aborted   bool   // aborted after the grace turns past the limit. upstream: agent-runner.ts `aborted`
-	Failure   string // the final turn failed (a provider error, or the output limit with no text). upstream: finalTurnError
+	Text                              string
+	ToolUses                          int
+	Tokens                            int
+	InputTokens, OutputTokens         int
+	CacheReadTokens, CacheWriteTokens int
+	Cost                              float64
+	SessionFile                       string
+	Turns                             int
+	WrappedUp                         bool   // steered to wrap up at the turn limit. upstream: agent-runner.ts `steered`
+	Aborted                           bool   // aborted after the grace turns past the limit. upstream: agent-runner.ts `aborted`
+	Failure                           string // the final turn failed (a provider error, the output limit with no text, or an abort). upstream: finalTurnError
 }
 
 // defaultGraceTurns is how many turns past the limit an agent that was told to wrap up may take before it is
@@ -119,7 +129,13 @@ func isPig(path string) bool {
 
 // childArgs is the command line of a child. upstream: agent-runner.ts (the session options the child is given).
 func childArgs(spec childSpec) []string {
-	args := []string{"--mode", "rpc", "--no-session"}
+	args := []string{"--mode", "rpc"}
+	if !spec.PersistSession {
+		args = append(args, "--no-session")
+	}
+	if spec.SessionDir != "" {
+		args = append(args, "--session-dir", spec.SessionDir)
+	}
 	if spec.Isolated {
 		args = append(args, "--no-extensions")
 	}
@@ -129,12 +145,20 @@ func childArgs(spec childSpec) []string {
 	if spec.Thinking != "" {
 		args = append(args, "--thinking", spec.Thinking)
 	}
-	if spec.Tools != nil {
-		if len(spec.Tools) == 0 {
+	toolEntries := append([]string{}, spec.Tools...)
+	if spec.Tools == nil && len(spec.McpToolPatterns) > 0 {
+		toolEntries = append(toolEntries, "*")
+	}
+	toolEntries = append(toolEntries, spec.McpToolPatterns...)
+	if spec.Tools != nil || len(spec.McpToolPatterns) > 0 {
+		if len(toolEntries) == 0 {
 			args = append(args, "--no-tools")
 		} else {
-			args = append(args, "--tools", strings.Join(spec.Tools, ","))
+			args = append(args, "--tools", strings.Join(toolEntries, ","))
 		}
+	}
+	if len(spec.DisallowedTools) > 0 {
+		args = append(args, "--exclude-tools", strings.Join(spec.DisallowedTools, ","))
 	}
 	if strings.TrimSpace(spec.SystemPrompt) != "" {
 		if spec.PromptMode == "append" {
@@ -179,7 +203,12 @@ func startRPCChild(ctx context.Context, spec childSpec) (child, error) {
 	}
 	cmd := exec.CommandContext(ctx, bin, childArgs(spec)...)
 	cmd.Dir = spec.Cwd
-	cmd.Env = append(os.Environ(), depthEnv+"=1")
+	env := os.Environ()
+	if spec.CacheRetention != "" && spec.CacheRetention != "inherit" {
+		env = slices.DeleteFunc(env, func(kv string) bool { return strings.HasPrefix(kv, "PI_CACHE_RETENTION=") })
+		env = append(env, "PI_CACHE_RETENTION="+spec.CacheRetention)
+	}
+	cmd.Env = append(env, depthEnv+"=1")
 	setProcessGroup(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -354,9 +383,19 @@ func (c *rpcChild) wait() (*childResult, error) {
 			if t, ok := d["tokens"].(map[string]any); ok {
 				f, _ := t["total"].(float64)
 				res.Tokens = int(f)
+				res.InputTokens = int(numberOf(t["input"]))
+				res.OutputTokens = int(numberOf(t["output"]))
+				res.CacheReadTokens = int(numberOf(t["cacheRead"]))
+				res.CacheWriteTokens = int(numberOf(t["cacheWrite"]))
 			}
 			if f, ok := d["toolCalls"].(float64); ok {
 				res.ToolUses = int(f)
+			}
+			if f, ok := d["cost"].(float64); ok {
+				res.Cost = f
+			}
+			if sf, ok := d["sessionFile"].(string); ok {
+				res.SessionFile = sf
 			}
 		}
 	}
@@ -368,6 +407,13 @@ func (c *rpcChild) wait() (*childResult, error) {
 		if res.Failure == "" {
 			res.Failure = "provider error with no output"
 		}
+	case c.lastStop == "aborted":
+		// A child whose own extension called abort() failed the run; a stop or turn-limit abort we caused is
+		// ranked above this failure by the manager. upstream: agent-runner.ts finalTurnError.
+		res.Failure = strings.TrimSpace(c.lastError)
+		if res.Failure == "" {
+			res.Failure = "run was aborted"
+		}
 	case c.lastStop == "length" && strings.TrimSpace(c.lastText) == "":
 		res.Failure = "run hit the output token limit before producing any text"
 	}
@@ -378,6 +424,11 @@ func (c *rpcChild) wait() (*childResult, error) {
 	c.stdin.Close()
 	terminate(c.cmd)
 	return res, nil
+}
+
+func numberOf(v any) float64 {
+	f, _ := v.(float64)
+	return f
 }
 
 // assistantText joins the text parts of an assistant message's content.

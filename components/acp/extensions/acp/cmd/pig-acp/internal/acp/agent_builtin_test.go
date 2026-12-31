@@ -14,7 +14,7 @@ import (
 func builtinAgent(t *testing.T, proc *fakeProc, cwd string) (*Agent, *fakeConn) {
 	conn := newFakeConn()
 	a, _ := testAgent(conn)
-	a.sessions = &fakeSessions{session: &fakeSession{id: "s1", cwd: cwd, proc: proc}, anyID: true}
+	a.sessions = &fakeSessions{session: &fakeSession{id: "s1", cwd: cwd, proc: proc, conn: conn}, anyID: true}
 	return a, conn
 }
 
@@ -341,7 +341,7 @@ func TestAgentCommandsAdvertised(t *testing.T) {
 		proc.getStateFn = func() (map[string]any, error) {
 			return map[string]any{"thinkingLevel": "medium", "model": map[string]any{"provider": "test", "id": "model"}}, nil
 		}
-		proc.getCommandsFn = func() (map[string]any, error) {
+		proc.getCommandsFn = func(int) (map[string]any, error) {
 			return map[string]any{"commands": []any{
 				map[string]any{"name": "ext", "description": "E", "source": "extension"},
 				map[string]any{"name": "review", "description": "R", "source": "prompt"},
@@ -361,12 +361,12 @@ func TestAgentCommandsAdvertised(t *testing.T) {
 		for _, c := range ups[0].Update["availableCommands"].([]AvailableCommand) {
 			names = append(names, c.Name)
 		}
-		want := "review,compact,autocompact,export,session,name,steering,follow-up,changelog"
+		want := "compact,autocompact,export,session,name,steering,follow-up,changelog,ext,review"
 		if strings.Join(names, ",") != want {
 			t.Errorf("commands = %v", names)
 		}
 	})
-	t.Run("session/new falls back to the prompt template files when get_commands fails", func(t *testing.T) {
+	t.Run("session/new advertises only its built-in commands when get_commands fails", func(t *testing.T) {
 		dir := t.TempDir()
 		write(t, filepath.Join(dir, "prompts", "hello.md"), "---\ndescription: Say hello\n---\nHello $1\n")
 		withAgentDir(t, dir)
@@ -380,8 +380,12 @@ func TestAgentCommandsAdvertised(t *testing.T) {
 		}
 		sch.drain()
 		cmds := conn.ofKind("available_commands_update")[0].Update["availableCommands"].([]AvailableCommand)
-		if cmds[0].Name != "hello" || cmds[0].Description != "Say hello (user)" {
-			t.Errorf("commands = %+v", cmds)
+		var names []string
+		for _, c := range cmds {
+			names = append(names, c.Name)
+		}
+		if strings.Join(names, ",") != "compact,autocompact,export,session,name,steering,follow-up,changelog" {
+			t.Errorf("commands = %v", names)
 		}
 	})
 	t.Run("skill commands are hidden when enableSkillCommands is false", func(t *testing.T) {
@@ -391,7 +395,7 @@ func TestAgentCommandsAdvertised(t *testing.T) {
 		conn := newFakeConn()
 		proc := newFakeProc()
 		proc.getStateFn = func() (map[string]any, error) { return map[string]any{"thinkingLevel": "medium"}, nil }
-		proc.getCommandsFn = func() (map[string]any, error) {
+		proc.getCommandsFn = func(int) (map[string]any, error) {
 			return map[string]any{"commands": []any{map[string]any{"name": "skill:foo", "source": "skill"}, map[string]any{"name": "y", "source": "prompt"}}}, nil
 		}
 		a, sch := testAgent(conn)
@@ -416,7 +420,7 @@ func TestNewSessionPolicies(t *testing.T) {
 			t.Errorf("err = %v", err)
 		}
 	})
-	t.Run("session/new keeps one live pi child per connection", func(t *testing.T) {
+	t.Run("session/new preserves a running neighbor session", func(t *testing.T) {
 		proc := newFakeProc()
 		proc.getStateFn = func() (map[string]any, error) { return map[string]any{"thinkingLevel": "medium"}, nil }
 		sessions := &fakeSessions{session: &fakeSession{id: "s1", cwd: cwdNow(t), proc: proc}}
@@ -425,8 +429,8 @@ func TestNewSessionPolicies(t *testing.T) {
 		if _, err := a.NewSession(newSessionReq(cwdNow(t))); err != nil {
 			t.Fatal(err)
 		}
-		if len(sessions.closeOthers) != 1 || sessions.closeOthers[0] != "s1" {
-			t.Errorf("closeAllExcept = %v", sessions.closeOthers)
+		if len(sessions.closeOthers) != 0 {
+			t.Errorf("session/new closed other sessions: %v", sessions.closeOthers)
 		}
 	})
 	t.Run("session/load rejects a relative cwd and an unknown session", func(t *testing.T) {

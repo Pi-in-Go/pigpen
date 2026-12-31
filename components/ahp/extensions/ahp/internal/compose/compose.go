@@ -53,7 +53,9 @@ type Options struct {
 	AdoptForeignTurns  bool
 	AgentDir           string
 	ProjectTrustPolicy pi.ProjectTrustPolicy
-	Log                func(format string, args ...any)
+	// Metadata persists host-owned session metadata such as read/archive flags.
+	Metadata *pi.MetadataStore
+	Log      func(format string, args ...any)
 
 	// Filesystem and Terminals are nil unless the user opted in.
 	Filesystem *FilesystemOptions
@@ -107,7 +109,7 @@ func Build(opts Options) (*Built, error) {
 	sessions := pi.NewServices(pi.ServicesOptions{
 		Host: h, SessionRoot: opts.SessionRoot, DefaultWorkingDirectory: opts.WorkingDirectory,
 		CreateBackend: opts.CreateBackend, CreateSessionManager: opts.CreateSessionManager,
-		DefaultSelection: opts.DefaultSelection, DeleteFile: deleteFile, WrapStore: opts.WrapStore, AdoptForeignTurns: opts.AdoptForeignTurns, Log: logf,
+		DefaultSelection: opts.DefaultSelection, DeleteFile: deleteFile, WrapStore: opts.WrapStore, AdoptForeignTurns: opts.AdoptForeignTurns, Metadata: opts.Metadata, Log: logf,
 	})
 	built := &Built{Host: h, Sessions: sessions}
 

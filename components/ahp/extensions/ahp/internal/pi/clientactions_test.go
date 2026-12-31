@@ -144,9 +144,7 @@ func TestPiClientActionPolicy(t *testing.T) {
 			"chat/pendingMessageRemoved", "chat/queuedMessagesReordered", "chat/draftChanged",
 			"chat/inputAnswerChanged", "chat/inputCompleted", "chat/truncated",
 			"terminal/input", "terminal/resized", "terminal/claimed", "terminal/titleChanged", "terminal/cleared",
-			// Client-dispatchable in the pinned spec commit but absent from the npm 0.9.0 package
-			// upstream tested against (see PORT.md); this host refuses both.
-			"chat/isArchivedChanged", "session/mcpServerBackgroundRequested",
+			"chat/isArchivedChanged", "chat/isReadChanged", "session/mcpServerBackgroundRequested",
 		}
 		sort.Strings(expected)
 		sameJSON(t, actual, expected, "client-dispatchable actions on served channels")
@@ -182,9 +180,6 @@ func TestPiClientActionPolicy(t *testing.T) {
 		for _, typ := range []string{"session/mcpServerStartRequested", "session/mcpServerStopRequested", "session/mcpServerBackgroundRequested"} {
 			f.expectRejected(session, obj{"type": typ, "id": "mcp"}, `MCP servers`)
 		}
-		f.expectRejected(session, obj{"type": "session/isReadChanged", "isRead": false}, `read or archive state`)
-		f.expectRejected(session, obj{"type": "session/isArchivedChanged", "isArchived": true}, `read or archive state`)
-		f.expectRejected(chat, obj{"type": "chat/isArchivedChanged", "isArchived": true}, `read or archive state`)
 		f.expectRejected(session, obj{"type": "session/configChanged", "config": obj{"probe": true}}, `no mutable configuration`)
 		for _, a := range []obj{
 			{"type": "chat/toolCallConfirmed", "turnId": "turn", "toolCallId": "tool", "approved": false, "reason": "denied"},
@@ -206,6 +201,10 @@ func TestPiClientActionPolicy(t *testing.T) {
 		f.expectRejected(chat, obj{"type": "chat/turnStarted", "turnId": "malformed", "startedAt": "2025-01-01T00:00:00.000Z",
 			"message": obj{"text": 42, "origin": obj{"kind": "user"}}}, `requires text and an origin`)
 		f.expectRejected(chat, obj{"type": "chat/queuedMessagesReordered", "order": []any{42}}, `order must be an array of ids`)
+		f.expectRejected(session, obj{"type": "session/isReadChanged", "isRead": "yes"}, `read flag must be a boolean`)
+		f.expectRejected(session, obj{"type": "session/isArchivedChanged", "isArchived": 1}, `archive flag must be a boolean`)
+		f.expectRejected(chat, obj{"type": "chat/isArchivedChanged", "isArchived": "yes"}, `archive flag must be a boolean`)
+		f.expectRejected(chat, obj{"type": "chat/isReadChanged", "isRead": "yes"}, `read flag must be a boolean`)
 	})
 
 	twin.Run(t, "client-actions", "validates turn and user-message invariants", func(t *testing.T) {
@@ -225,12 +224,16 @@ func TestPiClientActionPolicy(t *testing.T) {
 		f.expectRejected(chat, obj{"type": "chat/draftChanged", "draft": customAgent}, `custom agents`)
 		f.expectRejected(chat, obj{"type": "chat/turnStarted", "turnId": "queued-turn", "startedAt": at, "message": userMessage("queued"), "queuedMessageId": "client-owned"}, `Only the host can start a queued message`)
 		f.expectRejected(chat, obj{"type": "chat/turnCancelled", "turnId": "absent", "duration": 0}, `No matching active turn`)
-		f.expectRejected(chat, obj{"type": "chat/pendingMessageRemoved", "kind": "queued", "id": "absent"}, `No matching queued message`)
+		f.expectRejected(chat, obj{"type": "chat/pendingMessageRemoved", "kind": "queued", "id": "absent"}, `No matching pending message`)
 		f.h.host.DispatchServerAction(chat, ahptypes.StateAction{Value: &ahptypes.ChatPendingMessageSetAction{
 			Type: ahptypes.ActionTypeChatPendingMessageSet, Kind: ahptypes.PendingMessageKindSteering, Id: "steering",
 			Message: ahptypes.Message{Text: "steer", Origin: ahptypes.MessageOrigin{Kind: ahptypes.MessageKindUser}},
 		}})
-		f.expectRejected(chat, obj{"type": "chat/pendingMessageRemoved", "kind": "steering", "id": "steering"}, `cannot be withdrawn`)
+		// With no agent attached this host holds no steering message, so the user may withdraw it.
+		seq := f.client.Dispatch(chat, obj{"type": "chat/pendingMessageRemoved", "kind": "steering", "id": "steering"})
+		if env := f.client.NextEnvelope(chat, seq); env.RejectionReason != nil {
+			t.Fatalf("withdrawing unheld steering rejected: %s", *env.RejectionReason)
+		}
 		f.h.host.DispatchServerAction(chat, ahptypes.StateAction{Value: &ahptypes.ChatTurnStartedAction{
 			Type: ahptypes.ActionTypeChatTurnStarted, TurnId: "active", StartedAt: at,
 			Message: ahptypes.Message{Text: "active", Origin: ahptypes.MessageOrigin{Kind: ahptypes.MessageKindUser}},

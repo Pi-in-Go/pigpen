@@ -176,15 +176,19 @@ func sortStrings(s []string) {
 
 func TestUpstream_web_search_concurrency(t *testing.T) {
 	tw(t, "web-search-concurrency", "web_search bounds batch concurrency and preserves query order", func(t *testing.T) {
-		adapted(t, "provider brave instead of xcrawl (not ported); the summary-review half runs the curator, a named gap")
+		adapted(t, "provider tavily instead of xcrawl (not ported; Brave is rate-limit serialized); the summary-review half runs the curator, a named gap")
 		r, _ := started(t, `{}`)
-		t.Setenv("BRAVE_API_KEY", "brave-test-key")
+		t.Setenv("TAVILY_API_KEY", "tavily-test-key")
 		delays := map[string]time.Duration{"q1": 90, "q2": 70, "q3": 50, "q4": 30, "q5": 10}
 		var active, maxActive int32
 		var mu sync.Mutex
 		var startedQ, completedQ []string
 		useNet(t, func(c netCall) netReply {
-			q := query(c.URL, "q")
+			var body struct {
+				Query string `json:"query"`
+			}
+			_ = json.Unmarshal([]byte(c.Body), &body)
+			q := body.Query
 			mu.Lock()
 			startedQ = append(startedQ, q)
 			mu.Unlock()
@@ -200,11 +204,11 @@ func TestUpstream_web_search_concurrency(t *testing.T) {
 			mu.Lock()
 			completedQ = append(completedQ, q)
 			mu.Unlock()
-			return reply(200, braveBody([3]string{q, "https://example.com/" + q, q}))
+			return reply(200, tavilyBody(q, map[string]string{"title": q, "url": "https://example.com/" + q, "content": q}))
 		})
 		var updates []map[string]any
 		var um sync.Mutex
-		res, err := mustTool(t, r, "web_search").Execute(bg(), map[string]any{"queries": []any{"q1", "q2", "q3", "q4", "q5"}, "provider": "brave", "workflow": "none"},
+		res, err := mustTool(t, r, "web_search").Execute(bg(), map[string]any{"queries": []any{"q1", "q2", "q3", "q4", "q5"}, "provider": "tavily", "workflow": "none"},
 			func(o ToolOutput) { um.Lock(); updates = append(updates, o.Details); um.Unlock() })
 		noErr(t, err)
 		if atomic.LoadInt32(&maxActive) != 3 {
@@ -229,7 +233,7 @@ func TestUpstream_web_search_concurrency(t *testing.T) {
 		if last != 1.0 {
 			t.Fatalf("last progress %v", last)
 		}
-		matchRE(t, `concurrently \(up to three at a time\)`, prop(t, mustTool(t, r, "web_search"), "queries")["description"].(string))
+		matchRE(t, `up to 3 run at once`, prop(t, mustTool(t, r, "web_search"), "queries")["description"].(string))
 	})
 }
 

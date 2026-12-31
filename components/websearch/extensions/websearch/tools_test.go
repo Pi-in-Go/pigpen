@@ -230,10 +230,10 @@ func TestUpstream_tool_registration_config(t *testing.T) {
 	tw(t, F, "default public execution tool definitions retain their compatibility hashes", func(t *testing.T) {
 		r, _ := newRuntime(t, `{}`)
 		want := map[string]string{
-			"web_search":         "95cd4927bf650e40ac05dce1a348fa70bb4d6f99b10bf7ba6f70a54f0114a81c",
-			"source_check":       "0097da0793440b4af40fdde4d6e3efa256e0fb8d4cb52ced3da7958ead268581",
-			"fetch_content":      "0082465bae0f184988fd37fe152cad9c7a236e410747ba6770013895a28978d4",
-			"get_search_content": "e1c7597fc085a811c0c6fcde365a96571c275c70b93a48206a38be06a7a45a5f",
+			"web_search":         "f730bc880206fb65e348187e6c8f71d58b784e6972e8c6646791159dbf5aebf8",
+			"source_check":       "453a9439e1af2c40d6dbcbd7ae078c08f18143637655b417ef1e7a04bd215ab2",
+			"fetch_content":      "e073befe7913934aa076de25a6ba4a9e7024da3799dcfd57d11eb272b2e26e18",
+			"get_search_content": "695e44792a068761eccef5223377814077bb0074368b5780059f12b0c01f62d4",
 		}
 		for name, hash := range want {
 			s := mustTool(t, r, name)
@@ -309,7 +309,7 @@ func TestUpstream_tool_registration_config(t *testing.T) {
 	tw(t, F, "tool config rejects invalid, duplicate, or reserved names and unknown toolActivation", func(t *testing.T) {
 		matchRE(t, `toolNames\.webSearch`, regErr(t, `{"toolNames":{"webSearch":"1bad"}}`).Error())
 		matchRE(t, `duplicates`, regErr(t, `{"toolNames":{"webSearch":"same_name","fetchContent":"same_name"}}`).Error())
-		matchRE(t, `toolActivation.*"dynamic" or "eager"`, regErr(t, `{"toolActivation":"lazy"}`).Error())
+		matchRE(t, `toolActivation.*"auto", "dynamic", "eager", or "none"`, regErr(t, `{"toolActivation":"lazy"}`).Error())
 		// Upstream matches /web_enable.*reserved/i against the child's stderr, where the thrown source
 		// line puts "web_enable" first; the message itself reads "reserved loader name web_enable".
 		matchRE(t, `(?i)reserved loader name web_enable`, regErr(t, `{"toolNames":{"webSearch":"web_enable"}}`).Error())

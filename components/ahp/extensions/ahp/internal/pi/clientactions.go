@@ -9,6 +9,7 @@ import (
 
 	"github.com/MichaelKinsy/pigpen/ahp/internal/host"
 	"github.com/MichaelKinsy/pigpen/ahp/internal/mapper"
+	"github.com/MichaelKinsy/pigpen/ahp/internal/wire"
 )
 
 // unsupportedClientActionReason is the policy for client-dispatchable actions this host does not
@@ -31,9 +32,6 @@ func unsupportedClientActionReason(actionType string) string {
 		// like their siblings (see PORT.md).
 		t(ahptypes.ActionTypeSessionMcpServerBackgroundRequested):
 		return "This host does not support MCP servers"
-	case t(ahptypes.ActionTypeSessionIsReadChanged), t(ahptypes.ActionTypeSessionIsArchivedChanged),
-		t(ahptypes.ActionTypeChatIsArchivedChanged): // chat/isArchivedChanged: newer than upstream's spec, see above
-		return "This host does not persist read or archive state"
 	case t(ahptypes.ActionTypeSessionConfigChanged):
 		return "This session has no mutable configuration"
 	case t(ahptypes.ActionTypeChatToolCallConfirmed), t(ahptypes.ActionTypeChatToolCallComplete),
@@ -93,6 +91,28 @@ func (r *Registry) validateClientAction(channel string, action host.ClientAction
 		if _, ok := str("title"); !ok {
 			return "A session title must be a string"
 		}
+	case string(ahptypes.ActionTypeSessionIsArchivedChanged):
+		if _, ok := raw["isArchived"].(bool); !ok {
+			return "The archive flag must be a boolean"
+		}
+		if _, ok := wire.SessionIDFromURI(channel); !ok {
+			return "This session is unavailable"
+		}
+	case string(ahptypes.ActionTypeSessionIsReadChanged):
+		if _, ok := raw["isRead"].(bool); !ok {
+			return "The read flag must be a boolean"
+		}
+		if _, ok := wire.SessionIDFromURI(channel); !ok {
+			return "This session is unavailable"
+		}
+	case string(ahptypes.ActionTypeChatIsArchivedChanged):
+		if _, ok := raw["isArchived"].(bool); !ok {
+			return "The archive flag must be a boolean"
+		}
+	case string(ahptypes.ActionTypeChatIsReadChanged):
+		if _, ok := raw["isRead"].(bool); !ok {
+			return "The read flag must be a boolean"
+		}
 	case string(ahptypes.ActionTypeChatTurnStarted):
 		_, okID := str("turnId")
 		_, okAt := str("startedAt")
@@ -118,32 +138,54 @@ func (r *Registry) validateClientAction(channel string, action host.ClientAction
 			return "No matching active turn to cancel"
 		}
 	case string(ahptypes.ActionTypeChatPendingMessageSet):
-		_, okID := str("id")
+		id, okID := str("id")
 		kind, _ := str("kind")
 		if !okID || (kind != string(ahptypes.PendingMessageKindSteering) && kind != string(ahptypes.PendingMessageKindQueued)) {
 			return "A pending message requires an id and supported kind"
 		}
-		return userMessageRejectionReason(plain(raw["message"]), "A client can only queue a user message")
+		if reason := userMessageRejectionReason(plain(raw["message"]), "A client can only queue a user message"); reason != "" {
+			return reason
+		}
+		if driver := sessionDriver(session); driver != nil && driver.HoldsSteering(id) {
+			// Repeating what Pi already has changes nothing; anything else would.
+			var held *ahptypes.PendingMessage
+			if chat != nil {
+				for i := range chat.QueuedMessages {
+					if chat.QueuedMessages[i].Id == id {
+						held = &chat.QueuedMessages[i]
+						break
+					}
+				}
+			}
+			if held != nil && kind == string(ahptypes.PendingMessageKindSteering) && sameMessageJSON(held.Message, plain(raw["message"])) {
+				return ""
+			}
+			return "A steering message cannot be changed once pi has it"
+		}
 	case string(ahptypes.ActionTypeChatPendingMessageRemoved):
 		id, okID := str("id")
 		if !okID {
 			return "A pending message removal requires an id"
 		}
 		kind, _ := str("kind")
-		if kind == string(ahptypes.PendingMessageKindSteering) {
-			return "A steering message cannot be withdrawn after pi has queued it"
-		}
-		if kind != string(ahptypes.PendingMessageKindQueued) {
+		if kind != string(ahptypes.PendingMessageKindSteering) && kind != string(ahptypes.PendingMessageKindQueued) {
 			return "Unsupported pending message kind"
+		}
+		if driver := sessionDriver(session); driver != nil && driver.HoldsSteering(id) {
+			return "A steering message cannot be withdrawn once pi has it"
 		}
 		if chat != nil {
 			for _, m := range chat.QueuedMessages {
-				if m.Id == id {
+				mk := m.Kind
+				if mk == "" {
+					mk = ahptypes.PendingMessageKindQueued
+				}
+				if m.Id == id && string(mk) == kind {
 					return ""
 				}
 			}
 		}
-		return "No matching queued message to remove"
+		return "No matching pending message to remove"
 	case string(ahptypes.ActionTypeChatQueuedMessagesReordered):
 		order, ok := raw["order"].([]any)
 		if ok {
@@ -190,6 +232,27 @@ func (r *Registry) validateClientAction(channel string, action host.ClientAction
 
 // plain converts json.Number values to float64 so the shared message checks (written over
 // standard decoded JSON) see numbers as they expect.
+func sessionDriver(session *LiveSession) *ChatDriver {
+	if session == nil {
+		return nil
+	}
+	return session.Driver()
+}
+
+func sameMessageJSON(held ahptypes.Message, raw any) bool {
+	rawHeld, err := json.Marshal(held)
+	if err != nil {
+		return false
+	}
+	var generic any
+	if json.Unmarshal(rawHeld, &generic) != nil {
+		return false
+	}
+	a, err1 := json.Marshal(plain(generic))
+	b, err2 := json.Marshal(raw)
+	return err1 == nil && err2 == nil && bytes.Equal(a, b)
+}
+
 func plain(v any) any {
 	switch x := v.(type) {
 	case map[string]any:

@@ -1,4 +1,4 @@
-# websearch (Go port of pi-web-access, first slice)
+# websearch (Go port of pi-web-access 0.49.0)
 
 A Go extension for PiG that gives the agent web research tools:
 
@@ -12,13 +12,14 @@ A Go extension for PiG that gives the agent web research tools:
 
 Command: `/search` (browse, view and delete stored search results).
 
-This is a port of [pi-web-access](https://github.com/nicobailon/pi-web-access) 0.33.0 by
+This is a port of [pi-web-access](https://github.com/nicobailon/pi-web-access) 0.49.0 by
 Nico Bailon (see [CREDITS.md](CREDITS.md)), made with the
 [extension porting Skill](../extension-port/README.md). It needs no Node runtime.
 
-**This is the first slice, not the whole port.** Search + fetch + source retention are
-complete and twinned against the original's tests. The rest is deferred and every missing
-upstream test is a *named skipped test* with a reason; see [`port/PORT.md`](port/PORT.md).
+The port was started from 0.33.0 and synced to 0.49.0: search, fetch and source retention are
+ported and twinned against the original's tests. Features outside this port's slice (the
+curator, browser cookies, YouTube/video and PDF extraction, and unported hosted providers) are
+refused or documented in [`port/PORT.md`](port/PORT.md).
 
 ## Install
 
@@ -33,10 +34,30 @@ Piglet Binary (it is part of `pig-with-batteries`). It is a Package:
 ## Providers in this slice
 
 Exa (keyed, and the keyless Exa MCP), Brave, Tavily (numbered key pool), Perplexity,
-DuckDuckGo, SERPdive, Kagi. Selection, `auto` order, `"all"`, provider arrays,
-`searchRouting` fallback and `webSearch.allowedProviders` follow the original. The other
-providers of the original are in the provider table; selecting one (or reaching a configured
-one in `auto`, `"all"` or `searchRouting`) is refused as a whole.
+DuckDuckGo and Kagi, plus **custom search providers** defined under `customSearchProviders`.
+Selection, `auto` order, `"all"`, provider arrays, `searchRouting` fallback and
+`webSearch.allowedProviders` follow the original. The other providers of the original are in
+the provider table; selecting one (or reaching a configured one in `auto`, `"all"` or
+`searchRouting`) is refused as a whole.
+
+The 14 providers removed in 0.49.0 (Serper, SerpApi, Serply, SearchApi, SerpBase, Autom,
+cloro, XCrawl, SERPdive, Search1API, Outcrawl, Sofya, SpecStream and Bright Data SERP) are
+gone as built-ins. Naming one fails with a pointer to `customSearchProviders` and its recipe,
+unless the name is defined there as a custom provider. The removed `search1api` and
+`specstream` fetch providers are likewise rejected with a pointer to `customFetchProviders`.
+Custom page readers are defined under `customFetchProviders` and named in
+`fetchRouting.providers`; like hosted readers they need `fetchRouting.allowRemoteHostedProviders`
+for remote pages.
+
+`web_search` accepts an `objective` (Exa API, up to 4096 characters), an Exa `category`, a
+per-call `model` (only with an explicit model provider) and comma-separated provider names.
+`exaSearchType` selects Exa's `auto`, `lite`, `deep-lite` or `deep` search type.
+`searchRouting` supports `timeoutMs` and the `empty` and `domain-miss` fallback kinds.
+`retrievalOnly` / `PI_WEB_ACCESS_RETRIEVAL_ONLY=1` blocks every model call and suffixes the
+`web_search` and `fetch_content` descriptions with "Retrieval-only: no model calls."
+`fetchContent.userAgent`, `fetchContent.redirects: "same-origin"`, `allowHttpBaseUrls` and
+`lockProxy` are supported, as are raw UTF-8 text downloads and multi-query/multi-URL
+`get_search_content` reads without an index.
 
 ## What is refused until it is ported
 
@@ -44,10 +65,10 @@ Each of these returns a tool error with one message, which names the working alt
 never falls back or runs part of the call:
 
 > @pi-in-go/pigpen-websearch (Go port) does not support `<feature>` yet. Install the original
-> extension, npm:pi-web-access@0.33.0, which runs unchanged in PiG.
+> extension, npm:pi-web-access@0.49.0, which runs unchanged in PiG.
 
-- the 26 search providers not listed above (a provider that is selected, listed, configured, or
-  reached in `auto`, `"all"` or `searchRouting` with a credential set);
+- the unported built-in search providers not listed above (a provider that is selected, listed,
+  configured, or reached in `auto`, `"all"` or `searchRouting` with a credential set);
 - `web_search` workflow `summary-review` and `auto-summary` (the curator and generated summaries);
 - `fetch_content` `mode: "answer"` and `auth` (authenticated fetch);
 - `fetch_content` URLs the original hands to an extractor: YouTube, local video files, video
@@ -73,12 +94,23 @@ API keys come from the file, from the named environment variable, or lazily from
 {
   "provider": "tavily",
   "tavilyApiKey": "tvly-...",
-  "toolActivation": "dynamic",
+  "toolActivation": "auto",
   "toolNames": { "webSearch": "web_search" },
   "tools": { "sourceCheck": { "enabled": false } },
   "commands": { "search": { "enabled": true } },
   "fetch": { "allowedModes": ["readable", "raw"], "defaultMode": "readable" },
-  "fetchContent": { "domainPolicy": { "deny": ["internal.example"] } },
+  "fetchContent": { "domainPolicy": { "deny": ["internal.example"] }, "userAgent": "MyAgent/1.0", "redirects": "same-origin" },
+  "customSearchProviders": {
+    "mysearch": { "url": "https://search.example/v1/search", "query": { "q": "{query}" }, "results": "results", "fields": { "title": "title", "url": "url", "snippet": "snippet" } }
+  },
+  "customFetchProviders": {
+    "myreader": { "url": "https://reader.example/v1/fetch", "method": "POST", "body": { "url": "{url}" }, "content": "results.0.content", "title": "results.0.title" }
+  },
+  "exaSearchType": "auto",
+  "searchRouting": { "providers": ["exa", "brave"], "fallbackOn": ["network", "empty", "domain-miss"], "timeoutMs": 30000 },
+  "allowHttpBaseUrls": false,
+  "lockProxy": false,
+  "retrievalOnly": false,
   "ssrf": { "allowRanges": [] },
   "maxInlineContentChars": 30000
 }
@@ -91,7 +123,9 @@ neither registered nor advertised.
 Pi restart is required for tool and command registration changes (the host reads registrations once at startup).
 
 `toolNames` can opt into alternate public tool names; the names are validated (pattern,
-uniqueness, and `web_enable` is reserved for the loader).
+uniqueness, and `web_enable` is reserved for the loader). `toolActivation` defaults to `"auto"`
+(dynamic activation in this port); `"none"` registers no loader, and `"eager"` keeps every tool
+always active.
 
 ## Security
 

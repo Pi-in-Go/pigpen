@@ -74,7 +74,7 @@ func TestConnectionToken(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer c.Close()
-		if v := initialize(t, c, "token-client"); v != "0.9.0" {
+		if v := initialize(t, c, "token-client"); v != "1.0.0" {
 			t.Fatalf("protocolVersion = %q", v)
 		}
 	})
@@ -85,7 +85,7 @@ func TestConnectionToken(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer c.Close()
-		if v := initialize(t, c, "tkn-client"); v != "0.9.0" {
+		if v := initialize(t, c, "tkn-client"); v != "1.0.0" {
 			t.Fatalf("protocolVersion = %q", v)
 		}
 	})
@@ -107,7 +107,7 @@ func TestConnectionToken(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer c.Close()
-		if v := initialize(t, c, "legacy-client"); v != "0.9.0" {
+		if v := initialize(t, c, "legacy-client"); v != "1.0.0" {
 			t.Fatalf("protocolVersion = %q", v)
 		}
 	})
@@ -150,6 +150,29 @@ func TestBrowserOriginsAreRefusedUnlessAllowed(t *testing.T) {
 		t.Fatalf("an allowed Origin must connect: %v", err)
 	}
 	c.Close()
+}
+
+func TestTokenlessListenerRejectsBrowserOriginsEvenWithTkn(t *testing.T) {
+	_, s := serve(t, ws.Options{})
+	for _, query := range []string{"", "?tkn=tunnel-derived"} {
+		_, resp, err := ws.Dial(url(s, query), http.Header{"Origin": {"https://untrusted.example"}})
+		if err == nil || resp == nil || resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("Origin with %q must be refused with 403: err=%v resp=%+v", query, err, resp)
+		}
+	}
+}
+
+func TestTokenListenerAllowsBrowserOriginWithValidToken(t *testing.T) {
+	_, s := serve(t, ws.Options{Token: "secret"})
+	c, _, err := ws.Dial(url(s, "?token=secret"), http.Header{"Origin": {"https://client.example"}})
+	if err != nil {
+		t.Fatalf("a valid token must allow a browser Origin: %v", err)
+	}
+	c.Close()
+	_, resp, err := ws.Dial(url(s, "?token=wrong"), http.Header{"Origin": {"https://client.example"}})
+	if err == nil || resp == nil || resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("a wrong token must still be refused: err=%v resp=%+v", err, resp)
+	}
 }
 
 func TestAcceptKeyMatchesRFC6455(t *testing.T) {

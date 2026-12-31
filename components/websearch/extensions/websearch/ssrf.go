@@ -78,6 +78,8 @@ type FetchRemoteOptions struct {
 	// MaxRedirects <= 0 means the default of 5.
 	MaxRedirects int
 	OnRedirect   func(RedirectArgs) RequestInit
+	// Redirects "same-origin" refuses any redirect that leaves the original URL's origin.
+	Redirects string
 }
 
 func defaultLookup(ctx context.Context, hostname string) ([]LookupAddress, error) {
@@ -203,6 +205,10 @@ func FetchRemoteURL(ctx context.Context, raw string, init RequestInit, o FetchRe
 		next, err := ParseURL(location, current)
 		if err != nil {
 			return nil, err
+		}
+		if o.Redirects == "same-origin" && Origin(next) != configuredOrigin {
+			_ = resp.Body.Close()
+			return nil, fmt.Errorf("Refused cross-origin redirect by fetch_content redirect policy: %s -> %s", configuredOrigin, Origin(next))
 		}
 		// allowLoopback exempts an explicitly configured endpoint, never a redirect target: a
 		// loopback base must not be able to pivot the request onto a different loopback origin.

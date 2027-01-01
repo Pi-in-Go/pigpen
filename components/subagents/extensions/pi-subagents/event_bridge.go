@@ -5,9 +5,15 @@ package pi_subagents
 // that the parent session re-emits on its own bus; an emit on `pi-subagents:event-to-child:v1` carries one that every
 // linked child re-emits on its own bus. Both listeners live in every session (extension.go binds them at session
 // start, whether or not there is anything to bridge to), and each drops what it cannot deliver: a session with no
-// parent, a session with no linked children, a link that will not answer. Nothing is queued and nothing is
-// reported — a bridge event is a hint, and delivery never holds the session that emitted it: the listener returns at
-// once and the send runs on its own (the push, or one per linked child), so two events may arrive in either order.
+// parent, a session with no linked children, an event connection that has not started or has gone away, or a full
+// queue. Delivery is a hint, never a guarantee, and failures are not reported to the emitting session.
+//
+// Each delegated child opens one persistent, full-duplex event connection after its control connection starts. One
+// writer goroutine per direction drains a bounded queue; readers and writers are independent, as the stream permits.
+// There is no per-event dial, acknowledgement, goroutine, or delivery retry. A full queue drops the new event, and a
+// broken connection drops its queued and in-flight events without replay. Transport recovery reconnects with backoff
+// and a fresh queue so later events can proceed. Events on one connection are written in queue order; different
+// children are independent. The control link never waits behind event traffic.
 //
 // The envelope is strict: a payload that is not an object with a non-empty channel name is dropped rather than
 // forwarded as-is. That is what keeps a bridged event from cycling. Every hop across the link unwraps exactly one
@@ -36,12 +42,25 @@ const (
 	eventToParentChannel = "pi-subagents:event-to-parent:v1"
 	// eventToChildChannel is this session's to-child channel: its payload is re-emitted on every linked child's bus.
 	eventToChildChannel = "pi-subagents:event-to-child:v1"
+	// eventQueueCapacity bounds pending events per connection and direction. Emitting never waits for socket or bus
+	// backpressure: when this queue is full, the new event is dropped.
+	eventQueueCapacity = 256
+	// eventReconnectDelay paces transport recovery only. Reconnection starts with a fresh queue and never replays events.
+	eventReconnectDelay = 250 * time.Millisecond
 )
 
 // bridgeEnvelope is a contained event: the channel to re-emit it on, and that event's payload.
 type bridgeEnvelope struct {
 	Channel string
 	Data    any
+}
+
+// bridgeWireEvent is the newline-delimited frame carried in either direction after the event connection's opening.
+type bridgeWireEvent struct {
+	Event *struct {
+		Channel string `json:"channel"`
+		Data    any    `json:"data"`
+	} `json:"event"`
 }
 
 // unwrapEnvelope reads the contained event a bridge channel carries. ok is false for anything that is not an object
@@ -59,10 +78,129 @@ func unwrapEnvelope(data any) (bridgeEnvelope, bool) {
 	return bridgeEnvelope{Channel: channel, Data: obj["data"]}, true
 }
 
-// bridgeToParent is the listener on eventToParentChannel: unwrap, then push the contained event over the link to the
-// parent session, which re-emits it on its own bus (serveBridgeEvent below, on a second connection the way a child's
-// question rides — contact.go). No parent, or a link that will not answer: the event is dropped, and the emit that
-// brought it here reports nothing.
+// marshalBridgeEvent snapshots an event into an immutable wire frame. In particular, a queued event does not retain
+// a caller's mutable payload, and a broadcast serializes its shared payload once rather than once per child.
+func marshalBridgeEvent(channel string, data any) ([]byte, error) {
+	line, err := json.Marshal(map[string]any{"event": map[string]any{"channel": channel, "data": data}})
+	if err != nil {
+		return nil, err
+	}
+	return append(line, '\n'), nil
+}
+
+// eventLink is one direction of a persistent event connection. offer never blocks; write is the only socket writer.
+// done is closed rather than the queue so a concurrent offer can never panic by sending on a closed channel.
+type eventLink struct {
+	conn      net.Conn
+	queue     chan []byte
+	done      chan struct{}
+	closeOnce sync.Once
+}
+
+func newEventLink(conn net.Conn) *eventLink {
+	l := &eventLink{conn: conn, queue: make(chan []byte, eventQueueCapacity), done: make(chan struct{})}
+	go l.write()
+	return l
+}
+
+// offer queues an immutable frame without waiting. False means the link is closed or its queue is full; either way
+// the bridge drops the event, as its best-effort contract permits.
+func (l *eventLink) offer(line []byte) bool {
+	select {
+	case <-l.done:
+		return false
+	default:
+	}
+	select {
+	case l.queue <- line:
+		return true
+	case <-l.done:
+		return false
+	default:
+		return false
+	}
+}
+
+func (l *eventLink) write() {
+	defer l.close()
+	for {
+		select {
+		case <-l.done:
+			return
+		case line := <-l.queue:
+			_ = l.conn.SetWriteDeadline(time.Now().Add(linkAckTimeout))
+			if _, err := l.conn.Write(line); err != nil {
+				return
+			}
+		}
+	}
+}
+
+func (l *eventLink) close() {
+	l.closeOnce.Do(func() {
+		close(l.done)
+		_ = l.conn.Close()
+	})
+}
+
+// childEventLink owns a delegated session's event connection and its transport recovery. parent prevents a stale
+// client from an earlier session_start from accepting events for a different parent. The map is keyed by the child's
+// own id; a real process has one entry, while host tests can drive several child links in one process.
+type childEventLink struct {
+	parent    string
+	stop      chan struct{}
+	closeOnce sync.Once
+	mu        sync.Mutex
+	link      *eventLink // nil while the transport is disconnected
+}
+
+var (
+	childEventLinkMu sync.Mutex
+	childEvents      = map[string]*childEventLink{}
+)
+
+func (c *childEventLink) getLink() *eventLink {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.link
+}
+
+func (c *childEventLink) stopped() bool {
+	select {
+	case <-c.stop:
+		return true
+	default:
+		return false
+	}
+}
+
+// waitReconnect waits before the next transport attempt, or reports that session shutdown cancelled recovery.
+func (c *childEventLink) waitReconnect() bool {
+	timer := time.NewTimer(eventReconnectDelay)
+	defer timer.Stop()
+	select {
+	case <-c.stop:
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+func (c *childEventLink) close() {
+	c.closeOnce.Do(func() {
+		close(c.stop)
+		c.mu.Lock()
+		link := c.link
+		c.link = nil
+		c.mu.Unlock()
+		if link != nil {
+			link.close()
+		}
+	})
+}
+
+// bridgeToParent unwraps and offers the contained event to this child's persistent parent connection. No parent, no
+// established connection, or a full queue drops the event; the emit that brought it here never waits on the link.
 func bridgeToParent(_ sdk.Context, data any) error {
 	envelope, ok := unwrapEnvelope(data)
 	if !ok {
@@ -72,15 +210,173 @@ func bridgeToParent(_ sdk.Context, data any) error {
 	if parent == "" {
 		return nil // this session is not a delegated child: there is no parent bus to reach
 	}
-	go func() { // the push is the listener's own work: the emit that brought the event here does not wait on it
-		_ = pushEventToParent(parent, envelope.Channel, envelope.Data)
-	}()
+	_ = pushEventToParent(parent, envelope.Channel, envelope.Data)
 	return nil
 }
 
-// bridgeToChildren is the listener on eventToChildChannel: unwrap, then re-emit the contained event on every linked
-// child's bus. Children attach and drop as runs come and go, so this never decides by presence — a session with no
-// linked children simply has no event to send.
+// pushEventToParent queues one event on the already-established parent event connection. It deliberately does not
+// dial or retry: transport setup belongs to serveParentEventLink, and delivery recovery belongs to consumer protocols.
+func pushEventToParent(parentSession, channel string, data any) error {
+	childEventLinkMu.Lock()
+	var current *childEventLink
+	for _, link := range childEvents {
+		if link.parent == parentSession {
+			current = link
+			break
+		}
+	}
+	childEventLinkMu.Unlock()
+	if current == nil {
+		return errors.New("no event client for the parent session")
+	}
+	link := current.getLink()
+	if link == nil {
+		return errors.New("no event link to the parent session")
+	}
+	line, err := marshalBridgeEvent(channel, data)
+	if err != nil {
+		return err
+	}
+	if !link.offer(line) {
+		return errors.New("the parent event link is closed or its queue is full")
+	}
+	return nil
+}
+
+// dialParentEventLink makes one transport attempt and names the child for parent-side routing. Its caller owns any
+// connection backoff; event sending never dials or retries delivery.
+func dialParentEventLink(parentSession, ownSession string) (net.Conn, error) {
+	path, err := parentLinkPath(parentSession)
+	if err != nil {
+		return nil, err
+	}
+	if err := ensureParentLinkDir(filepath.Dir(path), false); err != nil {
+		return nil, err // refuse to dial a socket outside a verified per-user 0700 directory
+	}
+	conn, err := net.DialTimeout("unix", path, 2*time.Second)
+	if err != nil {
+		return nil, fmt.Errorf("the parent link at %s is not accepting events: %w", path, err)
+	}
+	hello, _ := json.Marshal(map[string]any{"events": map[string]any{"session": ownSession}})
+	_ = conn.SetWriteDeadline(time.Now().Add(linkAckTimeout))
+	if _, err := conn.Write(append(hello, '\n')); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	_ = conn.SetWriteDeadline(time.Time{})
+	return conn, nil
+}
+
+// serveParentEventLink maintains the child end of the persistent event connection until session shutdown. The
+// control link starts it after its own hello succeeds. Transport reconnect uses backoff and a fresh queue; no failed,
+// queued, or in-flight event is replayed. Event failures never disable the independent control link.
+func serveParentEventLink(parentSession, ownSession string, apply func(op string, request map[string]any) error) {
+	current := &childEventLink{parent: parentSession, stop: make(chan struct{})}
+	childEventLinkMu.Lock()
+	old := childEvents[ownSession]
+	childEvents[ownSession] = current
+	childEventLinkMu.Unlock()
+	if old != nil {
+		old.close()
+	}
+	defer func() {
+		childEventLinkMu.Lock()
+		if childEvents[ownSession] == current {
+			delete(childEvents, ownSession)
+		}
+		childEventLinkMu.Unlock()
+		current.close()
+	}()
+
+	for !current.stopped() {
+		conn, err := dialParentEventLink(parentSession, ownSession)
+		if err != nil {
+			if !current.waitReconnect() {
+				return
+			}
+			continue
+		}
+		link := newEventLink(conn)
+		current.mu.Lock()
+		if current.stopped() {
+			current.mu.Unlock()
+			link.close()
+			return
+		}
+		current.link = link
+		current.mu.Unlock()
+
+		rd := bufio.NewReader(conn)
+		for {
+			line, err := rd.ReadBytes('\n')
+			if err != nil {
+				break
+			}
+			var frame bridgeWireEvent
+			if json.Unmarshal(line, &frame) != nil {
+				break // a malformed stream cannot safely be resynchronized
+			}
+			if frame.Event == nil || frame.Event.Channel == "" {
+				continue
+			}
+			// Reuse the control callback's event operation, but without a reply or acknowledgement. A bus refusal drops
+			// this event and leaves the stream in step for the next one.
+			_ = apply("event", map[string]any{"channel": frame.Event.Channel, "data": frame.Event.Data})
+		}
+		link.close()
+		current.mu.Lock()
+		if current.link == link {
+			current.link = nil
+		}
+		current.mu.Unlock()
+		if !current.waitReconnect() {
+			return
+		}
+	}
+}
+
+// serveEvents runs the parent end of one child's persistent event connection. The same socket carries queued events
+// down to the child while this loop reads events up; closing it forgets only the registration that is still current.
+func (l *parentLink) serveEvents(conn net.Conn, rd *bufio.Reader, session string) {
+	if session == "" {
+		conn.Close()
+		return
+	}
+	current := newEventLink(conn)
+	l.mu.Lock()
+	old := l.events[session]
+	l.events[session] = current
+	l.mu.Unlock()
+	if old != nil {
+		old.close()
+	}
+	defer func() {
+		l.mu.Lock()
+		if l.events[session] == current {
+			delete(l.events, session)
+		}
+		l.mu.Unlock()
+		current.close()
+	}()
+
+	for {
+		line, err := rd.ReadBytes('\n')
+		if err != nil {
+			return
+		}
+		var frame bridgeWireEvent
+		if json.Unmarshal(line, &frame) != nil {
+			return
+		}
+		if frame.Event == nil || frame.Event.Channel == "" {
+			continue
+		}
+		_ = emitOnThisSession(frame.Event.Channel, frame.Event.Data)
+	}
+}
+
+// bridgeToChildren unwraps and re-emits one contained event on every linked child's bus. Children attach and drop as
+// runs come and go, so this decides by the event connections present now, independently of the control connections.
 func bridgeToChildren(_ sdk.Context, data any) error {
 	envelope, ok := unwrapEnvelope(data)
 	if !ok {
@@ -90,83 +386,8 @@ func bridgeToChildren(_ sdk.Context, data any) error {
 	return nil
 }
 
-// pushEventToParent opens the child's event connection to the parent's link, sends one contained event, and waits for
-// the parent's ack — the shape of askParent (contact.go) with no answer to wait for: the ack is the answer. It dials
-// only a directory it has verified (link.go's rule for both ends: a squatted or symlinked path is not this link), and
-// the dial retries because the parent's link may still be starting, exactly as serveParentLink's does. The caller runs
-// it on its own goroutine, so its worst case — the retries, then the ack timeout — is its own.
-func pushEventToParent(parentSession, channel string, data any) error {
-	path, err := parentLinkPath(parentSession)
-	if err != nil {
-		return err
-	}
-	if err := ensureParentLinkDir(filepath.Dir(path), false); err != nil {
-		return err // refuse to dial a socket outside a verified per-user 0700 directory
-	}
-	var conn net.Conn
-	for try := 0; try < 5 && conn == nil; try++ {
-		c, err := net.DialTimeout("unix", path, 2*time.Second)
-		if err == nil {
-			conn = c
-		} else {
-			time.Sleep(250 * time.Millisecond) // the parent's link may still be starting
-		}
-	}
-	if conn == nil {
-		return fmt.Errorf("the parent link at %s is not answering events", path)
-	}
-	defer conn.Close()
-	open, err := json.Marshal(map[string]any{"event": map[string]any{"channel": channel, "data": data}})
-	if err != nil {
-		return err
-	}
-	_ = conn.SetWriteDeadline(time.Now().Add(linkAckTimeout))
-	if _, err := conn.Write(append(open, '\n')); err != nil {
-		return err
-	}
-	_ = conn.SetReadDeadline(time.Now().Add(linkAckTimeout))
-	line, err := bufio.NewReader(conn).ReadBytes('\n')
-	if err != nil {
-		return fmt.Errorf("the parent link went away: %w", err)
-	}
-	var r struct {
-		OK    bool   `json:"ok"`
-		Error string `json:"error"`
-	}
-	if json.Unmarshal(line, &r) != nil {
-		return errors.New("a malformed reply came back on the link")
-	}
-	if !r.OK {
-		if r.Error != "" {
-			return errors.New(r.Error)
-		}
-		return errors.New("the parent refused the event")
-	}
-	return nil
-}
-
-// serveBridgeEvent answers a child's event connection: re-emit the contained event on this session's bus (the
-// emitter extension.go binds at session start) and ack, so the child's push knows it may let go. A session with no
-// emitter — it is starting or has shut down — answers a refusal instead of stalling the child, which drops it.
-func serveBridgeEvent(conn net.Conn, channel string, data any) {
-	defer conn.Close()
-	reply := map[string]any{"ok": true}
-	switch {
-	case channel == "":
-		reply = map[string]any{"ok": false, "error": "the event names no channel"}
-	default:
-		if err := emitOnThisSession(channel, data); err != nil {
-			reply = map[string]any{"ok": false, "error": err.Error()}
-		}
-	}
-	out, _ := json.Marshal(reply)
-	_ = conn.SetWriteDeadline(time.Now().Add(linkAckTimeout))
-	_, _ = conn.Write(append(out, '\n'))
-}
-
-// broadcastEventToChildren re-emits one contained event on every linked child's bus over the op channel. Each child
-// is sent on its own: one that will not answer (its link dropped with the run) costs the others nothing, and the
-// session that emitted the event never waits on any of them — the error is the drop.
+// broadcastEventToChildren serializes once, then offers the same immutable frame to each child's bounded queue. One
+// slow or disconnected child cannot delay another, and broadcasting creates no per-child or per-event goroutines.
 func broadcastEventToChildren(channel string, data any) {
 	sessionLinkMu.Lock()
 	l := sessionLink
@@ -174,16 +395,18 @@ func broadcastEventToChildren(channel string, data any) {
 	if l == nil {
 		return
 	}
+	line, err := marshalBridgeEvent(channel, data)
+	if err != nil {
+		return
+	}
 	l.mu.Lock()
-	sessions := make([]string, 0, len(l.conns))
-	for session := range l.conns {
-		sessions = append(sessions, session)
+	links := make([]*eventLink, 0, len(l.events))
+	for _, link := range l.events {
+		links = append(links, link)
 	}
 	l.mu.Unlock()
-	for _, session := range sessions {
-		go func(session string) { // one request at a time per child (link.go's op channel) is inside l.op
-			_ = l.op(session, map[string]any{"op": "event", "channel": channel, "data": data})
-		}(session)
+	for _, link := range links {
+		link.offer(line)
 	}
 }
 
@@ -193,8 +416,7 @@ var (
 )
 
 // setBridgeEmitter binds this session's bus as the target of the events children push up the link, or clears it when
-// the session ends: extension.go sets it at session start beside the listeners and nils it at shutdown, so a push
-// that arrives in between finds no emitter and is refused rather than emitted into a dead session.
+// the session ends. An event arriving with no emitter is dropped, like every other bridge delivery failure.
 func setBridgeEmitter(emit func(channel string, data any) error) {
 	bridgeEmitterMu.Lock()
 	bridgeEmitter = emit
@@ -247,5 +469,17 @@ func releaseBridgeListeners() {
 	bridgeListenersMu.Unlock()
 	for _, off := range offs {
 		off()
+	}
+}
+
+// closeChildEventLink releases this session's upstream/downstream event connection. The control link's lifecycle
+// calls it on both replacement and shutdown so a persistent connection cannot outlive its session.
+func closeChildEventLink() {
+	childEventLinkMu.Lock()
+	current := childEvents
+	childEvents = map[string]*childEventLink{}
+	childEventLinkMu.Unlock()
+	for _, link := range current {
+		link.close()
 	}
 }

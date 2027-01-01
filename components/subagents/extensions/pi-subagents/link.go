@@ -7,12 +7,13 @@ package pi_subagents
 // the child carries; the location is agreed on, never passed) and names itself with its own session id, so the parent
 // routes each operation to the right child.
 //
-// Wire: one JSON object per line. The child opens with {"hello":{"session":"<its session id>"}}; every request is
-// {"id":N,"op":"<name>","..."} and its reply is {"id":N,"ok":true} or {"id":N,"ok":false,"error":"..."}. A child
-// with a question (contact.go) opens a SECOND connection to the same socket — never a new filename — with
-// {"question":{"session":"<its session id>","text":"..."}} and reads {"reply":{"text":"..."}} off it. A child with
-// an event to bridge up (event_bridge.go) opens that second connection the same way, with
-// {"event":{"channel":"<name>","data":...}}, and reads {"ok":true} or {"ok":false,"error":"..."} off it.
+// Wire: one JSON object per line. The child opens its control connection with
+// {"hello":{"session":"<its session id>"}}; every request is {"id":N,"op":"<name>","..."} and its reply is
+// {"id":N,"ok":true} or {"id":N,"ok":false,"error":"..."}. It then opens one persistent event connection with
+// {"events":{"session":"<its session id>"}}; event frames flow in both directions without acknowledgements
+// (event_bridge.go). A child with a question (contact.go) opens a separate, short-lived connection to the same socket
+// — never a new filename — with {"question":{"session":"<its session id>","text":"..."}} and reads
+// {"reply":{"text":"..."}} off it.
 
 import (
 	"bufio"
@@ -85,8 +86,9 @@ type parentLink struct {
 	mu        sync.Mutex
 	ln        net.Listener
 	path      string
-	conns     map[string]*linkConn // by the child's own session id
-	questions map[string]net.Conn  // a child's parked question connection, by its session id (contact.go)
+	conns     map[string]*linkConn  // control connections, by the child's own session id
+	events    map[string]*eventLink // persistent event connections, by the child's own session id
+	questions map[string]net.Conn   // a child's parked question connection, by its session id (contact.go)
 }
 
 // listenParentLink starts the session's link at the agreed path.
@@ -104,7 +106,7 @@ func listenParentLink(sessionID string) (*parentLink, error) {
 		return nil, fmt.Errorf("the parent link cannot listen at %s: %w", path, err)
 	}
 	_ = os.Chmod(path, 0o600) // the link is this user's
-	l := &parentLink{ln: ln, path: path, conns: map[string]*linkConn{}, questions: map[string]net.Conn{}}
+	l := &parentLink{ln: ln, path: path, conns: map[string]*linkConn{}, events: map[string]*eventLink{}, questions: map[string]net.Conn{}}
 	go l.accept(ln)
 	return l, nil
 }
@@ -113,8 +115,9 @@ func (l *parentLink) close() {
 	l.mu.Lock()
 	ln := l.ln
 	conns := l.conns
+	events := l.events
 	questions := l.questions
-	l.ln, l.conns, l.questions = nil, map[string]*linkConn{}, map[string]net.Conn{}
+	l.ln, l.conns, l.events, l.questions = nil, map[string]*linkConn{}, map[string]*eventLink{}, map[string]net.Conn{}
 	l.mu.Unlock()
 	if ln != nil {
 		_ = ln.Close()
@@ -122,6 +125,9 @@ func (l *parentLink) close() {
 	os.Remove(l.path)
 	for _, c := range conns {
 		_ = c.conn.Close()
+	}
+	for _, c := range events {
+		c.close()
 	}
 	for _, c := range questions {
 		_ = c.Close()
@@ -140,9 +146,9 @@ func (l *parentLink) accept(ln net.Listener) {
 	}
 }
 
-// first reads the child's opening line and serves what it names: a hello registers the connection for requests, a
-// question starts the child's mid-run ask (contact.go), an event is re-emitted on this session's bus
-// (event_bridge.go). Anything else is not this protocol.
+// first reads the child's opening line and serves what it names: a hello registers a control connection, events
+// starts the persistent bidirectional event stream (event_bridge.go), and a question starts the child's mid-run ask
+// (contact.go). Anything else is not this protocol.
 func (l *parentLink) first(conn net.Conn) {
 	rd := bufio.NewReader(conn)
 	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
@@ -159,10 +165,9 @@ func (l *parentLink) first(conn net.Conn) {
 			Session string `json:"session"`
 			Text    string `json:"text"`
 		} `json:"question"`
-		Event *struct {
-			Channel string `json:"channel"`
-			Data    any    `json:"data"`
-		} `json:"event"`
+		Events *struct {
+			Session string `json:"session"`
+		} `json:"events"`
 	}
 	if json.Unmarshal(line, &open) != nil {
 		conn.Close()
@@ -174,8 +179,8 @@ func (l *parentLink) first(conn net.Conn) {
 		l.question(conn, open.Question.Session, open.Question.Text)
 	case open.Hello != nil && open.Hello.Session != "":
 		l.hello(conn, rd, open.Hello.Session)
-	case open.Event != nil:
-		serveBridgeEvent(conn, open.Event.Channel, open.Event.Data)
+	case open.Events != nil:
+		l.serveEvents(conn, rd, open.Events.Session)
 	default:
 		conn.Close()
 	}
@@ -277,6 +282,9 @@ func serveParentLink(parentSession, ownSession string, apply func(op string, req
 	if _, err := conn.Write(append(hello, '\n')); err != nil {
 		return
 	}
+	// The listener is reachable now. The event client owns its persistent connection and recovery independently of
+	// this control stream, and its queues keep event backpressure away from steering.
+	go serveParentEventLink(parentSession, ownSession, apply)
 	rd := bufio.NewReader(conn)
 	for {
 		line, err := rd.ReadBytes('\n')
@@ -314,6 +322,7 @@ var (
 // startSessionLink opens this session's link; without one, steering falls back to queued turns, and the reason the
 // link failed is recorded for the steer receipt and sendToChild to carry.
 func startSessionLink(sessionID string) {
+	closeChildEventLink() // session_start may replace an earlier session in this process
 	l, err := listenParentLink(sessionID)
 	sessionLinkMu.Lock()
 	old := sessionLink
@@ -325,6 +334,7 @@ func startSessionLink(sessionID string) {
 }
 
 func closeSessionLink() {
+	closeChildEventLink()
 	sessionLinkMu.Lock()
 	l := sessionLink
 	sessionLink, sessionLinkErr = nil, nil

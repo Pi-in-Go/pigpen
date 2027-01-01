@@ -71,6 +71,32 @@ var (
 	ServeParentLinkForTest  = serveParentLink
 )
 
+// Event-link readiness lets host tests wait for the asynchronous persistent connection without publishing a throwaway
+// event (which the best-effort bridge is allowed to drop). The parent direction is this child's upstream registration;
+// the child direction is this parent session's registration for one named child.
+func ParentEventLinkReadyForTest(parent string) bool {
+	childEventLinkMu.Lock()
+	defer childEventLinkMu.Unlock()
+	for _, client := range childEvents {
+		if client.parent == parent && client.getLink() != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func ChildEventLinkReadyForTest(child string) bool {
+	sessionLinkMu.Lock()
+	l := sessionLink
+	sessionLinkMu.Unlock()
+	if l == nil {
+		return false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.events[child] != nil
+}
+
 // The session id a start hook binds (parent.go) — a host test that fires session_start leaves one behind for every
 // test after it, the way it leaves the session directory, so a test reads the id back and puts it where it found it.
 var (

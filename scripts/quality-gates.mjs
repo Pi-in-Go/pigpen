@@ -153,6 +153,8 @@ try {
       if (!existsSync(directory)) continue;
       for (const entry of readdirSync(directory, { withFileTypes: true })) {
         if (/^(README|LICENSE|NOTICE|CREDITS)(\.|$)/i.test(entry.name)) continue;
+        // Hero cards are per-Piglet presentation assets, not components shared between owners.
+        if (kind === 'assets' && entry.name === 'card.webp') continue;
         const path = join(directory, entry.name);
         const label = relative(root, path);
         const name = `${kind}/${entry.name}`;

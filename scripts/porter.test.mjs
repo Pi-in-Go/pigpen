@@ -46,23 +46,28 @@ test('porter stages one shared Package for two Piglets without changing authored
   const manifest = join(source, 'piglets/pig-porter/piglet.yaml');
   cpSync(join(root, 'components/extension-port'), component, { recursive: true });
   cpSync(join(root, 'LICENSE'), join(source, 'LICENSE'));
-  // The runtime scenario is about one shared Skill Package selected by two Piglets. Take the
-  // focused porter's composition without its Go extension (which builds on first use), so the
-  // scenario needs no toolchain: it is the same Skill selection, staged and run.
-  const focused = parse(readFileSync(join(root, 'piglets/pig-extension-porter/piglet.yaml'), 'utf8'));
-  focused.name = 'pig-porter';
-  delete focused.packages['extension-equivalence'];
-  delete focused.build;
-  focused.extensions = [];
+  // The runtime scenario is about one shared Skill Package selected by two Piglets. The fixture
+  // selects only the extension-port Skill Package (no Go extension, so the scenario needs no
+  // toolchain): it is the same Skill selection, staged and run.
+  const focused = {
+    name: 'pig-porter',
+    description: 'Porting fixture for the shared extension-port Skill.',
+    release: { version: '0.1.1' },
+    packages: { 'extension-port': 'local:../../components/extension-port' },
+    extensions: [],
+    skills: [{ name: 'pigpen-pi-extension-port', origins: ['package:extension-port'] }],
+    discovery: { extensions: [], skills: [] },
+  };
+  const metadata = { featured: false, updatedAt: '2026-01-01', languages: ['go'], notes: ['Porter fixture.'] };
   mkdirSync(join(source, 'piglets/pig-porter'), { recursive: true });
   writeFileSync(manifest, stringify(focused));
-  cpSync(join(root, 'piglets/pig-extension-porter/catalog.json'), join(source, 'piglets/pig-porter/catalog.json'));
+  writeFileSync(join(source, 'piglets/pig-porter/catalog.json'), JSON.stringify(metadata));
   const peer = join(source, 'piglets/porter-peer');
   mkdirSync(peer);
   const authored = readFileSync(manifest, 'utf8');
   const peerManifest = authored.replace('name: pig-porter\n', 'name: porter-peer\n') + 'tools: []\n';
   writeFileSync(join(peer, 'piglet.yaml'), peerManifest);
-  cpSync(join(root, 'piglets/pig-extension-porter/catalog.json'), join(peer, 'catalog.json'));
+  writeFileSync(join(peer, 'catalog.json'), JSON.stringify(metadata));
   const stage = (status = 0) => {
     const result = spawnSync(process.execPath, [join(root, 'scripts/stage-piglets.mjs'), source], { cwd, env, encoding: 'utf8' });
     assert.ifError(result.error);

@@ -23,36 +23,36 @@ function run(env) {
   return { ...result, outputs };
 }
 const tag = (name) => ({ GITHUB_REF_TYPE: 'tag', GITHUB_REF_NAME: name });
-const herdr = readManifests().find(({ manifest }) => manifest.name === 'herdr').manifest;
+const essentials = readManifests().find(({ manifest }) => manifest.name === 'pig-essentials').manifest;
 
 describe('a release tag', () => {
   it('selects the one Piglet it names and every target that Piglet builds, each on its native runner', () => {
-    const result = run(tag(`herdr/v${herdr.release.version}`));
+    const result = run(tag(`pig-essentials/v${essentials.release.version}`));
     assert.equal(result.status, 0, result.stderr);
-    assert.equal(result.outputs.name, 'herdr');
+    assert.equal(result.outputs.name, 'pig-essentials');
     const { include } = JSON.parse(result.outputs.matrix);
-    assert.deepEqual(include.map((e) => e.target).sort(), [...herdr.build.targets].sort());
+    assert.deepEqual(include.map((e) => e.target).sort(), [...essentials.build.targets].sort());
     for (const entry of include) {
       assert.equal(entry.runner, runners[entry.target]);
       assert.equal(entry.target, `${entry.goos}/${entry.goarch}`);
-      assert.equal(entry.name, 'herdr');
+      assert.equal(entry.name, 'pig-essentials');
     }
   });
   it('is refused, with nothing written, when the version is not the manifest release.version', () => {
-    const result = run(tag('herdr/v9.9.9'));
+    const result = run(tag('pig-essentials/v9.9.9'));
     assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /Tag herdr\/v9\.9\.9 matches 0 Piglets/);
+    assert.match(result.stderr, /Tag pig-essentials\/v9\.9\.9 matches 0 Piglets/);
     assert.deepEqual(result.outputs, {});
   });
   it('is refused for a bare version, an unknown name and a Package tag', () => {
-    for (const ref of [`v${herdr.release.version}`, 'nope/v0.1.0', `components/herdr/v${herdr.release.version}`, `herdr/v${herdr.release.version}-rc.1`]) {
+    for (const ref of [`v${essentials.release.version}`, 'nope/v0.1.0', `components/pig-essentials/v${essentials.release.version}`, `pig-essentials/v${essentials.release.version}-rc.1`]) {
       const result = run(tag(ref));
       assert.notEqual(result.status, 0, ref);
       assert.match(result.stderr, /matches 0 Piglets/, ref);
     }
   });
   it('is not a release when the ref is a branch named like a tag', () => {
-    const result = run({ GITHUB_REF_TYPE: 'branch', GITHUB_REF_NAME: `herdr/v${herdr.release.version}` });
+    const result = run({ GITHUB_REF_TYPE: 'branch', GITHUB_REF_NAME: `pig-essentials/v${essentials.release.version}` });
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.outputs.name, undefined);
     assert.ok(JSON.parse(result.outputs.matrix).include.length > 5, 'a plan with no tag covers every Piglet');

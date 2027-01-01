@@ -1,3 +1,5 @@
+<p align="center"><img src="https://raw.githubusercontent.com/Pi-in-Go/pigpen/main/piglets/pig-essentials/assets/card.webp" alt="pig-essentials — PiG Piglet" width="100%"></p>
+
 # pig-essentials
 
 A fast, single-binary PiG with the essentials, and no Node: web search and fetch, sub-agents, task tracking,

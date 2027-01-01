@@ -3,7 +3,7 @@
 // have shown. It is not a GitHub Actions emulator: it understands only the handful of actions and expressions this
 // workflow uses, and it fails on anything else instead of guessing.
 //
-//   PIG_BIN=<pig> node scripts/rehearse-release.mjs --pig-src <PiG checkout at PIG_COMMIT> [--piglet <name>, default herdr] [--keep]
+//   PIG_BIN=<pig> node scripts/rehearse-release.mjs --pig-src <PiG checkout at PIG_COMMIT> [--piglet <name>, default pig-essentials] [--keep]
 //                 [--expect-tools a,b [--without <extension>]]   (a Lisp Piglet: also start the released Binary and check those tools)
 //
 // What it does: a bare repository stands in for GitHub (a clone of this tree plus one commit that limits the Piglet to the
@@ -32,7 +32,7 @@ const option = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : u
 const pigSrc = option('--pig-src') && resolve(option('--pig-src'));
 const pig = process.env.PIG_BIN;
 if (!pigSrc || !pig) throw new Error('usage: PIG_BIN=<pig> node scripts/rehearse-release.mjs --pig-src <PiG checkout at the pinned commit> [--piglet <name>] [--expect-tools a,b [--without <extension>]] [--keep]');
-const name = option('--piglet') ?? 'herdr';
+const name = option('--piglet') ?? 'pig-essentials';
 const expectTools = option('--expect-tools');
 const without = option('--without');
 

@@ -1,5 +1,185 @@
 [
   {
+    "id": "a2a",
+    "name": "a2a",
+    "description": "PiG that speaks A2A (Agent2Agent): call remote A2A agents from tools, and serve PiG tasks to A2A agents when you configure a listener. Off until configured.",
+    "maintainer": "Pi-in-Go",
+    "official": false,
+    "featured": false,
+    "status": "planned",
+    "languages": [
+      "go"
+    ],
+    "repository": "https://github.com/Pi-in-Go/pig-a2a",
+    "source": {
+      "type": "git",
+      "spec": "git:https://github.com/Pi-in-Go/pig-a2a.git",
+      "url": "https://github.com/Pi-in-Go/pig-a2a/tree/main/piglets/a2a"
+    },
+    "manifestSha256": "0f24d112d6eaacddc4b01782061cdb35a5a531ecbaf817d82ed2397b8523f774",
+    "updatedAt": "2027-01-01"
+  },
+  {
+    "id": "acp",
+    "name": "acp",
+    "description": "PiG for editors: an agent that an Agent Client Protocol client such as Zed drives through the pig-acp companion, with /acp to show how to configure it.",
+    "maintainer": "Pi-in-Go",
+    "official": false,
+    "featured": false,
+    "status": "planned",
+    "languages": [
+      "go"
+    ],
+    "repository": "https://github.com/Pi-in-Go/pig-acp",
+    "source": {
+      "type": "git",
+      "spec": "git:https://github.com/Pi-in-Go/pig-acp.git",
+      "url": "https://github.com/Pi-in-Go/pig-acp/tree/main/piglets/acp"
+    },
+    "manifestSha256": "1e6193c0cfec6cd1679a7136943623c683fe4e8311f25d9d5645e34c5a3bb5c8",
+    "updatedAt": "2027-01-01"
+  },
+  {
+    "id": "bench-aot",
+    "name": "bench-aot",
+    "description": "PiG with the aot TypeScript runtime slot: compiles a session's TypeScript extensions into one executable in the background, for pi-arena.",
+    "maintainer": "Pi-in-Go",
+    "official": false,
+    "featured": false,
+    "status": "planned",
+    "languages": [
+      "go"
+    ],
+    "repository": "https://github.com/Pi-in-Go/pig-benchmarks",
+    "source": {
+      "type": "git",
+      "spec": "git:https://github.com/Pi-in-Go/pig-benchmarks.git",
+      "url": "https://github.com/Pi-in-Go/pig-benchmarks/tree/main/piglets/bench-aot"
+    },
+    "manifestSha256": "9af6f2d13523102b3b08e613e456af7f5df7831a75892a1832ca5b702ea9ec0d",
+    "updatedAt": "2027-01-01"
+  },
+  {
+    "id": "bench-bun",
+    "name": "bench-bun",
+    "description": "PiG with the Bun TypeScript runtime slot: installs a pinned, signature-checked Bun and runs TypeScript extensions on it, for pi-arena.",
+    "maintainer": "Pi-in-Go",
+    "official": false,
+    "featured": false,
+    "status": "planned",
+    "languages": [
+      "go"
+    ],
+    "repository": "https://github.com/Pi-in-Go/pig-benchmarks",
+    "source": {
+      "type": "git",
+      "spec": "git:https://github.com/Pi-in-Go/pig-benchmarks.git",
+      "url": "https://github.com/Pi-in-Go/pig-benchmarks/tree/main/piglets/bench-bun"
+    },
+    "manifestSha256": "5e7e8fdedaf6e4abc1216b3dac64cf9b59453e59bc346016b6ec430ca8088a66",
+    "updatedAt": "2027-01-01"
+  },
+  {
+    "id": "bench-ext10",
+    "name": "bench-ext10",
+    "description": "The ten bench-ext extensions of the overhead bench, fused into one Piglet Binary, for pi-arena.",
+    "maintainer": "Pi-in-Go",
+    "official": false,
+    "featured": false,
+    "status": "planned",
+    "languages": [
+      "go"
+    ],
+    "repository": "https://github.com/Pi-in-Go/pig-benchmarks",
+    "source": {
+      "type": "git",
+      "spec": "git:https://github.com/Pi-in-Go/pig-benchmarks.git",
+      "url": "https://github.com/Pi-in-Go/pig-benchmarks/tree/main/piglets/bench-ext10"
+    },
+    "manifestSha256": "ef4cf8bb3fce8825493ea550de9664703c0b4dded35de855115eb6b25bb026ea",
+    "updatedAt": "2027-01-01"
+  },
+  {
+    "id": "bench-ext10-aot",
+    "name": "bench-ext10-aot",
+    "description": "The ten bench-ext TypeScript extensions with the aot runtime, which compiles them on first start, for pi-arena.",
+    "maintainer": "Pi-in-Go",
+    "official": false,
+    "featured": false,
+    "status": "planned",
+    "languages": [
+      "go",
+      "typescript"
+    ],
+    "repository": "https://github.com/Pi-in-Go/pig-benchmarks",
+    "source": {
+      "type": "git",
+      "spec": "git:https://github.com/Pi-in-Go/pig-benchmarks.git",
+      "url": "https://github.com/Pi-in-Go/pig-benchmarks/tree/main/piglets/bench-ext10-aot"
+    },
+    "manifestSha256": "8f7024ab7516f0e7d49a1f2e7d03441757708d000d494c7335e859061721398e",
+    "updatedAt": "2027-01-01"
+  },
+  {
+    "id": "bench-ext10-split",
+    "name": "bench-ext10-split",
+    "description": "The ten bench-ext extensions split five Go-fused and five TypeScript compiled by the aot runtime, for pi-arena.",
+    "maintainer": "Pi-in-Go",
+    "official": false,
+    "featured": false,
+    "status": "planned",
+    "languages": [
+      "go",
+      "typescript"
+    ],
+    "repository": "https://github.com/Pi-in-Go/pig-benchmarks",
+    "source": {
+      "type": "git",
+      "spec": "git:https://github.com/Pi-in-Go/pig-benchmarks.git",
+      "url": "https://github.com/Pi-in-Go/pig-benchmarks/tree/main/piglets/bench-ext10-split"
+    },
+    "manifestSha256": "13630f9f8f62369b6e9837cb166d9afd2f4a8a429255c9ca151f208a22ac5eaa",
+    "updatedAt": "2027-01-01"
+  },
+  {
+    "id": "bench-lean",
+    "name": "bench-lean",
+    "description": "The lean bench Piglet: PiG with every built-in extension, extra model API and feature stripped (opt-in, keep mode), for footprint comparisons.",
+    "maintainer": "Pi-in-Go",
+    "official": false,
+    "featured": false,
+    "status": "planned",
+    "languages": [],
+    "repository": "https://github.com/Pi-in-Go/pig-benchmarks",
+    "source": {
+      "type": "git",
+      "spec": "git:https://github.com/Pi-in-Go/pig-benchmarks.git",
+      "url": "https://github.com/Pi-in-Go/pig-benchmarks/tree/main/piglets/bench-lean"
+    },
+    "manifestSha256": "6d64deaf8dbac6ad2480f01c9dd0dcbcb7c06bfe0340dfd6d3527d21f70e356a",
+    "updatedAt": "2027-01-01"
+  },
+  {
+    "id": "bench-standard",
+    "name": "bench-standard",
+    "description": "PiG Standard for pi-arena: the two pig games and the Bun runtime slot in one Piglet Binary.",
+    "maintainer": "Pi-in-Go",
+    "official": false,
+    "featured": false,
+    "status": "planned",
+    "languages": [
+      "go"
+    ],
+    "repository": "https://github.com/Pi-in-Go/pig-benchmarks",
+    "source": {
+      "type": "git",
+      "spec": "git:https://github.com/Pi-in-Go/pig-benchmarks.git",
+      "url": "https://github.com/Pi-in-Go/pig-benchmarks/tree/main/piglets/bench-standard"
+    },
+    "manifestSha256": "008520a7ecebae8bd49aa9404cb5029fe9cdcbaa30fb7de5f898515cd0451330",
+    "updatedAt": "2027-01-01"
+  },
+  {
     "id": "freehand-minimal",
     "name": "freehand-minimal",
     "description": "Go port of Microsoft Research's Freehand v0.2.2 harness (arXiv:2612.02442) for PiG 1.0.0 as a fused Piglet: ~200-word prompt, single bash(command, timeout_s?, description?) primitive, editable transcript.json memory, and per-turn resource meter.",
@@ -18,6 +198,66 @@
     },
     "manifestSha256": "252a2493e9693954ab9fa08a9f727dbf5ca8640e527a3d63cea2ffa0c03eb8e1",
     "updatedAt": "2026-12-31"
+  },
+  {
+    "id": "herdr",
+    "name": "herdr",
+    "description": "PiG with the herdr agent-state reporter: idle, working and blocked in herdr's sidebar, notifications and `herdr agent wait`.",
+    "maintainer": "Pi-in-Go",
+    "official": false,
+    "featured": false,
+    "status": "planned",
+    "languages": [
+      "go"
+    ],
+    "repository": "https://github.com/Pi-in-Go/pig-herdr",
+    "source": {
+      "type": "git",
+      "spec": "git:https://github.com/Pi-in-Go/pig-herdr.git",
+      "url": "https://github.com/Pi-in-Go/pig-herdr/tree/main/piglets/herdr"
+    },
+    "manifestSha256": "464296dad936af36d724aa7e2d097c7534cb7c010fc56db0c6ee7f999f571439",
+    "updatedAt": "2027-01-01"
+  },
+  {
+    "id": "jev",
+    "name": "jev",
+    "description": "PiG with Jev, a typed judge for tool calls and tool output (destructive? leaks data? beyond scope? secret in the output?). Off until you run /jev on, which shows what leaves the machine first; it fails open.",
+    "maintainer": "Pi-in-Go",
+    "official": false,
+    "featured": true,
+    "status": "planned",
+    "languages": [
+      "go"
+    ],
+    "repository": "https://github.com/Pi-in-Go/pig-jev",
+    "source": {
+      "type": "git",
+      "spec": "git:https://github.com/Pi-in-Go/pig-jev.git",
+      "url": "https://github.com/Pi-in-Go/pig-jev/tree/main/piglets/jev"
+    },
+    "manifestSha256": "5bc20389ff22ddc693b612d741a81050f5f9d7d14baa5aac6f8231c678a0ea94",
+    "updatedAt": "2027-01-01"
+  },
+  {
+    "id": "kagent",
+    "name": "kagent",
+    "description": "PiG for the kagent harness: registers the MCP servers a kagent Agent binds, holds the approval gate for tools that need approval, and offers ask_user. Inert until KAGENT_PIG_POLICY names a policy file.",
+    "maintainer": "Pi-in-Go",
+    "official": false,
+    "featured": false,
+    "status": "planned",
+    "languages": [
+      "go"
+    ],
+    "repository": "https://github.com/Pi-in-Go/pig-kagent",
+    "source": {
+      "type": "git",
+      "spec": "git:https://github.com/Pi-in-Go/pig-kagent.git",
+      "url": "https://github.com/Pi-in-Go/pig-kagent/tree/main/piglets/kagent"
+    },
+    "manifestSha256": "389b363abfbd93b31273132d98b17201b3d467a476e484ba99664fce332bbe31",
+    "updatedAt": "2027-01-01"
   },
   {
     "id": "oh-my-pig",
@@ -58,6 +298,27 @@
     },
     "manifestSha256": "bc96cf942d611f2003bff4610292d4cb568e2d016b34d806ea2a137f0a4a0593",
     "updatedAt": "2026-12-31"
+  },
+  {
+    "id": "pig-autolith",
+    "name": "pig-autolith",
+    "description": "PiG with autolith-bridge, a Common Lisp extension that runs Autolith jobs and sessions from PiG: the autolith_job and autolith_session tools and the /autolith command. Needs SBCL, an installed Autolith and a model login.",
+    "maintainer": "Pi-in-Go",
+    "official": false,
+    "featured": false,
+    "status": "planned",
+    "languages": [
+      "lisp",
+      "go"
+    ],
+    "repository": "https://github.com/Pi-in-Go/pig-autolith",
+    "source": {
+      "type": "git",
+      "spec": "git:https://github.com/Pi-in-Go/pig-autolith.git",
+      "url": "https://github.com/Pi-in-Go/pig-autolith/tree/main/piglets/pig-autolith"
+    },
+    "manifestSha256": "ea630f4d1b0ad4e0d1e8b9eb5d0a793fc69d3cad099a76db39bb7720869f482c",
+    "updatedAt": "2027-01-01"
   },
   {
     "id": "pig-codewhale",
@@ -140,6 +401,46 @@
     "updatedAt": "2026-12-31"
   },
   {
+    "id": "pig-extension-porter",
+    "name": "pig-extension-porter",
+    "description": "Port a Pi TypeScript extension to a Go PiG extension: SDK gap check, tests first, differential equivalence against the original, mutation check, binary build and a Package with provenance.",
+    "maintainer": "Pi-in-Go",
+    "official": false,
+    "featured": false,
+    "status": "planned",
+    "languages": [
+      "go"
+    ],
+    "repository": "https://github.com/Pi-in-Go/pig-porter",
+    "source": {
+      "type": "git",
+      "spec": "git:https://github.com/Pi-in-Go/pig-porter.git",
+      "url": "https://github.com/Pi-in-Go/pig-porter/tree/main/piglets/pig-extension-porter"
+    },
+    "manifestSha256": "4d15d18e619bc403cf142dee2d6bbc3b7020549ae9ba06cd55018786d867a9d3",
+    "updatedAt": "2027-01-01"
+  },
+  {
+    "id": "pig-games",
+    "name": "pig-games",
+    "description": "PiG with two pixel-art games, PiG Runner (/runner) and Angry Pigs (/angry-pigs), starring the pig you chose with PiG's /sprite. Nothing starts until you type a command.",
+    "maintainer": "Pi-in-Go",
+    "official": false,
+    "featured": false,
+    "status": "planned",
+    "languages": [
+      "go"
+    ],
+    "repository": "https://github.com/Pi-in-Go/pig-games",
+    "source": {
+      "type": "git",
+      "spec": "git:https://github.com/Pi-in-Go/pig-games.git",
+      "url": "https://github.com/Pi-in-Go/pig-games/tree/main/piglets/pig-games"
+    },
+    "manifestSha256": "0b178afe5ca95982cdc81313565f51e743df31bb4a342e1a2de7adc6572c1a7c",
+    "updatedAt": "2027-01-01"
+  },
+  {
     "id": "pig-hermes",
     "name": "pig-hermes",
     "description": "An homage to Nous Research's Hermes Agent v1.1.2 on PiG 1.0.0: Hermes's tools, bounded memory, skills, three-tier prompt, session search, delegation, cron, web/MCP, 250-turn goals, per-tool allow/ask/deny approvals, saved SSH machines, file version history, memory-change review, and slash commands as a single fused Go binary. Unofficial; not affiliated with Nous Research.",
@@ -180,6 +481,26 @@
     "updatedAt": "2026-12-31"
   },
   {
+    "id": "pig-music",
+    "name": "pig-music",
+    "description": "PiG with a music player: /music opens a full-screen YouTube Music player (yt-dlp resolves, mpv plays) that keeps playing while it is hidden. Nothing starts until you type /music.",
+    "maintainer": "Pi-in-Go",
+    "official": false,
+    "featured": false,
+    "status": "planned",
+    "languages": [
+      "go"
+    ],
+    "repository": "https://github.com/Pi-in-Go/pig-music",
+    "source": {
+      "type": "git",
+      "spec": "git:https://github.com/Pi-in-Go/pig-music.git",
+      "url": "https://github.com/Pi-in-Go/pig-music/tree/main/piglets/pig-music"
+    },
+    "manifestSha256": "541901e3879737d8afc1f11a29037cbd73795c745dc68c86227d4f7d8171e2cd",
+    "updatedAt": "2027-01-01"
+  },
+  {
     "id": "pig-opencode",
     "name": "pig-opencode",
     "description": "An homage to Anomaly's OpenCode v2.7.0 on PiG 1.0.0: OpenCode's 11 default wire tools with Code Mode fetch(), drop-in opencode.json coexistence, Build/Plan/Explore/General agents with real child-session subagents, 47 themes, interactive keybinds, slash commands, and native D91 TUI as a single fused Go binary. Unofficial; not affiliated with Anomaly.",
@@ -198,6 +519,26 @@
     },
     "manifestSha256": "f77949a447ae1daeb5f31ac110d50c54f203d060f97444381001876df26199b7",
     "updatedAt": "2026-12-31"
+  },
+  {
+    "id": "pig-porter",
+    "name": "pig-porter",
+    "description": "Port coding agents, CLIs, and Pi extensions to native PiG Piglets with hermetic real-binary verification, drop-in coexistence checks, interactive Tern visual/DOM gates, and monotonic 0-stale allowlists.",
+    "maintainer": "Pi-in-Go",
+    "official": false,
+    "featured": false,
+    "status": "planned",
+    "languages": [
+      "go"
+    ],
+    "repository": "https://github.com/Pi-in-Go/pig-porter",
+    "source": {
+      "type": "git",
+      "spec": "git:https://github.com/Pi-in-Go/pig-porter.git",
+      "url": "https://github.com/Pi-in-Go/pig-porter/tree/main/piglets/pig-porter"
+    },
+    "manifestSha256": "dd8335dd8f8b3fb4f80bef40babd9bd135e04baf6f66f1503190a15fc7f1d40d",
+    "updatedAt": "2027-01-01"
   },
   {
     "id": "pig-rea",
@@ -220,6 +561,26 @@
     "updatedAt": "2026-12-31"
   },
   {
+    "id": "pig-rex",
+    "name": "pig-rex",
+    "description": "PiG for the Rex terminal multiplexer: injects session and pane context at startup and bundles the pigpen-rex Skill.",
+    "maintainer": "Pi-in-Go",
+    "official": false,
+    "featured": false,
+    "status": "planned",
+    "languages": [
+      "go"
+    ],
+    "repository": "https://github.com/Pi-in-Go/pig-rex",
+    "source": {
+      "type": "git",
+      "spec": "git:https://github.com/Pi-in-Go/pig-rex.git",
+      "url": "https://github.com/Pi-in-Go/pig-rex/tree/main/piglets/pig-rex"
+    },
+    "manifestSha256": "95adce1372639a930da44f39771e5b8203fde3e0fc945bfcb56062d50c615ff2",
+    "updatedAt": "2027-01-01"
+  },
+  {
     "id": "pig-slate",
     "name": "pig-slate",
     "description": "PiG 1.0.0 with pi-slate (v0.4.5, c578e342) fused as a single Go binary: 63 themes, live split-pane session sidebar, inline SPEED headline with speed graph, renderer-only edit/write/read diff cards that leave external tool owners intact, transcript windowing, grouped tool cards, GitHub callouts, and bordered composer with working animations.",
@@ -238,5 +599,65 @@
     },
     "manifestSha256": "2df765e59fdaa6c138ab31afc12f9dfd221ee282f3f0190934019473d5a13fc6",
     "updatedAt": "2026-12-31"
+  },
+  {
+    "id": "pig-tern",
+    "name": "pig-tern",
+    "description": "PiG drawn natively in Tern: the transcript, tool cards, diffs, pickers, settings, the input editor and the footer become Tern Surface Protocol nodes. Outside Tern, PiG draws as usual.",
+    "maintainer": "Pi-in-Go",
+    "official": false,
+    "featured": false,
+    "status": "planned",
+    "languages": [
+      "go"
+    ],
+    "repository": "https://github.com/Pi-in-Go/pig-tern",
+    "source": {
+      "type": "git",
+      "spec": "git:https://github.com/Pi-in-Go/pig-tern.git",
+      "url": "https://github.com/Pi-in-Go/pig-tern/tree/main/piglets/pig-tern"
+    },
+    "manifestSha256": "890556634f1072cd34d91ff671893116a217645532e63d41322eb614bf24177d",
+    "updatedAt": "2027-01-01"
+  },
+  {
+    "id": "pig-typesafe",
+    "name": "pig-typesafe",
+    "description": "The typesafe_evaluate tool and /typesafe command (Go port of pi-typesafe). Off until enabled; content goes to api.typesafe.ai unless the own-model backend (the model PiG is configured with) is selected.",
+    "maintainer": "Pi-in-Go",
+    "official": false,
+    "featured": false,
+    "status": "planned",
+    "languages": [
+      "go"
+    ],
+    "repository": "https://github.com/Pi-in-Go/pig-typesafe",
+    "source": {
+      "type": "git",
+      "spec": "git:https://github.com/Pi-in-Go/pig-typesafe.git",
+      "url": "https://github.com/Pi-in-Go/pig-typesafe/tree/main/piglets/pig-typesafe"
+    },
+    "manifestSha256": "72a367c3c903679f75bfc5b691afe1bac861617614bddd5b93f5a6eeb7603875",
+    "updatedAt": "2027-01-01"
+  },
+  {
+    "id": "pig-warden",
+    "name": "pig-warden",
+    "description": "PiG with warden: irreversible calls held before they run, off-task calls flagged, stuck loops and unverified done claims called out. Off until /warden enable; it shows what leaves the machine before anything does; judged by TypeSafe Jev or your own session model.",
+    "maintainer": "Pi-in-Go",
+    "official": false,
+    "featured": false,
+    "status": "planned",
+    "languages": [
+      "go"
+    ],
+    "repository": "https://github.com/Pi-in-Go/pig-warden",
+    "source": {
+      "type": "git",
+      "spec": "git:https://github.com/Pi-in-Go/pig-warden.git",
+      "url": "https://github.com/Pi-in-Go/pig-warden/tree/main/piglets/pig-warden"
+    },
+    "manifestSha256": "3e52c1ebcd9955be492a6119aa4b720cd7cfb7ca1e2caf1237eb865d412d11d5",
+    "updatedAt": "2027-01-01"
   }
 ]

@@ -6,7 +6,7 @@ package kagentpolicy_test
 //
 //	PIG_BIN          a pig executable (v0.7.0) that builds the Binary
 //	PIG_SOURCE_ROOT  a PiG checkout at the same tag, for the build
-//	KAGENT_PIGLET    the staged piglet.yaml to build (default dist/staged/piglets/kagent/piglet.yaml)
+//	KAGENT_PIGLET    the staged piglet.yaml to build (default: a temporary staged fixture from components/kagent/piglet.yaml)
 //	KAGENT_PIG_BINARY  skip the build and run this Piglet Binary
 //	KAGENT_MOCK_MODEL_URL  use the hermetic mock model server (http://host:port) instead of the in-process model;
 //	                       the scenarios that need to force an undeclared call are skipped then
@@ -52,13 +52,79 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// pigletPath is the staged Piglet (run `npm run stage` first: a local Package reference is rewritten there to a
-// Piglet-local one, which `pig piglet build` requires). KAGENT_PIGLET names another manifest.
-func pigletPath() string {
-	if p := os.Getenv("KAGENT_PIGLET"); p != "" {
-		return p
+// copyTree copies a file or directory for the temporary staged Piglet fixture.
+func copyTree(src, dst string) error {
+	info, err := os.Stat(src)
+	if err != nil {
+		return err
 	}
-	return filepath.Join("..", "..", "..", "..", "dist", "staged", "piglets", "kagent", "piglet.yaml")
+	if !info.IsDir() {
+		data, err := os.ReadFile(src)
+		if err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return err
+		}
+		return os.WriteFile(dst, data, info.Mode().Perm())
+	}
+	if err := os.MkdirAll(dst, 0o755); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if err := copyTree(filepath.Join(src, entry.Name()), filepath.Join(dst, entry.Name())); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// pigletPath is the staged Piglet: a local Package reference has to be rewritten to a Piglet-local one, which
+// `pig piglet build` requires. The kagent Piglet now lives in its standalone repository, so without a prior stage
+// (or KAGENT_PIGLET) this assembles a self-contained staged fixture from components/kagent/piglet.yaml.
+func pigletPath() (string, error) {
+	if p := os.Getenv("KAGENT_PIGLET"); p != "" {
+		return p, nil
+	}
+	repo := filepath.Join("..", "..", "..", "..")
+	if p := filepath.Join(repo, "dist", "staged", "piglets", "kagent", "piglet.yaml"); fileExists(p) {
+		return p, nil
+	}
+	dir := filepath.Join(scratchRoot, "staged-piglet")
+	manifest := filepath.Join(dir, "piglet.yaml")
+	if fileExists(manifest) {
+		return manifest, nil
+	}
+	src := filepath.Join(repo, "components", "kagent")
+	for _, name := range []string{"package.json", "LICENSE", "provenance.json"} {
+		if err := copyTree(filepath.Join(src, name), filepath.Join(dir, "packages", "kagent", name)); err != nil {
+			return "", err
+		}
+	}
+	if err := copyTree(filepath.Join(src, "extensions", "kagent-policy"), filepath.Join(dir, "packages", "kagent", "extensions", "kagent-policy")); err != nil {
+		return "", err
+	}
+	raw, err := os.ReadFile(filepath.Join(src, "piglet.yaml"))
+	if err != nil {
+		return "", err
+	}
+	rewritten := strings.Replace(string(raw), "local:../../components/kagent", "local:./packages/kagent", 1)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(manifest, []byte(rewritten), 0o644); err != nil {
+		return "", err
+	}
+	return manifest, nil
+}
+
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
 }
 
 // pigletBinary returns the Piglet Binary, building it once per test run.
@@ -83,7 +149,12 @@ func pigletBinary(t *testing.T) string {
 		home := filepath.Join(scratchRoot, "build-home")
 		_ = os.MkdirAll(filepath.Join(home, "agent"), 0o700)
 		out := filepath.Join(scratchRoot, "pig-kagent")
-		cmd := exec.Command(pig, "piglet", "build", pigletPath(), "--format", "binary", "--targets", runtime.GOOS+"/"+runtime.GOARCH, "--out", out)
+		manifest, err := pigletPath()
+		if err != nil {
+			binaryErr = err
+			return
+		}
+		cmd := exec.Command(pig, "piglet", "build", manifest, "--format", "binary", "--targets", runtime.GOOS+"/"+runtime.GOARCH, "--out", out)
 		cmd.Env = append(os.Environ(), "PIG_HOME="+home, "PIG_CODING_AGENT_DIR="+filepath.Join(home, "agent"), "GIT_TERMINAL_PROMPT=0")
 		start := time.Now()
 		if output, err := cmd.CombinedOutput(); err != nil {

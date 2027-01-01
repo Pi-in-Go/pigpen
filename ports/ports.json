@@ -1,7 +1,7 @@
 {
   "$schema": "./ports.schema.json",
   "schemaVersion": 1,
-  "updatedAt": "2026-12-31",
+  "updatedAt": "2027-01-01",
   "ports": [
     {
       "id": "extension-porter",
@@ -18,9 +18,7 @@
       },
       "targetPackage": "components/extension-port",
       "otherTargets": [
-        "components/extension-equivalence",
-        "piglets/pig-extension-porter",
-        "piglets/pig-porter"
+        "components/extension-equivalence"
       ],
       "lane": "pigpen-extension-porter",
       "status": "done",
@@ -53,9 +51,6 @@
       "summary": "Reports PiG idle, working and blocked to herdr through its documented pane report-agent contract.",
       "upstream": null,
       "targetPackage": "components/herdr",
-      "otherTargets": [
-        "piglets/herdr"
-      ],
       "lane": "pigpen-herdr-go",
       "status": "done",
       "credit": "Original work by Michael Kinsy (MIT) implementing herdr documented agent-state contract. The plugin and herdr:blocked listener are ported from herdr-pig (https://github.com/Hai-Fai-Solutions/herdr-pig, Apache-2.0) by Christian Polzer, Hai-Fai Solutions, with their permission.",
@@ -124,9 +119,6 @@
         }
       ],
       "targetPackage": "components/acp",
-      "otherTargets": [
-        "piglets/acp"
-      ],
       "lane": "pigpen-acp",
       "status": "done",
       "credit": "Go port of pi-acp 0.0.36, https://github.com/svkozak/pi-acp, by Sergii Kozak (MIT), at commit 0f7cafcf761949d6b9a5d2d8e9a4d90a279066f1. The protocol schema is from Agent Client Protocol, https://github.com/agentclientprotocol/typescript-sdk, by Zed Industries (Apache-2.0), commit 73bc30649b650de320340c782733bf69a545bd28.",
@@ -289,9 +281,6 @@
         "path": "piglets/standard"
       },
       "targetPackage": "components/pig-play",
-      "otherTargets": [
-        "piglets/pig-games"
-      ],
       "lane": "pigpen-games",
       "status": "done",
       "credit": "Sprite, pixel rasteriser, arcade scenery and terminal game plumbing moved from PiG, https://github.com/MichaelKinsy/PiG, by Michael Kinsy (MIT), at commit d86eb93f217e64b655e9ee6f48c93a9afd107697.",
@@ -700,7 +689,7 @@
       "lane": "pigpen-autolith",
       "status": "review",
       "credit": "Original adapter that calls Autolith, https://github.com/lambda-symbolics/autolith, by Lambda Symbolics OÜ (ISC), pinned at tag v0.85.0, commit cac1dc15ef9a641b908c97a39a707e37dd6460ee. Autolith by Lambda Symbolics, autolith.rocks; no endorsement implied.",
-      "notes": "Common Lisp on the PiG Lisp SDK (PiG 0.8.0 or later). No Autolith code is copied or shipped; the extension only runs the `autolith` program. Awaiting review."
+      "notes": "Moved to the standalone repository https://github.com/Pi-in-Go/pig-autolith. Common Lisp on the PiG Lisp SDK (PiG 0.8.0 or later). No Autolith code is copied or shipped; the extension only runs the `autolith` program."
     }
   ]
 }

@@ -7,10 +7,30 @@
 installed independently. Planned catalog entries are not published releases.
 The [herdr reporter](components/herdr/README.md) is a standalone extension Package
 that reports PiG's state to herdr. It works on its own with `pig install`; the
-[`herdr` Piglet](piglets/herdr/README.md) that selects it is optional. Its herdr plugin
+[`pig-herdr`](https://github.com/Pi-in-Go/pig-herdr) Piglet that selects it is optional. Its herdr plugin
 and `herdr:blocked` listener are ported from
 [herdr-pig](https://github.com/Hai-Fai-Solutions/herdr-pig) by Christian Polzer and
-Hai-Fai Solutions (Apache-2.0; [credits](piglets/herdr/README.md#credits)).
+Hai-Fai Solutions (Apache-2.0).
+
+## Piglets
+
+Pigpen keeps three curated starter bundles under [`piglets/`](piglets/):
+
+| Piglet | What it is |
+| --- | --- |
+| [`pig-essentials`](piglets/pig-essentials/README.md) | A fast, single-binary PiG with the essentials and no Node: web search and fetch, sub-agents, task tracking, structured questions, the ponytail mode and the Superpowers skills. |
+| [`pig-popular`](piglets/pig-popular/README.md) | PiG with Go ports of popular Pi extensions: the rpiv-todo task list, ask_user_question, the powerline status bar, durable goals, a permission gate and subagents. |
+| [`pig-with-batteries`](piglets/pig-with-batteries/README.md) | The batteries-included composition: default PiG with the curated extensions, all explicit and quiet until used. |
+
+The other 33 Piglets are listed in [`external-piglets.json`](external-piglets.json) and live in their standalone
+[Pi-in-Go](https://github.com/Pi-in-Go) repositories: [`pig-rex`](https://github.com/Pi-in-Go/pig-rex),
+[`pig-autolith`](https://github.com/Pi-in-Go/pig-autolith), the benchmark Piglets in
+[`pig-benchmarks`](https://github.com/Pi-in-Go/pig-benchmarks), [`pig-a2a`](https://github.com/Pi-in-Go/pig-a2a),
+[`pig-acp`](https://github.com/Pi-in-Go/pig-acp), [`pig-kagent`](https://github.com/Pi-in-Go/pig-kagent),
+[`pig-herdr`](https://github.com/Pi-in-Go/pig-herdr), [`pig-jev`](https://github.com/Pi-in-Go/pig-jev),
+[`pig-porter`](https://github.com/Pi-in-Go/pig-porter), [`pig-tern`](https://github.com/Pi-in-Go/pig-tern),
+[`pig-music`](https://github.com/Pi-in-Go/pig-music), [`pig-games`](https://github.com/Pi-in-Go/pig-games),
+[`pig-typesafe`](https://github.com/Pi-in-Go/pig-typesafe) and [`pig-warden`](https://github.com/Pi-in-Go/pig-warden).
 
 ## Current status
 
@@ -20,11 +40,9 @@ Piglet Binary), and each extension we port is its own installable
 the manifests; `go-only-exceptions.json` is empty now that the herdr reporter is a Go extension.
 
 The [shared porting Skill](components/extension-port/README.md) supports direct
-Package installation. The focused
-[`pig-extension-porter`](piglets/pig-extension-porter/README.md) Piglet selects it together
-with the [equivalence harness](components/extension-equivalence/README.md) (a fused Go
-extension) from a generated local stage, and [`pig-porter`](piglets/pig-porter/README.md)
-extends it. `npm run stage` removes the sibling-path blocker without changing PiG's path
+Package installation. The standalone [`pig-porter`](https://github.com/Pi-in-Go/pig-porter)
+Piglets select it together with the [equivalence harness](components/extension-equivalence/README.md)
+(a fused Go extension) from a generated local stage. `npm run stage` removes the sibling-path blocker without changing PiG's path
 rules. The first port made with the workflow is
 [`dirty-repo-guard`](components/dirty-repo-guard/README.md), from Pi's examples: 11
 scripted scenarios give identical traces for the original under Pi 1.0.x and the Go port
@@ -56,7 +74,7 @@ are backed up and restorable; `pig-with-batteries` selects it as a command only.
 of interrupt (irreversible calls held before they run, off-task calls flagged, stuck loops and unverified done
 claims called out). It is opt-in, shows what leaves the machine before anything does, and judges with TypeSafe Jev
 (through the shared Go client in [`components/typesafe`](components/typesafe/README.md)), with the session's own
-model, or offline. The [`pig-warden`](piglets/pig-warden/README.md) Piglet selects it. It is proven against the original
+model, or offline. The standalone [`pig-warden`](https://github.com/Pi-in-Go/pig-warden) Piglet selects it. It is proven against the original
 under Pi by 19 live equivalence scenarios (see [`port/PORT.md`](components/warden/port/PORT.md)).
 
 [`websearch`](components/websearch/README.md) is the first slice of a Go port of nicobailon's pi-web-access: the
@@ -74,7 +92,7 @@ VS Code's "Agents: Add Remote Agent Host..." takes. It is not yet verified with 
 `typesafe_evaluate` tool (batched typed questions to TypeSafe Jev), a `/typesafe` playground and result
 renderers. It is off by default and discloses what leaves the machine. Its library half,
 [`pi-typesafe-api`](components/pi-typesafe-api/README.md), is the typed Go API for other extension authors, and the
-[`pig-typesafe`](piglets/pig-typesafe/README.md) Piglet selects the extension. Both sit on the shared client in
+[`pig-typesafe`](https://github.com/Pi-in-Go/pig-typesafe) Piglet selects the extension. Both sit on the shared client in
 [`components/typesafe`](components/typesafe/README.md).
 
 The full local integration scenario, including explicit empty tool scopes in RPC, print and JSON mode, passes on
@@ -95,7 +113,7 @@ The pig games are Go Packages moved from PiG Standard (Michael Kinsy, MIT):
 [`pig-play`](components/pig-play/README.md) (the pig sprite, pixel rasterizer, arcade scenery,
 terminal plumbing). Each installs on its own from npm (the tarball carries `pig-play`) or from a Pigpen checkout, where `pig-play` sits beside
 it; the
-[`pig-games`](piglets/pig-games/README.md) Piglet selects both games, and a Binary of it builds
+[`pig-games`](https://github.com/Pi-in-Go/pig-games) Piglet selects both games, and a Binary of it builds
 locally. A game starts only when you type its command. The games draw the pig you chose with PiG's
 built-in `/sprite` (the sprite login is part of PiG itself since 0.4.0, so Pigpen no longer ships its own).
 An agent can play them too, opt-in and off by default: `/runner mcp on` or `/angry-pigs mcp on` (or `PIG_GAMES_MCP=1`) serves
@@ -104,13 +122,13 @@ script in which Jev plays both, about 10 seconds each, then stops them.
 
 The [`acp` Package](components/acp/README.md), a Go port of pi-acp, lets an ACP editor such as Zed drive a PiG agent
 through the companion executable `pig-acp` (124 upstream twins, 11 end-to-end scenarios against a real `pig` and the built
-[`acp` Piglet Binary](piglets/acp/README.md), the ACP reference client with a schema-checked wire, 104 of 105 mutants killed and
+[`acp` Piglet Binary](https://github.com/Pi-in-Go/pig-acp), the ACP reference client with a schema-checked wire, 104 of 105 mutants killed and
 one documented equivalent). Nothing here is a published release, and the Piglet Binary does not speak ACP by itself.
 
 **[`jev`](components/jev/README.md)** is a Go port of y0usaf's pi-jev: a typed judge for tool calls
 and tool output that is off until you run `/jev on` (which shows what leaves the machine), fails open, and
 judges with the model PiG is configured with or the TypeSafe API through the shared client
-[`components/typesafe`](components/typesafe/README.md). The [`jev` Piglet](piglets/jev/README.md) builds a Piglet
+[`components/typesafe`](components/typesafe/README.md). The standalone [`pig-jev`](https://github.com/Pi-in-Go/pig-jev) Piglet builds a Piglet
 Binary; `pig-with-batteries` selects the Package too (off by default). Evidence and the ten corrections to the
 original are in [its port record](components/jev/port/PORT.md).
 
@@ -118,7 +136,7 @@ The [`a2a` Package](components/a2a/README.md) serves PiG tasks to A2A agents and
 a2a-go (Apache-2.0), pinned to A2A protocol 1.0 and checked against kagent's own A2A server code. It is an original
 adapter, so there is no Pi oracle: its proof is a fake-host test suite, an end-to-end run with a real `pig` and a local fake
 model, 109 mutations, host scenarios recorded from the port itself, and the kagent interop test. The listener stays off until
-configured and refuses to start without authentication. The [`a2a` Piglet](piglets/a2a/README.md) selects it on its own, and `pig-with-batteries` selects it too
+configured and refuses to start without authentication. The standalone [`pig-a2a`](https://github.com/Pi-in-Go/pig-a2a) Piglet selects it on its own, and `pig-with-batteries` selects it too
 (its tools appear, its listener stays off).
 
 **`pig-with-batteries` remains source only, not an installable release.** It
@@ -131,7 +149,7 @@ herdr and does nothing outside a herdr pane, PiG Runner and Angry Pigs
 automatically), [`jev`](components/jev/README.md) (off until `/jev on`), the [`websearch`](components/websearch/README.md) first slice, the [a2a Package](components/a2a/README.md) (A2A tools; no listener until
 configured), plus an empty build-pipeline fixture
 (`seed-check`) that adds no tools, commands, or hooks. The separate
-[`herdr` Piglet](piglets/herdr/README.md) selects the same Package on its own.
+[`pig-herdr`](https://github.com/Pi-in-Go/pig-herdr) Piglet selects the same Package on its own.
 The herdr reporter is a Go extension, so batteries and the `herdr` Piglet both build a
 Binary locally with the reviewed PiG (see [RELEASE-BLOCKERS.md](RELEASE-BLOCKERS.md)).
 The owner approved the [roadmap](docs/plan/pigpen-roadmap.md), but the capability
@@ -198,8 +216,8 @@ From the checkout root:
 ```sh
 npm ci --ignore-scripts
 npm run stage
-pig piglet validate dist/staged/piglets/pig-porter/piglet.yaml
-pig --piglet dist/staged/piglets/pig-porter/piglet.yaml
+pig piglet validate dist/staged/piglets/pig-essentials/piglet.yaml
+pig --piglet dist/staged/piglets/pig-essentials/piglet.yaml
 ```
 
 Each authored Resource has one owner under `components/` or a Piglet's private
@@ -225,11 +243,11 @@ Staging copies local source, licenses, and executable permissions. It excludes
 missing local Packages, invalid YAML, and generated-destination collisions.
 PiG still validates the resulting manifests and selected members.
 
-Every Piglet manifest but `pig-autolith` (`linux/amd64` and `darwin/arm64`) lists five build targets: `linux/amd64`, `linux/arm64`,
+Every Piglet manifest lists five build targets: `linux/amd64`, `linux/arm64`,
 `darwin/arm64`, `darwin/amd64` and `windows/amd64`. `pig piglet build` builds only the
 machine it runs on, so a local Binary build names that machine:
 `npm run build:piglet -- <piglet-name>` does this for you, and a direct
-`pig piglet build ... --format binary` needs `--targets <os>/<arch>`. CI builds all eleven Piglets on one
+`pig piglet build ... --format binary` needs `--targets <os>/<arch>`. CI builds all three Piglets on one
 native runner per target and smokes every Binary (see "Platform build matrix" below); the release build
 uses the same runners (`npm run build-matrix`). Until a hosted run has passed, only `linux/amd64`
 Binaries have been built and run; see `RELEASE-NOTES.md` for what is and is not verified.
@@ -275,7 +293,7 @@ components/pig-snake/               directly installable Go game Package: a snak
                                     the PiG pig and whose every apple adds another pig to the
                                     herd (explicit /pig-snake command; evidence in port/)
 components/pig-music/               Pig Music, /music: a full-screen music player for PiG (Go, SDK v0.4.0;
-                                    milestone 6: the player screen, library, footer status, shuffle and repeat, /music setup and the doctor, plus the pigmusic CLI; selected by the pig-music Piglet and pig-with-batteries)
+                                    milestone 6: the player screen, library, footer status, shuffle and repeat, /music setup and the doctor, plus the pigmusic CLI; selected by pig-with-batteries)
 components/acp/                     Agent Client Protocol for PiG: the pig-acp companion and
                                     the /acp extension, a Go port of pi-acp with its evidence in port/
 components/jev/                     a Go port of pi-jev as a Package (typed judge, off until /jev on),
@@ -287,14 +305,8 @@ components/dev-skills/              directly installable Skill Package (adapted,
 components/a2a/                     directly installable Go Package: A2A (Agent2Agent) server and client on
                                     a2a-go v2.6.0, listener off unless configured (evidence in port/)
 piglets/
-  a2a/                              Go Piglet selecting components/a2a (also selected by pig-with-batteries)
-  pig-extension-porter/             source-only, Go-only focused porter Piglet
-  pig-porter/                       source-only umbrella; extends pig-extension-porter
-  pig-games/                        source-only: PiG Runner and Angry Pigs
-  pig-music/                        source-only, Go-only: PiG with the /music player (nothing starts until you type it)
-  jev/                              Go Piglet selecting components/jev (also selected by pig-with-batteries)
-  pig-warden/                       source-only, Go-only: PiG with the opt-in warden guardrails
-  pig-typesafe/                     source-only, Go-only: PiG with the opt-in typesafe_evaluate tool and /typesafe
+  pig-essentials/                   curated starter bundle: a fast, single-binary PiG with the essentials, no Node
+  pig-popular/                      curated starter bundle: Go ports of popular Pi extensions
   pig-with-batteries/
     piglet.yaml                     authored composition, input to staging
     catalog.json                    presentation metadata, not a PiG manifest
@@ -303,11 +315,7 @@ piglets/
     skills/                         owned source, initially empty
     prompts/                        owned source, initially empty
     README.md
-  acp/                              PiG for ACP editors (selects components/acp; source only)
-  herdr/                            PiG plus the herdr agent-state reporter
-    piglet.yaml, catalog.json, README.md, tests/   (tests/ runs real pig: npm run test:pig)
-  pig-tern/                         coming soon: PiG as Tern's agent (not in this repository yet)
-  pig-autolith/                     Lisp Piglet: the autolith-bridge extension (autolith_job, autolith_session, /autolith); needs SBCL, Autolith and a model login
+external-piglets.json               the other 33 Piglets, maintained in their standalone Pi-in-Go repositories
 scripts/stage-piglets.mjs            materializes local shared Packages
 dist/staged/                        GENERATED, gitignored local Piglet trees
 scripts/generate-index.mjs           derives catalog data from authored compositions
@@ -369,9 +377,6 @@ publisher receipts can supply real release metadata.
 port-layout checks. `npm run check` also runs the Go-only gate and the ports-list check. `PIG_BIN=pig npm run test:go` runs the herdr
 reporter's Go tests, and `PIG_BIN=pig npm run test:go-ports` runs `go vet` and `go test` for every
 Go extension module (both need a Go toolchain and PiG's SDK; `test:go-ports` runs in CI, `test:go` does not).
-`PIG_BIN=pig npm run test:pig` additionally drives a real `pig` in tmux against a fake herdr, once for the `herdr` Piglet and once for `pig-with-batteries`;
-with `PIG_SOURCE_ROOT` set it also builds each into a Binary and runs that
-(needs tmux and Go; stages first; not run in CI).
 `PIG_BIN=pig npm run test:pig-snake` (or `PIG_SNAKE_BINARY=<a Piglet Binary>`) plays Pig Snake in a real terminal the same way: title, play, pause, crash, resize, quit, an agent stream under the open game (needs tmux; not run in CI).
 `PIG_BIN=pig npm run test:pig-music` drives the pig-music hello overlay (`/music hello`) in a real terminal (fullscreen and regular TUI: size, keys, timer, resize, close; needs tmux and Go; not run in CI). `PIG_BIN=pig npm run test:pig-music-player` drives the player itself with real mpv (`--ao=null`) and yt-dlp over the network (also needs tmux; not run in CI). `PIG_BIN=pig npm run test:pig-music-batteries` builds the `pig-with-batteries` Binary and checks pig-music in it: nothing starts until `/music`, the startup comparison (set `PIG_BATTERIES_BASELINE` to a Binary built without it) and, with `PIG_MUSIC_SMOKE=1`, a real play, hide, `/reload` and `/quit`.
 `PIG_BIN=pig npm run test:tool-scope` checks that a Piglet entry's `tools: []` keeps pig-doctor's `pig_doctor` tool from the model (RPC, print and JSON mode all pass on PiG 0.4.0; they failed on 0.3.x; needs Go).
@@ -409,17 +414,12 @@ extension does is the Go tests' job. Run it yourself with `npm run platform-smok
 for one Piglet) and the android check with `npm run cross-check` (set `PIG_SDK_DIR` or `PIG_BIN`).
 
 **Each Binary in a real terminal.** `npm run test:piglet-e2e` (tmux; POSIX only) starts every Piglet Binary in its own tmux server with a
-PATH of a few linked system tools and nothing else (no Node, no Go: a Go-only Binary must run alone; `bench-ext10-aot` and
-`bench-ext10-split`, which carry TypeScript extensions, also get the Node that runs the test), under a throwaway home and
-runtime directory, and drives the features its Piglet is for through the keyboard: `/a2a` and `/acp` status, the Jev and warden consent
-dialogs, `/tasks` and `/agents`, `/todos` and `/goal-list`, `/typesafe`, the porter Skill (found in the command list, then run), the two games
-and Pig Snake played and quit, the music player opened (with stand-ins for mpv and yt-dlp: nothing is played), the herdr reporter's
-idle/working/release requests to a fake herdr socket, and `/cost`, `/tools` and the rest for `pig-with-batteries`. The benchmark Piglets
-are driven too: `/aot-runtime` and `/bun-runtime` status in a home with nothing installed, the ten `bench-01` to `bench-10` commands
-each listed once, the games of `bench-standard`, and for `bench-lean` the core's own commands present and the stripped `/mcp` absent.
-Each run also answers a faux turn, must print no `Failed to load extension` and must exit 0 on `/quit`. A Piglet without a scenario in
-`scripts/e2e/piglets.mjs` fails the suite. Use `PIGLET_E2E_BIN_DIR=dir` for Binaries you already built and
-`PIGLET_E2E_ONLY=a2a,pig-games` for a few.
+PATH of a few linked system tools and nothing else, under a throwaway home and runtime directory, and drives the features
+each Piglet is for through the keyboard: `/tasks` and `/agents` for `pig-essentials`, `/todos` and `/goal-list` for
+`pig-popular`, and `/cost`, `/tools`, `/a2a`, `/jev`, the two games, Pig Snake and the music player (with stand-ins for mpv
+and yt-dlp: nothing is played) for `pig-with-batteries`. Each run also answers a faux turn, must print no
+`Failed to load extension` and must exit 0 on `/quit`. A Piglet without a scenario in `scripts/e2e/piglets.mjs` fails the
+suite. Use `PIGLET_E2E_BIN_DIR=dir` for Binaries you already built and `PIGLET_E2E_ONLY=pig-essentials,pig-popular` for a few.
 
 The numbers for every Piglet, the 0.5 readiness list and the stripped-vs-stock measurements are in [`docs/plan/progress/piglets-pigpen.md`](docs/plan/progress/piglets-pigpen.md); `node scripts/perf/strip-matrix.mjs` regenerates the sizes (needs PiG 0.5).
 

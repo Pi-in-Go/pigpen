@@ -1,6 +1,6 @@
 // Every Piglet's npm source, packed as published and registered the way a user does it: `pig piglet add npm:@pi-in-go/pigpen-piglet-<name>`
 // from a local registry holding the Piglet sources and every Package, then `pig piglet validate` on the registered Piglet. With
-// PIG_SOURCE_ROOT set (a PiG checkout at the pinned commit) pig-games, whose two Packages share a library, is also built into a
+// PIG_SOURCE_ROOT set (a PiG checkout at the pinned commit) pig-essentials, whose Packages include the shared pitui library, is also built into a
 // fused Binary from the registered source. Needs PIG_BIN and npm; nothing is published.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
@@ -46,11 +46,11 @@ test('every Piglet registers from npm as published', { skip: !pig && 'set PIG_BI
     });
   }
 
-  await t.test('a fused Binary builds from the registered pig-games source (two Packages share pig-play)', { skip: !process.env.PIG_SOURCE_ROOT && 'set PIG_SOURCE_ROOT' }, () => {
+  await t.test('a fused Binary builds from the registered pig-essentials source', { skip: !process.env.PIG_SOURCE_ROOT && 'set PIG_SOURCE_ROOT' }, () => {
     const env = envFor('binary');
-    run(pig, env, work, 'piglet', 'add', `npm:${pigletNpmName('pig-games')}`);
-    const out = join(scratch, 'pig-games-binary');
-    run(pig, env, work, 'piglet', 'build', 'pig-games', '--format', 'binary', '--builder', 'native', '--targets', hostTarget, '--out', out, '--no-input');
+    run(pig, env, work, 'piglet', 'add', `npm:${pigletNpmName('pig-essentials')}`);
+    const out = join(scratch, 'pig-essentials-binary');
+    run(pig, env, work, 'piglet', 'build', 'pig-essentials', '--format', 'binary', '--builder', 'native', '--targets', hostTarget, '--out', out, '--no-input');
     assert.ok(existsSync(out));
     const version = spawnSync(out, ['--version'], { encoding: 'utf8', env });
     assert.equal(version.status, 0, version.stderr);

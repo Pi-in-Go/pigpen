@@ -2,7 +2,7 @@
 //
 //   PIG_BIN=/path/to/pig PIG_SOURCE_ROOT=/path/to/pig-git-checkout npm run test:piglet-e2e
 //   PIGLET_E2E_BIN_DIR=dir npm run test:piglet-e2e     (use Binaries already built there, named by Piglet)
-//   PIGLET_E2E_ONLY=a2a,pig-games npm run test:piglet-e2e
+//   PIGLET_E2E_ONLY=pig-essentials,pig-popular npm run test:piglet-e2e
 //
 // Each test starts one Binary in its own tmux server with a PATH of a few linked system tools, so no Node, Go or other tool
 // is available: a Go-only Piglet Binary must start, load every fused extension, answer a turn and exit cleanly on its own.

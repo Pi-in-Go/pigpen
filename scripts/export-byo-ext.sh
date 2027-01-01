@@ -18,7 +18,7 @@ set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 harness="$root/components/kagent/harness"
 policy="$root/components/kagent/extensions/kagent-policy"
-piglet="$root/piglets/kagent/piglet.yaml"
+piglet="$root/components/kagent/piglet.yaml"
 policy_license="$root/components/kagent/LICENSE"
 
 die() { echo "export-byo-ext: $*" >&2; exit 2; }
@@ -55,12 +55,12 @@ export_to() {
   [ -f "$policy_license" ] || die "components/kagent/LICENSE is missing (the policy extension's MIT licence)"
   cp -p "$policy_license" "$out/policy/LICENSE"
 
-  [ -f "$piglet" ] || die "piglets/kagent/piglet.yaml is missing"
+  [ -f "$piglet" ] || die "components/kagent/piglet.yaml is missing"
   mkdir -p "$out/piglet"
   # Drop the `packages:` mapping, point the extension at the Piglet-local copy of policy/, and replace the first header line.
   awk '
     NR == 1 && /^# Pigpen composition input/ {
-      print "# Exported from piglets/kagent/piglet.yaml of MichaelKinsy/pigpen by scripts/export-byo-ext.sh. The Dockerfile copies policy/ to"
+      print "# Exported from components/kagent/piglet.yaml of MichaelKinsy/pigpen by scripts/export-byo-ext.sh. The Dockerfile copies policy/ to"
       print "# extensions/kagent-policy beside this file: PiG resolves local origins only inside the Piglet directory."
       next
     }

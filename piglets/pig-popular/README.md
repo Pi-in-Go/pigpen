@@ -1,3 +1,5 @@
+<p align="center"><img src="https://raw.githubusercontent.com/Pi-in-Go/pigpen/main/piglets/pig-popular/assets/card.webp" alt="pig-popular — PiG Piglet" width="100%"></p>
+
 # pig-popular
 
 PiG with Go ports of popular Pi extensions. Each member is a Package in `components/` with its own README,

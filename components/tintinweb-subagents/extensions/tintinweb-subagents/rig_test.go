@@ -21,9 +21,17 @@ type fakeChild struct {
 	res     *childResult
 	err     error
 
-	mu      sync.Mutex
-	steered []string
-	aborted bool
+	mu       sync.Mutex
+	steered  []string
+	aborted  bool
+	released bool
+}
+
+func (c *fakeChild) closeReleaseLocked() {
+	if !c.released {
+		c.released = true
+		close(c.release)
+	}
 }
 
 func (c *fakeChild) wait() (*childResult, error) {
@@ -44,16 +52,14 @@ func (c *fakeChild) steer(m string) error {
 func (c *fakeChild) abort() {
 	c.mu.Lock()
 	c.aborted = true
+	c.closeReleaseLocked()
 	c.mu.Unlock()
-	select {
-	case <-c.release:
-	default:
-		close(c.release)
-	}
 }
 func (c *fakeChild) finish(text string) {
+	c.mu.Lock()
 	c.res = &childResult{Text: text, ToolUses: 3, Tokens: 1500, Turns: 2}
-	close(c.release)
+	c.closeReleaseLocked()
+	c.mu.Unlock()
 }
 
 // fleet starts fake children and remembers them.

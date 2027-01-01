@@ -232,10 +232,10 @@ func (m *manager) run(r *agentRecord) {
 	}
 	m.mu.Unlock()
 	cancel()
-	close(r.done)
 	if m.onSettle != nil {
 		m.onSettle(r)
 	}
+	close(r.done)
 	if next != nil {
 		go m.run(next)
 	}
@@ -274,10 +274,10 @@ func (m *manager) abort(r *agentRecord, reason ...string) bool {
 		}
 		m.mu.Unlock()
 		close(r.started)
-		close(r.done)
 		if m.onSettle != nil {
 			m.onSettle(r)
 		}
+		close(r.done)
 		return true
 	case statusRunning:
 		r.stopped = true

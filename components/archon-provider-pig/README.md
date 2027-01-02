@@ -79,3 +79,7 @@ Proven on a macOS arm64 host against Archon `dev` (bun 1.4.2, SQLite): `doctor p
 live turn returns a thought block, a reply block, the PiG session id and `tokens`, and a two-node
 workflow (`prompt` + real `read` tool) completed with its assertions passing. Cancelling mid-turn
 yields `stopReason: cancelled` and no `settled`, with no `pig` process left behind.
+
+## Trademark
+
+Pig is an independent project inspired by Pi. Pi is a trademark of Earendil Inc. Pig is not affiliated with, endorsed by, or sponsored by Earendil Inc.

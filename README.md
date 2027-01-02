@@ -458,3 +458,7 @@ copyright first and keep the upstream's license file. Curated third-party resour
 must retain their own licenses and provenance; inclusion does not grant new
 redistribution rights.
 See [RELEASE-NOTES.md](RELEASE-NOTES.md) for the split.
+
+## Trademark
+
+PiG is an independent project inspired by Pi. Pi is a trademark of Earendil Inc. PiG is not affiliated with, endorsed by, or sponsored by Earendil Inc.
